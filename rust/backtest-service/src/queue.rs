@@ -1,20 +1,23 @@
 //! MySQL remains the authority for job state and result disclosure.
 use crate::{
     error::{Error, Result},
-    wire,
+    wire, worker_isolation::EngineeringRoot,
 };
 use chrono::{SecondsFormat, Utc};
 use mysql::{prelude::Queryable, OptsBuilder, Params, Pool, PooledConn, TxOpts};
 use serde_json::{json, Value};
-use std::{env, time::Duration};
+use std::{env, time::{Duration, Instant}};
+use std::path::Path;
 
 const FAILED: &[&str] = &["replay_failed", "verification_failed", "seal_failed"];
+const ACTIVE: &[&str] = &["queued", "replaying", "verifying", "sealing"];
 type Row = (String, String, String, u64, String, String);
 
 pub struct Store {
     pub pool: Pool,
     prefix: String,
     environment: String,
+    engineering_root: Option<EngineeringRoot>,
 }
 
 impl Store {
@@ -53,6 +56,7 @@ impl Store {
             pool: Pool::new(opts)?,
             prefix: prefix.into(),
             environment: environment.into(),
+            engineering_root: None,
         })
     }
 
@@ -62,6 +66,22 @@ impl Store {
 
     pub fn connection(&self) -> Result<PooledConn> {
         Ok(self.pool.get_conn()?)
+    }
+
+    pub(crate) fn namespace(&self) -> (&str, &str) {
+        (&self.prefix, &self.environment)
+    }
+
+    pub(crate) fn bind_engineering_root(mut self, root: EngineeringRoot, path: &Path) -> Result<Self> {
+        if self.environment != "engineering" { return Err(Error::bad("invalid_engineering_configuration")); }
+        root.matches(&self.prefix, path)?;
+        self.engineering_root = Some(root);
+        Ok(self)
+    }
+
+    pub(crate) fn check_engineering_root(&self, path: &Path) -> Result<()> {
+        self.engineering_root.as_ref().ok_or_else(|| Error::new("engineering_isolation_not_verified", 503))?
+            .matches(&self.prefix, path)
     }
 
     pub fn initialize(&self) -> Result<()> {
@@ -83,6 +103,10 @@ impl Store {
             sha256 CHAR(64) NOT NULL, body LONGTEXT NOT NULL,
             PRIMARY KEY (environment,run_id,event_no)) ENGINE=InnoDB
             DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin",self.table("backtest_job_event")))?;
+        conn.query_drop(format!(
+            "CREATE TABLE IF NOT EXISTS {} (
+            sha256 CHAR(64) PRIMARY KEY, byte_size BIGINT NOT NULL, uri VARCHAR(255) NOT NULL
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin", self.table("object")))?;
         Ok(())
     }
 
@@ -230,21 +254,214 @@ impl Store {
         Ok(job["attestation"].clone())
     }
 
-    pub fn retry(&self, run_id: &str) -> Result<Value> {
+    /// Acquire exactly the lock used by the Python worker. The returned guard
+    /// retains the same MySQL connection for every state transition.
+    pub fn worker(&self) -> Result<Option<WorkerConnection<'_>>> {
+        let lock = worker_lock(&self.prefix, &self.environment)?;
         let mut conn = self.connection()?;
-        let mut tx = conn.start_transaction(TxOpts::default())?;
-        let mut job = self
-            .read(&mut tx, "run_id=? FOR UPDATE", (run_id,).into())?
-            .ok_or_else(|| Error::new("run_not_available", 404))?;
-        if !FAILED.contains(&wire::text(&job, "state")) {
-            return Err(Error::new("run_not_failed", 409));
+        let acquired: Option<Option<u8>> = conn.exec_first("SELECT GET_LOCK(?, 0)", (&lock,))?;
+        match acquired.flatten() {
+            Some(1) => Ok(Some(WorkerConnection { store: self, conn, lock, owner: None, fresh_run: None })),
+            Some(0) => Ok(None),
+            _ => Err(Error::new("worker_lock_unavailable", 503)),
         }
-        job["state"] = json!("queued");
-        job["failure"] = Value::Null;
-        job["stage_seconds"] = Value::Null;
-        self.update(&mut tx, &mut job)?;
+    }
+}
+
+fn worker_lock(prefix: &str, environment: &str) -> Result<String> {
+    let digest = wire::hash(&json!([prefix, environment]))?;
+    Ok(format!("qr:backtest:{}", &digest[..48]))
+}
+
+/// The connection holding the named lock is also the transaction connection.
+/// Never obtain another pooled connection when writing worker state.
+pub struct WorkerConnection<'a> {
+    store: &'a Store,
+    conn: PooledConn,
+    lock: String,
+    owner: Option<Value>,
+    // Set only when this connection claims a newly submitted sequence-zero
+    // job; the current migration does not sign prior or interrupted work.
+    fresh_run: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Owner {
+    pub epoch: u64,
+    pub token: String,
+}
+
+impl WorkerConnection<'_> {
+    fn check_lock(conn: &mut impl Queryable, lock: &str) -> Result<()> {
+        let held: Option<Option<u8>> = conn.exec_first(
+            "SELECT IS_USED_LOCK(?) = CONNECTION_ID()", (lock,),
+        )?;
+        if held.flatten() != Some(1) {
+            return Err(Error::new("worker_lock_lost", 503));
+        }
+        Ok(())
+    }
+
+    /// Select a newly submitted queued job after confirming the queue is idle.
+    pub fn next_new(&mut self) -> Result<Option<Value>> {
+        let mut tx = self.conn.start_transaction(TxOpts::default())?;
+        Self::check_lock(&mut tx, &self.lock)?;
+        let active = self.store.read(&mut tx,
+            "state IN (?,?,?) ORDER BY created_at,run_id LIMIT 1",
+            ("replaying", "verifying", "sealing").into())?;
+        if active.is_some() { return Err(Error::new("prior_job_active", 409)); }
+        let job = self.store.read(&mut tx, "state=? ORDER BY created_at,run_id LIMIT 1", ("queued",).into())?;
+        if job.as_ref().is_some_and(|job| sequence(job).ok() != Some(0)) {
+            return Err(Error::new("queued_job_not_new", 409));
+        }
         tx.commit()?;
-        Ok(status(&job))
+        Ok(job)
+    }
+
+    /// Claim a never-started submission on this same lock connection.
+    pub(crate) fn claim_new(&mut self, build: &str, expected: &Value) -> Result<Option<Value>> {
+        if !wire::digest(build) { return Err(Error::bad("invalid_worker_settings")); }
+        let mut tx = self.conn.start_transaction(TxOpts::default())?;
+        Self::check_lock(&mut tx, &self.lock)?;
+        let active = self.store.read(&mut tx,
+            "state IN (?,?,?) ORDER BY created_at,run_id LIMIT 1 FOR UPDATE",
+            ("replaying", "verifying", "sealing").into())?;
+        if active.is_some() { return Err(Error::new("prior_job_active", 409)); }
+        let job = self.store.read(&mut tx, "state=? ORDER BY created_at,run_id LIMIT 1 FOR UPDATE", ("queued",).into())?;
+        let Some(job) = job else { tx.commit()?; return Ok(None); };
+        if &job != expected { return Err(Error::new("job_state_changed", 409)); }
+        if sequence(&job)? != 0 || !job["failure"].is_null() || !job["attestation"].is_null()
+            || !job["exposed_at"].is_null() || !job["normal_owner"].is_null() {
+            return Err(Error::new("queued_job_not_new", 409));
+        }
+        let run = wire::text(&job, "run_id");
+        let row: Option<(String, String)> = tx.exec_first(format!(
+            "SELECT sha256,body FROM {} WHERE environment=? AND run_id=? AND event_no=0",
+            self.store.table("backtest_job_event")), (&self.store.environment, run))?;
+        let (digest, body) = row.ok_or_else(|| Error::new("job_event_integrity_error", 503))?;
+        let event = wire::parse(body.as_bytes())?;
+        if wire::hash(&event)? != digest || !wire::fields(&event, &["sequence", "state", "updated_at", "failure", "stage_seconds"])
+            || event["sequence"] != 0 || event["state"] != "queued" || event["updated_at"] != job["updated_at"]
+            || !event["failure"].is_null() || !event["stage_seconds"].is_null() {
+            return Err(Error::new("job_event_integrity_error", 503));
+        }
+        let extra: Option<u8> = tx.exec_first(format!(
+            "SELECT 1 FROM {} WHERE environment=? AND run_id=? AND event_no<>0 LIMIT 1",
+            self.store.table("backtest_job_event")), (&self.store.environment, run))?;
+        if extra.is_some() { return Err(Error::new("job_event_integrity_error", 503)); }
+        let token = uuid::Uuid::new_v4().simple().to_string();
+        let connection: u64 = tx.query_first("SELECT CONNECTION_ID()")?.ok_or_else(Error::unavailable)?;
+        let owner = json!({"environment":self.store.environment,"run_id":run,"owner_epoch":1,
+            "owner_token":token,"connection_id":connection,"build_sha256":build});
+        // Keep the normal owner in the existing hashed job row. Claim, owner
+        // and first event commit atomically on the legacy named-lock connection.
+        let mut claimed = job.clone();
+        claimed["normal_owner"] = owner.clone();
+        claimed["state"] = json!("replaying");
+        claimed["failure"] = Value::Null;
+        claimed["stage_seconds"] = Value::Null;
+        self.store.update(&mut tx, &mut claimed)?;
+        tx.commit()?;
+        self.owner = Some(owner);
+        self.fresh_run = Some(run.to_owned());
+        Ok(Some(claimed))
+    }
+
+    pub fn owner(&self) -> Result<Owner> {
+        let value = self.owner.as_ref().ok_or_else(|| Error::new("worker_fence_not_claimed", 503))?;
+        Ok(Owner { epoch: value["owner_epoch"].as_u64().ok_or_else(Error::unavailable)?,
+            token: wire::text(value, "owner_token").to_owned() })
+    }
+
+    pub(crate) fn new_job_owner(&self, job: &Value) -> Result<Owner> {
+        let owner = self.owner()?;
+        if self.fresh_run.as_deref() != Some(wire::text(job, "run_id")) || owner.epoch != 1
+            || self.owner.as_ref() != job.get("normal_owner") {
+            return Err(Error::bad("normal_completion_requires_new_job"));
+        }
+        Ok(owner)
+    }
+
+    pub fn transition(
+        &mut self,
+        job: &Value,
+        state: &str,
+        failure: Option<&str>,
+        stage_seconds: Option<f64>,
+    ) -> Result<Value> {
+        if !ACTIVE.contains(&wire::text(job, "state"))
+            || !(ACTIVE[1..].contains(&state) || FAILED.contains(&state))
+            || failure.is_some_and(|code| !wire::token(code))
+            || stage_seconds.is_some_and(|n| !n.is_finite() || n < 0.0)
+            || (FAILED.contains(&state) != failure.is_some())
+        {
+            return Err(Error::bad("invalid_worker_transition"));
+        }
+        let mut updated = job.clone();
+        updated["state"] = json!(state);
+        updated["failure"] = json!(failure);
+        updated["stage_seconds"] = json!(stage_seconds);
+        let mut tx = self.conn.start_transaction(TxOpts::default())?;
+        Self::check_lock(&mut tx, &self.lock)?;
+        let owner = self.owner.as_ref().ok_or_else(|| Error::new("worker_fence_not_claimed", 503))?;
+        let run = wire::text(job, "run_id");
+        let current = self.store.read(&mut tx, "run_id=? FOR UPDATE", (run,).into())?
+            .ok_or_else(|| Error::new("run_not_available", 404))?;
+        if &current != job { return Err(Error::new("job_state_changed", 409)); }
+        if self.fresh_run.as_deref() != Some(run) || current["normal_owner"] != *owner {
+            return Err(Error::new("worker_fence_lost", 503));
+        }
+        self.store.update(&mut tx, &mut updated)?;
+        tx.commit()?;
+        Ok(updated)
+    }
+
+    /// Complete one new, normally executed job. The opaque receipt binds the
+    /// current job and fenced owner to the audited, read-back archive and
+    /// independently verified envelope. The caller must still enforce the
+    /// protected service, auditor, and signer boundaries before enabling it.
+    pub(crate) fn complete_normal(
+        &mut self,
+        job: &Value,
+        receipt: &crate::worker_signing::VerifiedReceipt<'_>,
+        stage_started: Option<Instant>,
+    ) -> Result<Value> {
+        if job["state"] != "sealing" || !job["failure"].is_null()
+            || !job["attestation"].is_null() || !job["exposed_at"].is_null() {
+            return Err(Error::bad("invalid_normal_completion"));
+        }
+        let owner = self.new_job_owner(job)?;
+        let (envelope, audit_record_ref) = receipt.revalidate(self.store, job, &owner)?;
+        let mut tx = self.conn.start_transaction(TxOpts::default())?;
+        Self::check_lock(&mut tx, &self.lock)?;
+        let run = wire::text(job, "run_id");
+        let current = self.store.read(&mut tx, "run_id=? FOR UPDATE", (run,).into())?
+            .ok_or_else(|| Error::new("run_not_available", 404))?;
+        if &current != job { return Err(Error::new("job_state_changed", 409)); }
+        let stored_owner = self.owner.as_ref().ok_or_else(|| Error::new("worker_fence_not_claimed", 503))?;
+        if current["normal_owner"] != *stored_owner || stored_owner["run_id"] != job["run_id"]
+            || stored_owner["build_sha256"] != envelope["manifest"]["build_sha256"] {
+            return Err(Error::new("worker_fence_lost", 503));
+        }
+        let mut completed = current;
+        completed["state"] = json!("succeeded");
+        completed["attestation"] = envelope;
+        completed["audit_record_ref"] = audit_record_ref;
+        completed["stage_seconds"] = json!(stage_started.map(|started| started.elapsed().as_secs_f64()));
+        self.store.update(&mut tx, &mut completed)?;
+        tx.commit()?;
+        self.fresh_run = None;
+        Ok(completed)
+    }
+}
+
+impl Drop for WorkerConnection<'_> {
+    fn drop(&mut self) {
+        // Releasing through the same connection is required because pooled
+        // connections can outlive this guard. A dead connection cannot keep
+        // a server-side named lock.
+        let _: std::result::Result<Option<Option<u8>>, _> =
+            self.conn.exec_first("SELECT RELEASE_LOCK(?)", (&self.lock,));
     }
 }
 
@@ -308,5 +525,13 @@ mod tests {
         assert!(check_idempotency(&job, "first").is_ok());
         assert_eq!(check_idempotency(&job, "second").unwrap_err().status, 409);
         assert_eq!(owned(Some(job), "other").unwrap_err().status, 404);
+    }
+
+    #[test]
+    fn worker_lock_uses_python_queue_identity() {
+        // This expected digest is canonical_hash([prefix, environment]) as
+        // calculated by the existing Python implementation.
+        assert_eq!(worker_lock("qr_bt_eng_rust_fixture_", "engineering").unwrap(),
+            "qr:backtest:3bdf646d26d0e328aa206226d107b346b8e6bebeaa3d8d75");
     }
 }

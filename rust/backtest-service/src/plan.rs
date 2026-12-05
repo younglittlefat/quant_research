@@ -30,6 +30,18 @@ pub const RUNNERS: &[&str] = &[
 
 pub type Roles = BTreeSet<(String, String, String)>;
 
+// Windows junctions may report themselves as directories rather than
+// symlinks. Never follow them when reading operator-controlled plans.
+fn is_link_or_reparse(metadata: &fs::Metadata) -> bool {
+    if metadata.file_type().is_symlink() { return true; }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if metadata.file_attributes() & 0x400 != 0 { return true; }
+    }
+    false
+}
+
 pub fn account_matrix(value: &Value, bare: bool) -> Result<Roles> {
     let keys = ["role", "cohort", "scenario"];
     let items = value
@@ -137,7 +149,7 @@ impl Registry {
         let root = root
             .map(|p| {
                 if !p.is_absolute()
-                    || !fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_dir())
+                    || !fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_dir() && !is_link_or_reparse(&m))
                 {
                     return Err(Error::bad("unsafe_plan_directory"));
                 }
@@ -206,8 +218,8 @@ fn read_in(dir: &Path, filename: &str, code: &'static str) -> Result<Option<Valu
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         _ => return Err(Error::new(code, 503)),
     };
-    if !metadata.file_type().is_file()
-        || !fs::symlink_metadata(dir).is_ok_and(|m| m.file_type().is_dir())
+    if !metadata.file_type().is_file() || is_link_or_reparse(&metadata)
+        || !fs::symlink_metadata(dir).is_ok_and(|m| m.file_type().is_dir() && !is_link_or_reparse(&m))
         || !path.canonicalize().ok().is_some_and(|p| {
             dir.canonicalize()
                 .ok()
@@ -246,6 +258,11 @@ fn study_plans(raw: Value, study: &str) -> Result<Registry> {
 }
 
 fn documents(directory: &Path) -> Result<Vec<(String, Value)>> {
+    match fs::symlink_metadata(directory) {
+        Ok(meta) if meta.is_dir() && !is_link_or_reparse(&meta) => (),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        _ => return Err(Error::new("unsafe_plan_directory", 503)),
+    }
     let entries = match fs::read_dir(directory) {
         Ok(entries) => entries,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -264,7 +281,7 @@ fn documents(directory: &Path) -> Result<Vec<(String, Value)>> {
     Ok(rows)
 }
 
-pub fn list_release(release: &Path, filters: &[&str]) -> Result<Value> {
+pub fn list_release(release: &Path, filters: &[&str], route_available: impl Fn(&Value) -> bool) -> Result<Value> {
     let mut filters = filters.chunks_exact(2);
     if !filters.remainder().is_empty() {
         return Err(Error::bad("invalid_arguments"));
@@ -348,6 +365,7 @@ pub fn list_release(release: &Path, filters: &[&str]) -> Result<Value> {
         let row = serde_json::json!({
             "trial_id":trial, "definition_sha256":plan["definition_sha256"],
             "lane":lane, "runner":runner, "item":item, "cohorts":cohorts, "accounts":accounts.len(),
+            "rust_route":if route_available(plan) { "available_for_preflight" } else { "not_migrated" },
         });
         result.push(((lane, item, cohorts, trial), row));
     }

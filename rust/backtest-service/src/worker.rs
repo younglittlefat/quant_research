@@ -1,0 +1,207 @@
+//! Native worker stage control for newly submitted engineering jobs.
+use crate::{
+    error::{Error, Result},
+    plan::{self, Registry},
+    queue::Store,
+    wire,
+    worker_isolation::is_link_or_reparse,
+    worker_archive::Archive,
+    worker_audit, worker_runners::NativeRunner, worker_signing,
+};
+use ed25519_dalek::SigningKey;
+use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
+use std::{collections::BTreeSet, fs::{self, File}, io::{self, Read}, path::{Path, PathBuf}, time::Instant};
+
+/// Routing does not establish that the plan's implementation and sources are
+/// supported. The selected adapter checks those in its preflight.
+pub fn complete_runner_available(plan: &Value) -> bool { NativeRunner::select(plan).is_ok() }
+
+fn prepare_new_plan(plan: &Value, build: &str, release: &Path) -> Result<Value> {
+    let runner = NativeRunner::select(plan)?;
+    if wire::text(plan, "build_sha256") != build { return Err(Error::bad("approved_build_differs")); }
+    runner.prepare(plan, release)
+}
+
+/// Shared by HTTP admission and the new-job worker before any queue mutation.
+pub(crate) fn validate_new_plan(plan: &Value, build: &str, release: &Path) -> Result<()> {
+    prepare_new_plan(plan, build, release).map(|_| ())
+}
+
+/// Normal new-submission path. The queue selects only never-started jobs.
+pub(crate) struct NormalWorker<'a> {
+    pub store: &'a Store,
+    pub registry: &'a Registry,
+    pub archive: &'a Archive,
+    pub work_root: &'a Path,
+    pub installation_path: &'a Path,
+    pub installation: &'a Value,
+    pub build: &'a str,
+    pub signer: &'a SigningKey,
+}
+
+fn fresh_directories(work: &Path, run: &str) -> Result<(PathBuf, PathBuf)> {
+    if !wire::run_id(run) || !work.is_absolute() || !fs::symlink_metadata(work)
+        .is_ok_and(|m| m.is_dir() && !is_link_or_reparse(&m)) { return Err(Error::bad("unsafe_work_directory")); }
+    let work = work.canonicalize().map_err(|_| Error::bad("unsafe_work_directory"))?;
+    let environment = work.join("engineering");
+    match fs::create_dir(&environment) {
+        Ok(()) => (),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => (),
+        Err(_) => return Err(Error::bad("unsafe_work_directory")),
+    }
+    if !fs::symlink_metadata(&environment).is_ok_and(|m| m.is_dir() && !is_link_or_reparse(&m))
+        || environment.canonicalize().ok().as_deref() != Some(environment.as_path()) {
+        return Err(Error::bad("unsafe_work_directory"));
+    }
+    let root = environment.join(run);
+    fs::create_dir(&root).map_err(|_| Error::bad("work_directory_already_exists"))?;
+    let replay = root.join("replay");
+    let audited = root.join("audited");
+    fs::create_dir(&replay).and_then(|_| fs::create_dir(&audited)).map_err(|_| Error::bad("unsafe_work_directory"))?;
+    Ok((replay, audited))
+}
+
+impl NormalWorker<'_> {
+    pub(crate) fn step(&self) -> Result<Option<Value>> {
+        let Some(mut queue) = self.store.worker()? else { return Ok(None); };
+        let Some(job) = queue.next_new()? else { return Ok(None); };
+        let plan = self.registry.get(wire::text(&job, "trial_id"), wire::text(&job, "definition_sha256"),
+            wire::text(&job, "principal"))?;
+        if wire::hash(&plan)? != wire::text(&job, "plan_sha256") { return Err(Error::bad("approved_plan_changed")); }
+        // The same fixed-plan, source and old-CAS preflight is applied at
+        // HTTP admission and immediately before the atomic new-job claim.
+        let release = self.installation_path.parent().ok_or_else(|| Error::bad("invalid_worker_installation"))?;
+        let origin = prepare_new_plan(&plan, self.build, release)?;
+        let (audit_id, audit_public) = worker_audit::authority(self.installation_path)?;
+        let signer_id = wire::text(self.installation, "key_id");
+        if !wire::token(signer_id) || audit_id == signer_id || audit_public == self.signer.verifying_key() {
+            return Err(Error::bad("audit_signing_identity_shared"));
+        }
+        let Some(mut job) = queue.claim_new(self.build, &job)? else { return Ok(None); };
+        let mut started = Instant::now();
+        let outcome = (|| -> Result<Value> {
+            let (replay, audited) = fresh_directories(self.work_root, wire::text(&job, "run_id"))?;
+            started = Instant::now();
+            let receipt = worker_audit::replay(self.installation_path, &plan, &job, &origin, self.signer)?;
+            let seconds = started.elapsed().as_secs_f64();
+            job = queue.transition(&job, "verifying", None, Some(seconds))?;
+            started = Instant::now();
+            let owner = queue.new_job_owner(&job)?;
+            let audit = worker_audit::run(self.installation_path, &plan, &job, &owner,
+                &replay, &audited, &receipt, &origin, self.signer)?;
+            let seconds = started.elapsed().as_secs_f64();
+            job = queue.transition(&job, "sealing", None, Some(seconds))?;
+            started = Instant::now();
+            worker_signing::issue_normal(&mut queue, self.archive, &audited, &plan, &job, &audit["audit"],
+                &audit_id, &audit_public, &audit["proof"], signer_id, self.signer, Some(started))
+        })();
+        match outcome {
+            Ok(completed) => Ok(Some(completed)),
+            Err(error) if matches!(error.code, "worker_lock_lost" | "worker_fence_lost" | "job_state_changed") => Err(error),
+            Err(error) => {
+                let state = match wire::text(&job, "state") {
+                    "queued" | "replaying" => "replay_failed",
+                    "verifying" => "verification_failed",
+                    "sealing" => "seal_failed",
+                    _ => return Err(Error::new("job_record_integrity_error", 503)),
+                };
+                queue.transition(&job, state, Some(error.code), Some(started.elapsed().as_secs_f64())).map(Some)
+            }
+        }
+    }
+}
+
+pub(crate) fn checked_audit(plan: &Value, audit: &Value) -> Result<()> {
+    if !audit.is_object() || !wire::token(wire::text(audit, "audit_version"))
+        || !audit["evaluation"].as_object().is_some_and(|v| !v.is_empty())
+        || !audit["evaluation"]["stress_reference"].as_object().is_some_and(|v| !v.is_empty()) {
+        return Err(Error::bad("invalid_verification_receipt"));
+    }
+    if plan::account_matrix(&audit["accounts"], false)? != plan::account_matrix(&plan["accounts"], true)? {
+        return Err(Error::bad("verification_account_matrix_differs"));
+    }
+    for account in audit["accounts"].as_array().unwrap() {
+        if !wire::digest(wire::text(account, "computation_id")) { return Err(Error::bad("invalid_computation_identity")); }
+        let mut seen = BTreeSet::new();
+        if !account["evidence"].as_array().is_some_and(|v| !v.is_empty() && v.iter().all(|name|
+            name.as_str().is_some_and(|name| wire::member_name(name) && seen.insert(name)))) {
+            return Err(Error::bad("invalid_account_evidence"));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn checked_audit_files(audit: &Value, files: &Value) -> Result<()> {
+    let files = files.as_object().ok_or_else(|| Error::bad("invalid_verification_receipt"))?;
+    for account in audit["accounts"].as_array().ok_or_else(|| Error::bad("invalid_verification_receipt"))? {
+        for name in account["evidence"].as_array().ok_or_else(|| Error::bad("invalid_account_evidence"))? {
+            if !name.as_str().is_some_and(|name| files.contains_key(name)) {
+                return Err(Error::bad("account_evidence_not_found"));
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn evidence_files(root: &Path) -> Result<Value> {
+    let mut files = Map::new();
+    let mut todo = vec![(root.to_path_buf(), String::new())];
+    while let Some((directory, prefix)) = todo.pop() {
+        for entry in fs::read_dir(directory).map_err(|_| Error::bad("unsafe_artifact_path"))? {
+            let entry = entry.map_err(|_| Error::bad("unsafe_artifact_path"))?;
+            let metadata = fs::symlink_metadata(entry.path()).map_err(|_| Error::bad("unsafe_artifact_path"))?;
+            if is_link_or_reparse(&metadata) { return Err(Error::bad("unsafe_artifact_path")); }
+            let name = entry.file_name().into_string().map_err(|_| Error::bad("unsafe_artifact_path"))?;
+            let relative = if prefix.is_empty() { name.clone() } else { format!("{prefix}/{name}") };
+            if !wire::member_name(&relative) { return Err(Error::bad("unsafe_artifact_path")); }
+            if metadata.is_dir() {
+                if name != "__pycache__" { todo.push((entry.path(), relative)); }
+            } else if metadata.is_file() && name != "artifact_bundle.json" {
+                let (sha, bytes) = hash_file(&entry.path())?;
+                files.insert(relative, json!({"sha256":sha,"bytes":bytes}));
+            }
+        }
+    }
+    Ok(Value::Object(files))
+}
+
+fn hash_file(path: &Path) -> Result<(String, u64)> {
+    let mut file = File::open(path).map_err(|_| Error::bad("unsafe_artifact_path"))?;
+    let mut digest = Sha256::new();
+    let mut bytes = 0_u64;
+    let mut block = [0; 65536];
+    loop {
+        let count = file.read(&mut block).map_err(|_| Error::bad("unsafe_artifact_path"))?;
+        if count == 0 { break; }
+        digest.update(&block[..count]);
+        bytes = bytes.checked_add(count as u64).ok_or_else(|| Error::bad("unsafe_artifact_path"))?;
+    }
+    Ok((hex::encode(digest.finalize()), bytes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn audit_refuses_missing_roles_or_unsafe_evidence() {
+        let plan = json!({"accounts":[
+            {"role":"candidate","cohort":"continuous","scenario":"normal"},
+            {"role":"base","cohort":"continuous","scenario":"normal"}]});
+        let mut report = json!({"audit_version":"fixture-v1",
+            "evaluation":{"stress_reference":{"status":"fixture"}}, "accounts":[
+                {"role":"candidate","cohort":"continuous","scenario":"normal",
+                    "computation_id":"a".repeat(64),"evidence":["ledger"]}]});
+        assert_eq!(checked_audit(&plan, &report).unwrap_err().code, "verification_account_matrix_differs");
+        report["accounts"].as_array_mut().unwrap().push(json!({"role":"base","cohort":"continuous",
+            "scenario":"normal","computation_id":"b".repeat(64),"evidence":["../outside"]}));
+        assert_eq!(checked_audit(&plan, &report).unwrap_err().code, "invalid_account_evidence");
+        report["accounts"][1]["evidence"] = json!(["ledger", "ledger"]);
+        assert_eq!(checked_audit(&plan, &report).unwrap_err().code, "invalid_account_evidence");
+        report["accounts"][1]["evidence"] = json!(["base/ledger"]);
+        assert!(checked_audit(&plan, &report).is_ok());
+        assert_eq!(checked_audit_files(&report, &json!({"ledger":{}})).unwrap_err().code, "account_evidence_not_found");
+        report["evaluation"]["stress_reference"] = json!({});
+        assert_eq!(checked_audit(&plan, &report).unwrap_err().code, "invalid_verification_receipt");
+    }
+}

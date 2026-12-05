@@ -31,7 +31,8 @@ def template(archive):
                 accounts=[{key: row[key] for key in ACCOUNT_KEY} for row in rows])
 
 
-def test_admits_only_the_variant_and_preserves_every_frozen_market_and_matrix(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("shared_client", [False, True])
+def test_admits_only_the_variant_and_preserves_every_frozen_market_and_matrix(tmp_path, monkeypatch, capsys, shared_client):
     archive = ArchiveFixture(tmp_path / "archive")
     original = template(archive)
     release = tmp_path / "release"
@@ -39,6 +40,11 @@ def test_admits_only_the_variant_and_preserves_every_frozen_market_and_matrix(tm
     directory.mkdir(parents=True)
     settings = {"environment": "engineering", "archive_root": str(archive.archive_root),
                 "store_prefix": "fixture", "build_sha256": original["build_sha256"]}
+    source = release / "src"
+    if shared_client:
+        source = tmp_path / "client" / "src"
+        source.mkdir(parents=True)
+        settings["client_release"] = "client"
     (release / "installation.json").write_bytes(canonical_bytes(settings))
     original_path = directory / plan_filename("template", original["definition_sha256"])
     original_path.write_bytes(canonical_bytes(original))
@@ -51,6 +57,7 @@ def test_admits_only_the_variant_and_preserves_every_frozen_market_and_matrix(tm
                                      "--definition", str(path), "--definition-sha256", sha256(raw).hexdigest()])
     monkeypatch.setattr(sys, "path", list(sys.path))
     admit.main()
+    assert sys.path[0] == str(source)
     registered, = json.loads(capsys.readouterr().out)
     admit.main()
     assert json.loads(capsys.readouterr().out) == [registered]

@@ -7,7 +7,8 @@ from pathlib import Path
 from quant_research.core.experiment import canonical_hash
 
 from .historical_replay import logical_account
-from .protocol import PlanRegistry, ServiceError, canonical_bytes, exact_fields, parse_json, require, verify_attestation
+from .protocol import (PlanRegistry, ServiceError, account_matrix, canonical_bytes, digest, exact_fields, parse_json,
+                       require, run_id_valid, verify_attestation)
 from .qualification import SCHEMA as QUALIFICATION, historical_qualification
 
 
@@ -19,10 +20,60 @@ _RESULT_FIELDS = ('plan_id', 'item_id', 'delivery_comparison_id', 'status', 'can
 _ALIASES = ('comparison', 'cost_comparison', 'delay_comparison', 'reverse_comparison')
 _TREND58_ITEM = 'TREND58-VOLUME-MAGNITUDE'
 _TREND58_DEFINITION = '1795fd9656c264faa44ba09341bf00661cbbb3c4c377364e3d8a9e253a740d98'
+_RUST_FIRE = 'qr-fire-rust-historical-v1'
+_INDEPENDENT_SIGNAL_PROOF = 'independent-signal-proof.json'
 
 
-def historical_store_prefix(plan):
+def _ref_sha(execution, name):
+    ref = execution.get(name)
+    return ref.get('sha256') if isinstance(ref, dict) else None
+
+
+def _rust_store_prefix(settings):
+    if settings is None:
+        return 'qr_bt_eng_'
+    prefix = settings.get('store_prefix')
+    if settings.get('environment') != 'engineering' or not isinstance(prefix, str):
+        return None
+    suffix = prefix.removeprefix('qr_bt_eng_')
+    if (suffix != prefix and prefix.endswith('_') and len(prefix) <= 43
+            and all(c in 'abcdefghijklmnopqrstuvwxyz0123456789_' for c in suffix)):
+        return prefix
+    return None
+
+
+def historical_store_prefix(plan, *, settings=None):
     execution = plan['execution']
+    if not isinstance(execution, dict):
+        return None
+    if execution.get('schema') == 'qr-trend62-rust-historical-v1':
+        # The namespace comes from the trusted installed release, never a
+        # request or an arbitrary field in the plan. Keep the original queue
+        # available for the eventual normal cutover; isolated Rust engineering
+        # installations may use their own explicitly registered namespace.
+        comparison = execution.get('comparison_id')
+        plan_digest = _ref_sha(execution, 'plan_ref')
+        if (plan.get('runner') != 'historical' or plan.get('lane') != 'trend_following'
+                or not isinstance(execution.get('cohort'), str) or not execution['cohort']
+                or not isinstance(comparison, str) or not comparison
+                or plan.get('trial_id') != comparison or not digest(plan_digest)
+                or plan.get('plan_revision') != plan_digest
+                or not run_id_valid(execution.get('original_run_id'))
+                or not digest(execution.get('original_artifact_sha256'))
+                or not digest(_ref_sha(execution, 'original_plan_ref')) or not digest(_ref_sha(execution, 'packet_ref'))):
+            return None
+        return _rust_store_prefix(settings)
+    if execution.get('schema') == _RUST_FIRE:
+        if (plan.get('runner') != 'historical' or plan.get('lane') != 'bank_fire_cashflow'
+                or not isinstance(plan.get('trial_id'), str) or not plan['trial_id'].startswith('campaign:')
+                or not digest(plan.get('plan_revision'))
+                or not isinstance(execution.get('cohort'), str) or not execution['cohort']
+                or not run_id_valid(execution.get('original_run_id'))
+                or not digest(execution.get('original_artifact_sha256'))
+                or not all(digest(_ref_sha(execution, name)) for name in
+                           ('original_plan_ref', 'original_installation_ref', 'market_manifest_ref'))):
+            return None
+        return _rust_store_prefix(settings)
     if 'original_approved_plan' in execution:
         from .historical_reserve_original import PREFIX, original_matches
         return PREFIX if original_matches(plan) else None
@@ -69,6 +120,136 @@ def _releases(root):
     return Path(root).resolve(strict=True)
 
 
+def _fire_original_plan(plan, release_root):
+    execution = plan['execution']
+    require(is_exact_historical_plan(plan), 'historical_replacement_plan_differs')
+    root = _releases(release_root)
+
+    def pinned(reference):
+        path = Path(reference['path'])
+        require(path.is_absolute() and path.is_file() and path.resolve(strict=True) == path,
+                'historical_replacement_original_rust_reference_unavailable')
+        return _resolved_json({reference['sha256']: path}, reference)
+
+    installation_ref = execution['original_installation_ref']
+    installation = Path(installation_ref['path'])
+    require(installation.name == 'installation.json' and installation.parent.parent.resolve() == root,
+            'historical_replacement_original_rust_installation_differs')
+    settings = pinned(installation_ref)
+    old = pinned(execution['original_plan_ref'])
+    original = old['execution']
+    old_registry = PlanRegistry([], plan_dir=installation.parent / 'plans')
+    approved = old_registry.get(old['trial_id'], old['definition_sha256'], 'research')
+    require(approved == old and settings.get('environment') == 'engineering'
+            and settings.get('build_sha256') == old['build_sha256']
+            and all(plan[key] == old[key] for key in ('runner', 'lane', 'trial_id', 'task_id', 'definition_sha256',
+                                                       'plan_revision', 'disclosure', 'principals'))
+            and account_matrix(old['accounts'], bare=True) == account_matrix(plan['accounts'], bare=True)
+            and original['schema'] == 'historical_legacy_campaign_replay_v1'
+            and original['cohort'] == execution['cohort']
+            and original['comparison_id'] == plan['trial_id'] and original['run_id'] == plan['task_id']
+            and original['plan_ref']['sha256'] == plan['plan_revision']
+            and digest(_ref_sha(original, 'independent_signal_source_ref'))
+            and 'cost_policy' not in original and 'share_exchange_amendment' not in original,
+            'historical_replacement_original_rust_plan_differs')
+    return settings, old
+
+
+def historical_execution(plan, *, release_root=None):
+    """Read the original execution fields while preserving the signed service plan."""
+    execution = plan['execution']
+    if execution.get('schema') != _RUST_FIRE:
+        return execution
+    _, old = _fire_original_plan(plan, release_root)
+    return old['execution']
+
+
+def historical_original_accounts(plan, manifest, *, release_root=None):
+    """Read the issued Python predecessor when the new proof compares its service accounts."""
+    execution = plan['execution']
+    if execution.get('schema') != _RUST_FIRE:
+        return {}
+    from quant_research.adapters.central import CentralStore
+
+    from .jobs import MySQLJobs
+
+    settings, old = _fire_original_plan(plan, release_root)
+    store = CentralStore(prefix=settings['store_prefix'], archive_root=settings['archive_root'])
+    run = execution['original_run_id']
+    old_hash = canonical_hash(old)
+    job = MySQLJobs(store, settings['environment']).get(run)
+    require(job and job['state'] == 'succeeded' and job['trial_id'] == old['trial_id']
+            and job['definition_sha256'] == old['definition_sha256'] and job['plan_sha256'] == old_hash
+            and job['principal'] in old['principals'],
+            'historical_replacement_original_rust_run_differs')
+    envelope = job['attestation']
+    require(manifest['evaluation']['delivery_compatibility']['original_attestation_sha256'] == canonical_hash(envelope),
+            'historical_replacement_original_rust_run_differs')
+    resolved = {}
+
+    def resolve_expected(sizes):
+        resolved.update(store.resolve_many(sizes, expected_sizes=sizes, io_workers=4))
+        return resolved
+
+    original = verify_attestation(
+        envelope, {settings['key_id']: settings['public_key_hex']}, environment=settings['environment'],
+        trial_id=old['trial_id'], task_id=old['task_id'], lane=old['lane'], definition_sha256=old['definition_sha256'],
+        plan_revision=old['plan_revision'], expected_accounts=old['accounts'], resolve_many=store.resolve_many,
+        plan_sha256=old_hash, build_sha256=old['build_sha256'], run_id=run, audit_version='historical_exact_native_v1',
+        resolve_expected=resolve_expected)
+    require(original['artifact_ref']['sha256'] == execution['original_artifact_sha256']
+            and original['evaluation']['independent_signal_source_ref'] == old['execution']['independent_signal_source_ref'],
+            'historical_replacement_original_rust_run_differs')
+    return {(row['role'], row['scenario']): (row, resolved) for row in original['accounts']}
+
+
+def historical_account_predecessor(original, original_approval):
+    """Return the account identity and manifest the new comparison must cite."""
+    if original_approval is None:
+        return original['account_id'], original['manifest_sha256']
+    signed, resolved = original_approval
+    aid = signed['computation_id']
+    stem = f'accounts/{aid}/'
+    evidence = {ref['path']: ref for ref in signed['evidence']}
+    manifest_ref = evidence.get(stem + 'manifest.json')
+    verification_ref = evidence.get(stem + f'verification-{original["account_id"]}.json')
+    require(manifest_ref is not None and verification_ref is not None,
+            'historical_replacement_original_rust_account_differs')
+    manifest = _resolved_json(resolved, manifest_ref)
+    verification = _resolved_json(resolved, verification_ref)
+    require(canonical_hash(manifest['identity']) == aid and manifest['audit']['status'] == 'passed'
+            and verification['new_account_id'] == aid and verification['original_account_id'] == original['account_id']
+            and verification['original_manifest_sha256'] == original['manifest_sha256']
+            and verification['independent_audit']['status'] == 'passed'
+            and verification['exact_table_comparison']['status'] == 'passed'
+            and verification['exact_table_comparison']['tables'] == len(manifest['tables']),
+            'historical_replacement_original_rust_account_differs')
+    return aid, manifest_ref['sha256']
+
+
+def verify_historical_signal_proof(plan, execution, evaluation, files, resolved):
+    approved = execution.get('independent_signal_source_ref')
+    proof = evaluation.get('independent_signal_source_ref')
+    rust_fire = plan['execution'].get('schema') == _RUST_FIRE
+    name = _INDEPENDENT_SIGNAL_PROOF
+    require((isinstance(proof, dict) and proof.get('path') == name) if rust_fire else proof == approved,
+            'historical_replacement_signal_proof_differs')
+    if proof is None:
+        return
+    entry = files.get(name, {})
+    require(entry.get('sha256') == proof.get('sha256') and entry.get('byte_size') == proof.get('bytes')
+            and digest(proof.get('sha256')) and proof['sha256'] in resolved,
+            'historical_replacement_signal_proof_differs')
+    if rust_fire:
+        source = _resolved_json(resolved, proof)
+        require(source.get('schema') == 'qr-rust-fire-historical-source-v1'
+                and source.get('plan_sha256') == canonical_hash(plan)
+                and source.get('market_manifest_ref') == plan['execution']['market_manifest_ref']
+                and source.get('original_signed_source_ref') == approved
+                and source.get('old_target_and_receipt_comparison') == 'all_formed_rows_exact',
+                'historical_replacement_signal_proof_differs')
+
+
 def _approved(root, approval, trial):
     for release in sorted(_releases(root).iterdir()):
         if (release.is_symlink() or not (release / 'installation.json').is_file()
@@ -87,7 +268,7 @@ def _approved(root, approval, trial):
                 raise
             continue
         if canonical_hash(plan) == approval['plan_sha256']:
-            prefix = historical_store_prefix(plan)
+            prefix = historical_store_prefix(plan, settings=settings)
             require(prefix is not None and settings.get('store_prefix') == prefix
                     and plan['plan_revision'] == approval['plan_revision'],
                     'historical_replacement_plan_differs')
@@ -130,7 +311,7 @@ def read_replacement(result, *, comparison_id, lane, task_id, original_plan_ref,
     exact_fields(result, (*_RESULT_FIELDS, *aliases), 'invalid_historical_replacement_result_fields')
     approval = layer['approval']
     settings, plan = _approved(release_root, approval, comparison_id)
-    execution = plan['execution']
+    execution = historical_execution(plan, release_root=release_root)
     envelope = layer['signed_attestation']
     require(plan['lane'] == lane and plan['task_id'] == task_id and execution['comparison_id'] == comparison_id
             and plan['build_sha256'] == approval['build_sha256']
@@ -158,11 +339,10 @@ def read_replacement(result, *, comparison_id, lane, task_id, original_plan_ref,
         resolve_many=resolve_many, plan_sha256=approval['plan_sha256'], build_sha256=settings['build_sha256'],
         audit_version='historical_exact_native_v1')
     declared = manifest['evaluation']
-    proof = execution.get('independent_signal_source_ref')
-    if proof:
-        entry = _resolved_json(resolved, manifest['artifact_ref'])['files']['independent-signal-proof.json']
-        require(entry['sha256'] == proof['sha256'] and entry['byte_size'] == proof['bytes'],
-                'historical_replacement_signal_proof_differs')
+    if (declared.get('independent_signal_source_ref') is not None
+            or execution.get('independent_signal_source_ref') is not None):
+        files = _resolved_json(resolved, manifest['artifact_ref'])['files']
+        verify_historical_signal_proof(plan, execution, declared, files, resolved)
     original_review = _archived_json(store, layer['original_economic_review_ref'])
     require(manifest['artifact_ref'] == layer['artifact_ref']
             and result['artifact_ref'] == manifest['artifact_ref']
@@ -172,7 +352,6 @@ def read_replacement(result, *, comparison_id, lane, task_id, original_plan_ref,
             and result['lane'] == lane and result['cohort'] == execution['cohort']
             and result['candidate_id'].removeprefix('legacy:') == plan['definition_sha256']
             and (plan['runner'] != 't43_reconstruction' or declared.get('opening_policy') == 'original')
-            and declared.get('independent_signal_source_ref') == execution.get('independent_signal_source_ref')
             and declared['original_review_sha256'] == layer['original_economic_review_ref']['sha256']
             and original_review['comparison_id'] == comparison_id and original_review['complete'] is True
             and original_review['comparison_sha256'] == layer['original_comparison_sha256']
@@ -235,8 +414,10 @@ def read_replacement(result, *, comparison_id, lane, task_id, original_plan_ref,
         return {**ref, 'path': str(resolved[ref['sha256']])}
 
     accounts = {}
+    predecessors = historical_original_accounts(plan, manifest, release_root=release_root)
     for name, original_role in roles.items():
         role = logical_account(name, frozen_plan)
+        old_id, old_manifest = historical_account_predecessor(original_role, predecessors[role] if predecessors else None)
         signed = by_slot[role]
         registered = layer['account_refs'][name]
         aid = signed['computation_id']
@@ -245,19 +426,22 @@ def read_replacement(result, *, comparison_id, lane, task_id, original_plan_ref,
         verification_ref = registered['verification_ref']
         tables = registered['tables']
         stem = f'accounts/{aid}/'
+        expected_paths = (manifest_ref, verification_ref, *tables.values())
+        if plan['execution'].get('schema') == _RUST_FIRE:
+            expected_paths += (declared['independent_signal_source_ref'],)
         require(registered['computation_id'] == aid and manifest_ref.get('path') == stem + 'manifest.json'
-                and verification_ref.get('path') == stem + f'verification-{original_role["account_id"]}.json'
+                and verification_ref.get('path') == stem + f'verification-{old_id}.json'
                 and 'daily_equity' in tables and set(frozen_plan['delivery_contract']['required_tables']) <= tables.keys()
-                and all(ref == signed_refs.get(ref.get('path')) for ref in (manifest_ref, verification_ref, *tables.values()))
-                and {ref['path'] for ref in (manifest_ref, verification_ref, *tables.values())} == signed_refs.keys(),
+                and all(ref == signed_refs.get(ref.get('path')) for ref in expected_paths)
+                and {ref['path'] for ref in expected_paths} == signed_refs.keys(),
                 'historical_replacement_account_binding_differs')
         account_manifest = _resolved_json(resolved, manifest_ref)
         verification = _resolved_json(resolved, verification_ref)
         require((account_manifest.get('audit') or {}).get('status') == 'passed'
                 and canonical_hash(account_manifest['identity']) == aid
                 and verification['new_account_id'] == aid
-                and verification['original_account_id'] == original_role['account_id']
-                and verification['original_manifest_sha256'] == original_role['manifest_sha256']
+                and verification['original_account_id'] == old_id
+                and verification['original_manifest_sha256'] == old_manifest
                 and verification['exact_table_comparison']['status'] == 'passed'
                 and verification['exact_table_comparison']['tables'] == len(tables)
                 and verification['independent_audit']['status'] == 'passed'

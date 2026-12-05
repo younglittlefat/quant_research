@@ -1,0 +1,1552 @@
+{
+  "allocation_diagnostics": {
+    "allocation_policy_applied": false,
+    "allocation_policy_present": false,
+    "weighting_mode": "static"
+  },
+  "circuit_breaker": false,
+  "component_runs": [
+    {
+      "component_id": "macd_core",
+      "configured_weight": 0.56,
+      "effective_weight": 0.56,
+      "label": "MACD core",
+      "signals": {
+        "S00": 1,
+        "S01": 0,
+        "S02": 1,
+        "S03": 1,
+        "S04": 0,
+        "S05": 1,
+        "S06": 0,
+        "S07": 0,
+        "S08": 1,
+        "S09": 0,
+        "S10": 0,
+        "S11": 0,
+        "S12": 0,
+        "S13": 0,
+        "S14": 0,
+        "S15": 0,
+        "S16": 0,
+        "S17": 0,
+        "S18": 0,
+        "S19": 0
+      },
+      "strategy": "macd_cross",
+      "target_portfolio": {
+        "target_positions": {
+          "S00": {
+            "adj_close": 10.0,
+            "close": 10.0,
+            "execution_price": 10.0,
+            "execution_price_source": "raw_close",
+            "price": 10.0,
+            "price_date": "20200209",
+            "price_source": "raw_close",
+            "raw_close": 10.0,
+            "shares": 1100,
+            "value": 11000.0,
+            "weight": 0.12270445943049789
+          },
+          "S02": {
+            "adj_close": 10.07,
+            "close": 10.07,
+            "execution_price": 10.07,
+            "execution_price_source": "raw_close",
+            "price": 10.07,
+            "price_date": "20200209",
+            "price_source": "raw_close",
+            "raw_close": 10.07,
+            "shares": 1100,
+            "value": 11077.0,
+            "weight": 0.12198961671949564
+          },
+          "S03": {
+            "adj_close": 10.56,
+            "close": 10.56,
+            "execution_price": 10.56,
+            "execution_price_source": "raw_close",
+            "price": 10.56,
+            "price_date": "20200209",
+            "price_source": "raw_close",
+            "raw_close": 10.56,
+            "shares": 1200,
+            "value": 12672.0,
+            "weight": 0.13990701160052352
+          },
+          "S05": {
+            "adj_close": 10.63,
+            "close": 10.63,
+            "execution_price": 10.63,
+            "execution_price_source": "raw_close",
+            "price": 10.63,
+            "price_date": "20200209",
+            "price_source": "raw_close",
+            "raw_close": 10.63,
+            "shares": 1200,
+            "value": 12756.000000000002,
+            "weight": 0.13760330692467734
+          },
+          "S08": {
+            "adj_close": 10.28,
+            "close": 10.28,
+            "execution_price": 10.28,
+            "execution_price_source": "raw_close",
+            "price": 10.28,
+            "price_date": "20200209",
+            "price_source": "raw_close",
+            "raw_close": 10.28,
+            "shares": 1300,
+            "value": 13364.0,
+            "weight": 0.14332164949166595
+          },
+          "S10": {
+            "adj_close": 10.35,
+            "close": 10.35,
+            "execution_price": 10.35,
+            "execution_price_source": "raw_close",
+            "price": 10.35,
+            "price_date": "20200209",
+            "price_source": "raw_close",
+            "raw_close": 10.35,
+            "shares": 1300,
+            "value": 13455.0,
+            "weight": 0.14332164949166595
+          },
+          "S14": {
+            "adj_close": 10.49,
+            "close": 10.49,
+            "execution_price": 10.49,
+            "execution_price_source": "raw_close",
+            "price": 10.49,
+            "price_date": "20200209",
+            "price_source": "raw_close",
+            "raw_close": 10.49,
+            "shares": 1200,
+            "value": 12588.0,
+            "weight": 0.14115230634147372
+          }
+        },
+        "to_buy": [
+          {
+            "reason": "Top N buy signal (score=20.0000)",
+            "shares": 1100,
+            "symbol": "S00",
+            "target_weight": 0.12270445943049789
+          },
+          {
+            "reason": "Top N buy signal (score=18.0000)",
+            "shares": 1100,
+            "symbol": "S02",
+            "target_weight": 0.12198961671949564
+          },
+          {
+            "reason": "Top N buy signal (score=17.0000)",
+            "shares": 1200,
+            "symbol": "S03",
+            "target_weight": 0.13990701160052352
+          },
+          {
+            "reason": "Top N buy signal (score=15.0000)",
+            "shares": 1200,
+            "symbol": "S05",
+            "target_weight": 0.13760330692467734
+          },
+          {
+            "reason": "Top N buy signal (score=12.0000)",
+            "shares": 1300,
+            "symbol": "S08",
+            "target_weight": 0.14332164949166595
+          }
+        ],
+        "to_hold": [
+          "S10",
+          "S14"
+        ],
+        "to_sell": [
+          {
+            "reason": "Chandelier Exit triggered (price=10.07, stop=10.28, highest=10.95)",
+            "symbol": "S02"
+          }
+        ]
+      }
+    },
+    {
+      "component_id": "supertrend_capture",
+      "configured_weight": 0.24,
+      "effective_weight": 0.24,
+      "label": "Supertrend capture",
+      "signals": {
+        "S00": 0,
+        "S01": 1,
+        "S02": 1,
+        "S03": 0,
+        "S04": 0,
+        "S05": 0,
+        "S06": 1,
+        "S07": 1,
+        "S08": 0,
+        "S09": 0,
+        "S10": 0,
+        "S11": 0,
+        "S12": 0,
+        "S13": 0,
+        "S14": 0,
+        "S15": 0,
+        "S16": 0,
+        "S17": 0,
+        "S18": 0,
+        "S19": 0
+      },
+      "strategy": "supertrend",
+      "target_portfolio": {
+        "target_positions": {
+          "S01": {
+            "adj_close": 10.49,
+            "close": 10.49,
+            "execution_price": 10.49,
+            "execution_price_source": "raw_close",
+            "price": 10.49,
+            "price_date": "20200209",
+            "price_source": "raw_close",
+            "raw_close": 10.49,
+            "shares": 1300,
+            "value": 13637.0,
+            "weight": 0.15
+          },
+          "S02": {
+            "adj_close": 10.07,
+            "close": 10.07,
+            "execution_price": 10.07,
+            "execution_price_source": "raw_close",
+            "price": 10.07,
+            "price_date": "20200209",
+            "price_source": "raw_close",
+            "raw_close": 10.07,
+            "shares": 1300,
+            "value": 13091.0,
+            "weight": 0.14624319258461893
+          },
+          "S06": {
+            "adj_close": 10.21,
+            "close": 10.21,
+            "execution_price": 10.21,
+            "execution_price_source": "raw_close",
+            "price": 10.21,
+            "price_date": "20200209",
+            "price_source": "raw_close",
+            "raw_close": 10.21,
+            "shares": 1300,
+            "value": 13273.000000000002,
+            "weight": 0.15
+          },
+          "S07": {
+            "adj_close": 10.7,
+            "close": 10.7,
+            "execution_price": 10.7,
+            "execution_price_source": "raw_close",
+            "price": 10.7,
+            "price_date": "20200209",
+            "price_source": "raw_close",
+            "raw_close": 10.7,
+            "shares": 1300,
+            "value": 13909.999999999998,
+            "weight": 0.15
+          },
+          "S10": {
+            "adj_close": 10.35,
+            "close": 10.35,
+            "execution_price": 10.35,
+            "execution_price_source": "raw_close",
+            "price": 10.35,
+            "price_date": "20200209",
+            "price_source": "raw_close",
+            "raw_close": 10.35,
+            "shares": 1300,
+            "value": 13455.0,
+            "weight": 0.15
+          },
+          "S14": {
+            "adj_close": 10.49,
+            "close": 10.49,
+            "execution_price": 10.49,
+            "execution_price_source": "raw_close",
+            "price": 10.49,
+            "price_date": "20200209",
+            "price_source": "raw_close",
+            "raw_close": 10.49,
+            "shares": 1300,
+            "value": 13637.0,
+            "weight": 0.15
+          }
+        },
+        "to_buy": [
+          {
+            "reason": "Top N buy signal (score=19.0000)",
+            "shares": 1300,
+            "symbol": "S01",
+            "target_weight": 0.15
+          },
+          {
+            "reason": "Top N buy signal (score=18.0000)",
+            "shares": 1300,
+            "symbol": "S02",
+            "target_weight": 0.14624319258461893
+          },
+          {
+            "reason": "Top N buy signal (score=14.0000)",
+            "shares": 1300,
+            "symbol": "S06",
+            "target_weight": 0.15
+          },
+          {
+            "reason": "Top N buy signal (score=13.0000)",
+            "shares": 1300,
+            "symbol": "S07",
+            "target_weight": 0.15
+          }
+        ],
+        "to_hold": [
+          "S10",
+          "S14"
+        ],
+        "to_sell": [
+          {
+            "reason": "Chandelier Exit triggered (price=10.07, stop=10.28, highest=10.95)",
+            "symbol": "S02"
+          }
+        ]
+      }
+    },
+    {
+      "component_id": "aroon_hybrid_sleeve",
+      "configured_weight": 0.2,
+      "effective_weight": 0.2,
+      "label": "Aroon hybrid sleeve",
+      "signals": {
+        "S00": 1,
+        "S01": 0,
+        "S02": 0,
+        "S03": 0,
+        "S04": 1,
+        "S05": 1,
+        "S06": 0,
+        "S07": 0,
+        "S08": 0,
+        "S09": 1,
+        "S10": 0,
+        "S11": 0,
+        "S12": 0,
+        "S13": 0,
+        "S14": 0,
+        "S15": 0,
+        "S16": 0,
+        "S17": 0,
+        "S18": 0,
+        "S19": 0
+      },
+      "strategy": "aroon_hybrid",
+      "target_portfolio": {
+        "target_positions": {
+          "S00": {
+            "adj_close": 10.0,
+            "close": 10.0,
+            "execution_price": 10.0,
+            "execution_price_source": "raw_close",
+            "price": 10.0,
+            "price_date": "20200209",
+            "price_source": "raw_close",
+            "raw_close": 10.0,
+            "shares": 1400,
+            "value": 14000.0,
+            "weight": 0.14754408315414902
+          },
+          "S04": {
+            "adj_close": 10.14,
+            "close": 10.14,
+            "execution_price": 10.14,
+            "execution_price_source": "raw_close",
+            "price": 10.14,
+            "price_date": "20200209",
+            "price_source": "raw_close",
+            "raw_close": 10.14,
+            "shares": 1400,
+            "value": 14196.0,
+            "weight": 0.15
+          },
+          "S05": {
+            "adj_close": 10.63,
+            "close": 10.63,
+            "execution_price": 10.63,
+            "execution_price_source": "raw_close",
+            "price": 10.63,
+            "price_date": "20200209",
+            "price_source": "raw_close",
+            "raw_close": 10.63,
+            "shares": 1300,
+            "value": 13819.000000000002,
+            "weight": 0.15
+          },
+          "S09": {
+            "adj_close": 10.77,
+            "close": 10.77,
+            "execution_price": 10.77,
+            "execution_price_source": "raw_close",
+            "price": 10.77,
+            "price_date": "20200209",
+            "price_source": "raw_close",
+            "raw_close": 10.77,
+            "shares": 1300,
+            "value": 14001.0,
+            "weight": 0.15
+          },
+          "S10": {
+            "adj_close": 10.35,
+            "close": 10.35,
+            "execution_price": 10.35,
+            "execution_price_source": "raw_close",
+            "price": 10.35,
+            "price_date": "20200209",
+            "price_source": "raw_close",
+            "raw_close": 10.35,
+            "shares": 1300,
+            "value": 13455.0,
+            "weight": 0.15
+          },
+          "S14": {
+            "adj_close": 10.49,
+            "close": 10.49,
+            "execution_price": 10.49,
+            "execution_price_source": "raw_close",
+            "price": 10.49,
+            "price_date": "20200209",
+            "price_source": "raw_close",
+            "raw_close": 10.49,
+            "shares": 1300,
+            "value": 13637.0,
+            "weight": 0.15
+          }
+        },
+        "to_buy": [
+          {
+            "reason": "Top N buy signal (score=20.0000)",
+            "shares": 1400,
+            "symbol": "S00",
+            "target_weight": 0.14754408315414902
+          },
+          {
+            "reason": "Top N buy signal (score=16.0000)",
+            "shares": 1400,
+            "symbol": "S04",
+            "target_weight": 0.15
+          },
+          {
+            "reason": "Top N buy signal (score=15.0000)",
+            "shares": 1300,
+            "symbol": "S05",
+            "target_weight": 0.15
+          },
+          {
+            "reason": "Top N buy signal (score=11.0000)",
+            "shares": 1300,
+            "symbol": "S09",
+            "target_weight": 0.15
+          }
+        ],
+        "to_hold": [
+          "S10",
+          "S14"
+        ],
+        "to_sell": [
+          {
+            "reason": "Chandelier Exit triggered (price=10.07, stop=10.28, highest=10.95)",
+            "symbol": "S02"
+          }
+        ]
+      }
+    }
+  ],
+  "deferred_orders": [],
+  "effective_component_weights": {
+    "aroon_hybrid_sleeve": 0.2,
+    "macd_core": 0.56,
+    "supertrend_capture": 0.24
+  },
+  "execution_policy": {
+    "actionable_order_count": 12,
+    "config": {
+      "commission_rate": 0.0003,
+      "deferred_accumulation_days": 5,
+      "deferred_accumulation_enabled": true,
+      "enabled": true,
+      "forced_exit_reason_tokens": [
+        "risk",
+        "stop",
+        "circuit",
+        "force",
+        "forced",
+        "trend reversal",
+        "strategy sell signal",
+        "target_out",
+        "exit"
+      ],
+      "min_fee": 5.0,
+      "min_notional": 500.0,
+      "reversal_lookback_days": 3,
+      "reversal_notional": 2000.0
+    },
+    "defer_all_reason_counts": {},
+    "defer_reason_counts": {},
+    "deferred_accumulation_observation_count": 0,
+    "deferred_accumulation_threshold_met_count": 0,
+    "deferred_order_count": 0,
+    "enabled": true,
+    "estimated_actionable_fee": 60.0,
+    "estimated_actionable_value": 72744.0,
+    "estimated_deferred_fee": 0,
+    "estimated_deferred_value": 0,
+    "estimated_raw_fee": 60.0,
+    "estimated_raw_value": 72744.0,
+    "history_order_count": 0,
+    "raw_order_count": 12,
+    "risk_exit_exempt_count": 0,
+    "strategy_id": "trend_current_default_family_mix",
+    "version": 1
+  },
+  "execution_policy_decisions": [
+    {
+      "action": "buy",
+      "decision": "keep",
+      "deferred_accumulation": null,
+      "estimated_fee": 5.0,
+      "estimated_value": 9315.0,
+      "forced_exit_exempt": false,
+      "history_match": null,
+      "raw_index": 0,
+      "reasons": [],
+      "shares": 900,
+      "symbol": "S10"
+    },
+    {
+      "action": "buy",
+      "decision": "keep",
+      "deferred_accumulation": null,
+      "estimated_fee": 5.0,
+      "estimated_value": 12588.0,
+      "forced_exit_exempt": false,
+      "history_match": null,
+      "raw_index": 1,
+      "reasons": [],
+      "shares": 1200,
+      "symbol": "S14"
+    },
+    {
+      "action": "buy",
+      "decision": "keep",
+      "deferred_accumulation": null,
+      "estimated_fee": 5.0,
+      "estimated_value": 10630.0,
+      "forced_exit_exempt": false,
+      "history_match": null,
+      "raw_index": 2,
+      "reasons": [],
+      "shares": 1000,
+      "symbol": "S05"
+    },
+    {
+      "action": "buy",
+      "decision": "keep",
+      "deferred_accumulation": null,
+      "estimated_fee": 5.0,
+      "estimated_value": 3021.0,
+      "forced_exit_exempt": false,
+      "history_match": null,
+      "raw_index": 3,
+      "reasons": [],
+      "shares": 300,
+      "symbol": "S02"
+    },
+    {
+      "action": "buy",
+      "decision": "keep",
+      "deferred_accumulation": null,
+      "estimated_fee": 5.0,
+      "estimated_value": 9000.0,
+      "forced_exit_exempt": false,
+      "history_match": null,
+      "raw_index": 4,
+      "reasons": [],
+      "shares": 900,
+      "symbol": "S00"
+    },
+    {
+      "action": "buy",
+      "decision": "keep",
+      "deferred_accumulation": null,
+      "estimated_fee": 5.0,
+      "estimated_value": 7196.0,
+      "forced_exit_exempt": false,
+      "history_match": null,
+      "raw_index": 5,
+      "reasons": [],
+      "shares": 700,
+      "symbol": "S08"
+    },
+    {
+      "action": "buy",
+      "decision": "keep",
+      "deferred_accumulation": null,
+      "estimated_fee": 5.0,
+      "estimated_value": 7392.0,
+      "forced_exit_exempt": false,
+      "history_match": null,
+      "raw_index": 6,
+      "reasons": [],
+      "shares": 700,
+      "symbol": "S03"
+    },
+    {
+      "action": "buy",
+      "decision": "keep",
+      "deferred_accumulation": null,
+      "estimated_fee": 5.0,
+      "estimated_value": 3147.0,
+      "forced_exit_exempt": false,
+      "history_match": null,
+      "raw_index": 7,
+      "reasons": [],
+      "shares": 300,
+      "symbol": "S01"
+    },
+    {
+      "action": "buy",
+      "decision": "keep",
+      "deferred_accumulation": null,
+      "estimated_fee": 5.0,
+      "estimated_value": 3063.0000000000005,
+      "forced_exit_exempt": false,
+      "history_match": null,
+      "raw_index": 8,
+      "reasons": [],
+      "shares": 300,
+      "symbol": "S06"
+    },
+    {
+      "action": "buy",
+      "decision": "keep",
+      "deferred_accumulation": null,
+      "estimated_fee": 5.0,
+      "estimated_value": 3210.0,
+      "forced_exit_exempt": false,
+      "history_match": null,
+      "raw_index": 9,
+      "reasons": [],
+      "shares": 300,
+      "symbol": "S07"
+    },
+    {
+      "action": "buy",
+      "decision": "keep",
+      "deferred_accumulation": null,
+      "estimated_fee": 5.0,
+      "estimated_value": 2028.0,
+      "forced_exit_exempt": false,
+      "history_match": null,
+      "raw_index": 10,
+      "reasons": [],
+      "shares": 200,
+      "symbol": "S04"
+    },
+    {
+      "action": "buy",
+      "decision": "keep",
+      "deferred_accumulation": null,
+      "estimated_fee": 5.0,
+      "estimated_value": 2154.0,
+      "forced_exit_exempt": false,
+      "history_match": null,
+      "raw_index": 11,
+      "reasons": [],
+      "shares": 200,
+      "symbol": "S09"
+    }
+  ],
+  "max_total_exposure": 0.95,
+  "metadata": {
+    "as_of_date": "2020-02-09",
+    "component_count": 3,
+    "execution_mode": "family_mix",
+    "execution_policy": {
+      "actionable_order_count": 12,
+      "config": {
+        "commission_rate": 0.0003,
+        "deferred_accumulation_days": 5,
+        "deferred_accumulation_enabled": true,
+        "enabled": true,
+        "forced_exit_reason_tokens": [
+          "risk",
+          "stop",
+          "circuit",
+          "force",
+          "forced",
+          "trend reversal",
+          "strategy sell signal",
+          "target_out",
+          "exit"
+        ],
+        "min_fee": 5.0,
+        "min_notional": 500.0,
+        "reversal_lookback_days": 3,
+        "reversal_notional": 2000.0
+      },
+      "defer_all_reason_counts": {},
+      "defer_reason_counts": {},
+      "deferred_accumulation_observation_count": 0,
+      "deferred_accumulation_threshold_met_count": 0,
+      "deferred_order_count": 0,
+      "enabled": true,
+      "estimated_actionable_fee": 60.0,
+      "estimated_actionable_value": 72744.0,
+      "estimated_deferred_fee": 0,
+      "estimated_deferred_value": 0,
+      "estimated_raw_fee": 60.0,
+      "estimated_raw_value": 72744.0,
+      "history_order_count": 0,
+      "raw_order_count": 12,
+      "risk_exit_exempt_count": 0,
+      "strategy_id": "trend_current_default_family_mix",
+      "version": 1
+    },
+    "mix_label": "macd_supertrend_aroon_hybrid_sleeve_20",
+    "mix_type": "risk_budgeted_family_mix",
+    "num_actionable_orders": 12,
+    "num_buy_orders": 12,
+    "num_deferred_orders": 0,
+    "num_raw_orders": 12,
+    "num_sell_orders": 0,
+    "weighting_mode": "static"
+  },
+  "orders": [
+    {
+      "action": "buy",
+      "adj_close": 10.35,
+      "close": 10.35,
+      "current_price": 10.35,
+      "estimated_value": 9315.0,
+      "execution_price": 10.35,
+      "execution_price_source": "raw_close",
+      "momentum_score": 10.0,
+      "price_date": "20200209",
+      "price_source": "raw_close",
+      "raw_close": 10.35,
+      "reason": "rebalance_add",
+      "shares": 900,
+      "signal_strength": 0.0,
+      "symbol": "S10",
+      "target_weight": 0.14626012371533295
+    },
+    {
+      "action": "buy",
+      "adj_close": 10.49,
+      "close": 10.49,
+      "current_price": 10.49,
+      "estimated_value": 12588.0,
+      "execution_price": 10.49,
+      "execution_price_source": "raw_close",
+      "momentum_score": 6.0,
+      "price_date": "20200209",
+      "price_source": "raw_close",
+      "raw_close": 10.49,
+      "reason": "rebalance_add",
+      "shares": 1200,
+      "signal_strength": 0.0,
+      "symbol": "S14",
+      "target_weight": 0.14504529155122528
+    },
+    {
+      "action": "buy",
+      "adj_close": 10.63,
+      "close": 10.63,
+      "current_price": 10.63,
+      "estimated_value": 10630.0,
+      "execution_price": 10.63,
+      "execution_price_source": "raw_close",
+      "momentum_score": 15.0,
+      "price_date": "20200209",
+      "price_source": "raw_close",
+      "raw_close": 10.63,
+      "reason": "family_mix:macd_core",
+      "shares": 1000,
+      "signal_strength": 1.0,
+      "symbol": "S05",
+      "target_weight": 0.10705785187781931
+    },
+    {
+      "action": "buy",
+      "adj_close": 10.07,
+      "close": 10.07,
+      "current_price": 10.07,
+      "estimated_value": 3021.0,
+      "execution_price": 10.07,
+      "execution_price_source": "raw_close",
+      "momentum_score": 18.0,
+      "price_date": "20200209",
+      "price_source": "raw_close",
+      "raw_close": 10.07,
+      "reason": "rebalance_add",
+      "shares": 300,
+      "signal_strength": -1.0,
+      "symbol": "S02",
+      "target_weight": 0.10341255158322611
+    },
+    {
+      "action": "buy",
+      "adj_close": 10.0,
+      "close": 10.0,
+      "current_price": 10.0,
+      "estimated_value": 9000.0,
+      "execution_price": 10.0,
+      "execution_price_source": "raw_close",
+      "momentum_score": 20.0,
+      "price_date": "20200209",
+      "price_source": "raw_close",
+      "raw_close": 10.0,
+      "reason": "family_mix:macd_core",
+      "shares": 900,
+      "signal_strength": 1.0,
+      "symbol": "S00",
+      "target_weight": 0.09822331391190864
+    },
+    {
+      "action": "buy",
+      "adj_close": 10.28,
+      "close": 10.28,
+      "current_price": 10.28,
+      "estimated_value": 7196.0,
+      "execution_price": 10.28,
+      "execution_price_source": "raw_close",
+      "momentum_score": 12.0,
+      "price_date": "20200209",
+      "price_source": "raw_close",
+      "raw_close": 10.28,
+      "reason": "family_mix:macd_core",
+      "shares": 700,
+      "signal_strength": 1.0,
+      "symbol": "S08",
+      "target_weight": 0.08026012371533295
+    },
+    {
+      "action": "buy",
+      "adj_close": 10.56,
+      "close": 10.56,
+      "current_price": 10.56,
+      "estimated_value": 7392.0,
+      "execution_price": 10.56,
+      "execution_price_source": "raw_close",
+      "momentum_score": 17.0,
+      "price_date": "20200209",
+      "price_source": "raw_close",
+      "raw_close": 10.56,
+      "reason": "family_mix:macd_core",
+      "shares": 700,
+      "signal_strength": 1.0,
+      "symbol": "S03",
+      "target_weight": 0.07834792649629317
+    },
+    {
+      "action": "buy",
+      "adj_close": 10.49,
+      "close": 10.49,
+      "current_price": 10.49,
+      "estimated_value": 3147.0,
+      "execution_price": 10.49,
+      "execution_price_source": "raw_close",
+      "momentum_score": 19.0,
+      "price_date": "20200209",
+      "price_source": "raw_close",
+      "raw_close": 10.49,
+      "reason": "family_mix:supertrend_capture",
+      "shares": 300,
+      "signal_strength": 1.0,
+      "symbol": "S01",
+      "target_weight": 0.036
+    },
+    {
+      "action": "buy",
+      "adj_close": 10.21,
+      "close": 10.21,
+      "current_price": 10.21,
+      "estimated_value": 3063.0000000000005,
+      "execution_price": 10.21,
+      "execution_price_source": "raw_close",
+      "momentum_score": 14.0,
+      "price_date": "20200209",
+      "price_source": "raw_close",
+      "raw_close": 10.21,
+      "reason": "family_mix:supertrend_capture",
+      "shares": 300,
+      "signal_strength": 1.0,
+      "symbol": "S06",
+      "target_weight": 0.036
+    },
+    {
+      "action": "buy",
+      "adj_close": 10.7,
+      "close": 10.7,
+      "current_price": 10.7,
+      "estimated_value": 3210.0,
+      "execution_price": 10.7,
+      "execution_price_source": "raw_close",
+      "momentum_score": 13.0,
+      "price_date": "20200209",
+      "price_source": "raw_close",
+      "raw_close": 10.7,
+      "reason": "family_mix:supertrend_capture",
+      "shares": 300,
+      "signal_strength": 1.0,
+      "symbol": "S07",
+      "target_weight": 0.036
+    },
+    {
+      "action": "buy",
+      "adj_close": 10.14,
+      "close": 10.14,
+      "current_price": 10.14,
+      "estimated_value": 2028.0,
+      "execution_price": 10.14,
+      "execution_price_source": "raw_close",
+      "momentum_score": 16.0,
+      "price_date": "20200209",
+      "price_source": "raw_close",
+      "raw_close": 10.14,
+      "reason": "family_mix:aroon_hybrid_sleeve",
+      "shares": 200,
+      "signal_strength": 1.0,
+      "symbol": "S04",
+      "target_weight": 0.03
+    },
+    {
+      "action": "buy",
+      "adj_close": 10.77,
+      "close": 10.77,
+      "current_price": 10.77,
+      "estimated_value": 2154.0,
+      "execution_price": 10.77,
+      "execution_price_source": "raw_close",
+      "momentum_score": 11.0,
+      "price_date": "20200209",
+      "price_source": "raw_close",
+      "raw_close": 10.77,
+      "reason": "family_mix:aroon_hybrid_sleeve",
+      "shares": 200,
+      "signal_strength": 1.0,
+      "symbol": "S09",
+      "target_weight": 0.03
+    }
+  ],
+  "raw_orders": [
+    {
+      "action": "buy",
+      "adj_close": 10.35,
+      "as_of_date": "2020-02-09",
+      "close": 10.35,
+      "current_price": 10.35,
+      "estimated_value": 9315.0,
+      "execution_price": 10.35,
+      "execution_price_source": "raw_close",
+      "momentum_score": 10.0,
+      "price_date": "20200209",
+      "price_source": "raw_close",
+      "raw_close": 10.35,
+      "raw_index": 0,
+      "reason": "rebalance_add",
+      "shares": 900,
+      "signal_strength": 0.0,
+      "symbol": "S10",
+      "target_weight": 0.14626012371533295
+    },
+    {
+      "action": "buy",
+      "adj_close": 10.49,
+      "as_of_date": "2020-02-09",
+      "close": 10.49,
+      "current_price": 10.49,
+      "estimated_value": 12588.0,
+      "execution_price": 10.49,
+      "execution_price_source": "raw_close",
+      "momentum_score": 6.0,
+      "price_date": "20200209",
+      "price_source": "raw_close",
+      "raw_close": 10.49,
+      "raw_index": 1,
+      "reason": "rebalance_add",
+      "shares": 1200,
+      "signal_strength": 0.0,
+      "symbol": "S14",
+      "target_weight": 0.14504529155122528
+    },
+    {
+      "action": "buy",
+      "adj_close": 10.63,
+      "as_of_date": "2020-02-09",
+      "close": 10.63,
+      "current_price": 10.63,
+      "estimated_value": 10630.0,
+      "execution_price": 10.63,
+      "execution_price_source": "raw_close",
+      "momentum_score": 15.0,
+      "price_date": "20200209",
+      "price_source": "raw_close",
+      "raw_close": 10.63,
+      "raw_index": 2,
+      "reason": "family_mix:macd_core",
+      "shares": 1000,
+      "signal_strength": 1.0,
+      "symbol": "S05",
+      "target_weight": 0.10705785187781931
+    },
+    {
+      "action": "buy",
+      "adj_close": 10.07,
+      "as_of_date": "2020-02-09",
+      "close": 10.07,
+      "current_price": 10.07,
+      "estimated_value": 3021.0,
+      "execution_price": 10.07,
+      "execution_price_source": "raw_close",
+      "momentum_score": 18.0,
+      "price_date": "20200209",
+      "price_source": "raw_close",
+      "raw_close": 10.07,
+      "raw_index": 3,
+      "reason": "rebalance_add",
+      "shares": 300,
+      "signal_strength": -1.0,
+      "symbol": "S02",
+      "target_weight": 0.10341255158322611
+    },
+    {
+      "action": "buy",
+      "adj_close": 10.0,
+      "as_of_date": "2020-02-09",
+      "close": 10.0,
+      "current_price": 10.0,
+      "estimated_value": 9000.0,
+      "execution_price": 10.0,
+      "execution_price_source": "raw_close",
+      "momentum_score": 20.0,
+      "price_date": "20200209",
+      "price_source": "raw_close",
+      "raw_close": 10.0,
+      "raw_index": 4,
+      "reason": "family_mix:macd_core",
+      "shares": 900,
+      "signal_strength": 1.0,
+      "symbol": "S00",
+      "target_weight": 0.09822331391190864
+    },
+    {
+      "action": "buy",
+      "adj_close": 10.28,
+      "as_of_date": "2020-02-09",
+      "close": 10.28,
+      "current_price": 10.28,
+      "estimated_value": 7196.0,
+      "execution_price": 10.28,
+      "execution_price_source": "raw_close",
+      "momentum_score": 12.0,
+      "price_date": "20200209",
+      "price_source": "raw_close",
+      "raw_close": 10.28,
+      "raw_index": 5,
+      "reason": "family_mix:macd_core",
+      "shares": 700,
+      "signal_strength": 1.0,
+      "symbol": "S08",
+      "target_weight": 0.08026012371533295
+    },
+    {
+      "action": "buy",
+      "adj_close": 10.56,
+      "as_of_date": "2020-02-09",
+      "close": 10.56,
+      "current_price": 10.56,
+      "estimated_value": 7392.0,
+      "execution_price": 10.56,
+      "execution_price_source": "raw_close",
+      "momentum_score": 17.0,
+      "price_date": "20200209",
+      "price_source": "raw_close",
+      "raw_close": 10.56,
+      "raw_index": 6,
+      "reason": "family_mix:macd_core",
+      "shares": 700,
+      "signal_strength": 1.0,
+      "symbol": "S03",
+      "target_weight": 0.07834792649629317
+    },
+    {
+      "action": "buy",
+      "adj_close": 10.49,
+      "as_of_date": "2020-02-09",
+      "close": 10.49,
+      "current_price": 10.49,
+      "estimated_value": 3147.0,
+      "execution_price": 10.49,
+      "execution_price_source": "raw_close",
+      "momentum_score": 19.0,
+      "price_date": "20200209",
+      "price_source": "raw_close",
+      "raw_close": 10.49,
+      "raw_index": 7,
+      "reason": "family_mix:supertrend_capture",
+      "shares": 300,
+      "signal_strength": 1.0,
+      "symbol": "S01",
+      "target_weight": 0.036
+    },
+    {
+      "action": "buy",
+      "adj_close": 10.21,
+      "as_of_date": "2020-02-09",
+      "close": 10.21,
+      "current_price": 10.21,
+      "estimated_value": 3063.0000000000005,
+      "execution_price": 10.21,
+      "execution_price_source": "raw_close",
+      "momentum_score": 14.0,
+      "price_date": "20200209",
+      "price_source": "raw_close",
+      "raw_close": 10.21,
+      "raw_index": 8,
+      "reason": "family_mix:supertrend_capture",
+      "shares": 300,
+      "signal_strength": 1.0,
+      "symbol": "S06",
+      "target_weight": 0.036
+    },
+    {
+      "action": "buy",
+      "adj_close": 10.7,
+      "as_of_date": "2020-02-09",
+      "close": 10.7,
+      "current_price": 10.7,
+      "estimated_value": 3210.0,
+      "execution_price": 10.7,
+      "execution_price_source": "raw_close",
+      "momentum_score": 13.0,
+      "price_date": "20200209",
+      "price_source": "raw_close",
+      "raw_close": 10.7,
+      "raw_index": 9,
+      "reason": "family_mix:supertrend_capture",
+      "shares": 300,
+      "signal_strength": 1.0,
+      "symbol": "S07",
+      "target_weight": 0.036
+    },
+    {
+      "action": "buy",
+      "adj_close": 10.14,
+      "as_of_date": "2020-02-09",
+      "close": 10.14,
+      "current_price": 10.14,
+      "estimated_value": 2028.0,
+      "execution_price": 10.14,
+      "execution_price_source": "raw_close",
+      "momentum_score": 16.0,
+      "price_date": "20200209",
+      "price_source": "raw_close",
+      "raw_close": 10.14,
+      "raw_index": 10,
+      "reason": "family_mix:aroon_hybrid_sleeve",
+      "shares": 200,
+      "signal_strength": 1.0,
+      "symbol": "S04",
+      "target_weight": 0.03
+    },
+    {
+      "action": "buy",
+      "adj_close": 10.77,
+      "as_of_date": "2020-02-09",
+      "close": 10.77,
+      "current_price": 10.77,
+      "estimated_value": 2154.0,
+      "execution_price": 10.77,
+      "execution_price_source": "raw_close",
+      "momentum_score": 11.0,
+      "price_date": "20200209",
+      "price_source": "raw_close",
+      "raw_close": 10.77,
+      "raw_index": 11,
+      "reason": "family_mix:aroon_hybrid_sleeve",
+      "shares": 200,
+      "signal_strength": 1.0,
+      "symbol": "S09",
+      "target_weight": 0.03
+    }
+  ],
+  "risk_status": {
+    "S02": {
+      "reason": "Chandelier Exit triggered (price=10.07, stop=10.28, highest=10.95)",
+      "stop_loss": true,
+      "time_stop": false
+    },
+    "S10": {
+      "reason": "",
+      "stop_loss": false,
+      "time_stop": false
+    },
+    "S14": {
+      "reason": "",
+      "stop_loss": false,
+      "time_stop": false
+    }
+  },
+  "scores": [
+    {
+      "rank": 1,
+      "raw_score": 20.0,
+      "symbol": "S00"
+    },
+    {
+      "rank": 2,
+      "raw_score": 19.0,
+      "symbol": "S01"
+    },
+    {
+      "rank": 3,
+      "raw_score": 18.0,
+      "symbol": "S02"
+    },
+    {
+      "rank": 4,
+      "raw_score": 17.0,
+      "symbol": "S03"
+    },
+    {
+      "rank": 5,
+      "raw_score": 16.0,
+      "symbol": "S04"
+    },
+    {
+      "rank": 6,
+      "raw_score": 15.0,
+      "symbol": "S05"
+    },
+    {
+      "rank": 7,
+      "raw_score": 14.0,
+      "symbol": "S06"
+    },
+    {
+      "rank": 8,
+      "raw_score": 13.0,
+      "symbol": "S07"
+    },
+    {
+      "rank": 9,
+      "raw_score": 12.0,
+      "symbol": "S08"
+    },
+    {
+      "rank": 10,
+      "raw_score": 11.0,
+      "symbol": "S09"
+    },
+    {
+      "rank": 11,
+      "raw_score": 10.0,
+      "symbol": "S10"
+    },
+    {
+      "rank": 12,
+      "raw_score": 9.0,
+      "symbol": "S11"
+    },
+    {
+      "rank": 13,
+      "raw_score": 8.0,
+      "symbol": "S12"
+    },
+    {
+      "rank": 14,
+      "raw_score": 7.0,
+      "symbol": "S13"
+    },
+    {
+      "rank": 15,
+      "raw_score": 6.0,
+      "symbol": "S14"
+    },
+    {
+      "rank": 16,
+      "raw_score": 5.0,
+      "symbol": "S15"
+    },
+    {
+      "rank": 17,
+      "raw_score": 4.0,
+      "symbol": "S16"
+    },
+    {
+      "rank": 18,
+      "raw_score": 3.0,
+      "symbol": "S17"
+    },
+    {
+      "rank": 19,
+      "raw_score": 2.0,
+      "symbol": "S18"
+    },
+    {
+      "rank": 20,
+      "raw_score": 1.0,
+      "symbol": "S19"
+    }
+  ],
+  "signals": {
+    "S00": 1,
+    "S01": 1,
+    "S02": -1,
+    "S03": 1,
+    "S04": 1,
+    "S05": 1,
+    "S06": 1,
+    "S07": 1,
+    "S08": 1,
+    "S09": 1,
+    "S10": 0,
+    "S11": 0,
+    "S12": 0,
+    "S13": 0,
+    "S14": 0,
+    "S15": 0,
+    "S16": 0,
+    "S17": 0,
+    "S18": 0,
+    "S19": 0
+  },
+  "target_portfolio": {
+    "target_positions": {
+      "S00": {
+        "adj_close": 10.0,
+        "close": 10.0,
+        "execution_price": 10.0,
+        "execution_price_source": "raw_close",
+        "price": 10.0,
+        "price_date": "20200209",
+        "price_source": "raw_close",
+        "raw_close": 10.0,
+        "shares": 900,
+        "value": 9000.0,
+        "weight": 0.09822331391190864
+      },
+      "S01": {
+        "adj_close": 10.49,
+        "close": 10.49,
+        "execution_price": 10.49,
+        "execution_price_source": "raw_close",
+        "price": 10.49,
+        "price_date": "20200209",
+        "price_source": "raw_close",
+        "raw_close": 10.49,
+        "shares": 300,
+        "value": 3147.0,
+        "weight": 0.036
+      },
+      "S02": {
+        "adj_close": 10.07,
+        "close": 10.07,
+        "execution_price": 10.07,
+        "execution_price_source": "raw_close",
+        "price": 10.07,
+        "price_date": "20200209",
+        "price_source": "raw_close",
+        "raw_close": 10.07,
+        "shares": 1000,
+        "value": 10070.0,
+        "weight": 0.10341255158322611
+      },
+      "S03": {
+        "adj_close": 10.56,
+        "close": 10.56,
+        "execution_price": 10.56,
+        "execution_price_source": "raw_close",
+        "price": 10.56,
+        "price_date": "20200209",
+        "price_source": "raw_close",
+        "raw_close": 10.56,
+        "shares": 700,
+        "value": 7392.0,
+        "weight": 0.07834792649629317
+      },
+      "S04": {
+        "adj_close": 10.14,
+        "close": 10.14,
+        "execution_price": 10.14,
+        "execution_price_source": "raw_close",
+        "price": 10.14,
+        "price_date": "20200209",
+        "price_source": "raw_close",
+        "raw_close": 10.14,
+        "shares": 200,
+        "value": 2028.0,
+        "weight": 0.03
+      },
+      "S05": {
+        "adj_close": 10.63,
+        "close": 10.63,
+        "execution_price": 10.63,
+        "execution_price_source": "raw_close",
+        "price": 10.63,
+        "price_date": "20200209",
+        "price_source": "raw_close",
+        "raw_close": 10.63,
+        "shares": 1000,
+        "value": 10630.0,
+        "weight": 0.10705785187781931
+      },
+      "S06": {
+        "adj_close": 10.21,
+        "close": 10.21,
+        "execution_price": 10.21,
+        "execution_price_source": "raw_close",
+        "price": 10.21,
+        "price_date": "20200209",
+        "price_source": "raw_close",
+        "raw_close": 10.21,
+        "shares": 300,
+        "value": 3063.0000000000005,
+        "weight": 0.036
+      },
+      "S07": {
+        "adj_close": 10.7,
+        "close": 10.7,
+        "execution_price": 10.7,
+        "execution_price_source": "raw_close",
+        "price": 10.7,
+        "price_date": "20200209",
+        "price_source": "raw_close",
+        "raw_close": 10.7,
+        "shares": 300,
+        "value": 3210.0,
+        "weight": 0.036
+      },
+      "S08": {
+        "adj_close": 10.28,
+        "close": 10.28,
+        "execution_price": 10.28,
+        "execution_price_source": "raw_close",
+        "price": 10.28,
+        "price_date": "20200209",
+        "price_source": "raw_close",
+        "raw_close": 10.28,
+        "shares": 700,
+        "value": 7196.0,
+        "weight": 0.08026012371533295
+      },
+      "S09": {
+        "adj_close": 10.77,
+        "close": 10.77,
+        "execution_price": 10.77,
+        "execution_price_source": "raw_close",
+        "price": 10.77,
+        "price_date": "20200209",
+        "price_source": "raw_close",
+        "raw_close": 10.77,
+        "shares": 200,
+        "value": 2154.0,
+        "weight": 0.03
+      },
+      "S10": {
+        "adj_close": 10.35,
+        "close": 10.35,
+        "execution_price": 10.35,
+        "execution_price_source": "raw_close",
+        "price": 10.35,
+        "price_date": "20200209",
+        "price_source": "raw_close",
+        "raw_close": 10.35,
+        "shares": 1400,
+        "value": 14490.0,
+        "weight": 0.14626012371533295
+      },
+      "S14": {
+        "adj_close": 10.49,
+        "close": 10.49,
+        "execution_price": 10.49,
+        "execution_price_source": "raw_close",
+        "price": 10.49,
+        "price_date": "20200209",
+        "price_source": "raw_close",
+        "raw_close": 10.49,
+        "shares": 1300,
+        "value": 13637.0,
+        "weight": 0.14504529155122528
+      }
+    },
+    "to_buy": [
+      {
+        "reason": "family_mix:macd_core",
+        "shares": 900,
+        "symbol": "S00",
+        "target_weight": 0.09822331391190864
+      },
+      {
+        "reason": "family_mix:supertrend_capture",
+        "shares": 300,
+        "symbol": "S01",
+        "target_weight": 0.036
+      },
+      {
+        "reason": "family_mix:macd_core",
+        "shares": 700,
+        "symbol": "S03",
+        "target_weight": 0.07834792649629317
+      },
+      {
+        "reason": "family_mix:aroon_hybrid_sleeve",
+        "shares": 200,
+        "symbol": "S04",
+        "target_weight": 0.03
+      },
+      {
+        "reason": "family_mix:macd_core",
+        "shares": 1000,
+        "symbol": "S05",
+        "target_weight": 0.10705785187781931
+      },
+      {
+        "reason": "family_mix:supertrend_capture",
+        "shares": 300,
+        "symbol": "S06",
+        "target_weight": 0.036
+      },
+      {
+        "reason": "family_mix:supertrend_capture",
+        "shares": 300,
+        "symbol": "S07",
+        "target_weight": 0.036
+      },
+      {
+        "reason": "family_mix:macd_core",
+        "shares": 700,
+        "symbol": "S08",
+        "target_weight": 0.08026012371533295
+      },
+      {
+        "reason": "family_mix:aroon_hybrid_sleeve",
+        "shares": 200,
+        "symbol": "S09",
+        "target_weight": 0.03
+      }
+    ],
+    "to_hold": [
+      "S10",
+      "S14"
+    ],
+    "to_sell": []
+  }
+}

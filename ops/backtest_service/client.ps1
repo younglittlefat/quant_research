@@ -24,14 +24,45 @@ if ($Arguments[0] -eq 'submit' -and $env:QR_BACKTEST_EXPECT_SUBMIT_BUILD -and
     throw 'Active engineering build differs from the pinned submission release.'
 }
 $env:QR_BACKTEST_URL = "http://127.0.0.1:$($settings.port)"
-$privateDirectory = Split-Path -Parent $settings.key_file
-$env:QR_BACKTEST_TOKEN_FILE = Join-Path $privateDirectory 'client.token'
-$env:PYTHONPATH = Join-Path $release 'src'
+if ($null -ne $settings.client_token_file) {
+    if ($settings.client_token_file -isnot [string] -or
+        $settings.client_token_file -notmatch '\A(?:[A-Z]:[\\/]|\\\\[^\\/]+[\\/][^\\/]+[\\/])') {
+        throw 'installation.json client_token_file requires an absolute Windows path.'
+    }
+    $env:QR_BACKTEST_TOKEN_FILE = $settings.client_token_file
+} else {
+    $privateDirectory = Split-Path -Parent $settings.key_file
+    $env:QR_BACKTEST_TOKEN_FILE = Join-Path $privateDirectory 'client.token'
+}
+$clientSource = Join-Path $release 'src'
+if ($null -ne $settings.client_release) {
+    if ($settings.client_release -isnot [string] -or $settings.client_release -cnotmatch '\A[A-Za-z0-9][A-Za-z0-9_-]*\z') {
+        throw 'installation.json client_release requires an installed release name.'
+    }
+    $clientRelease = Join-Path (Split-Path -Parent $release) $settings.client_release
+    $clientSource = Join-Path $clientRelease 'src'
+    foreach ($path in @($clientRelease, $clientSource)) {
+        $directory = Get-Item -LiteralPath $path -ErrorAction SilentlyContinue
+        if (!$directory.PSIsContainer -or ($directory.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw 'The configured client release requires a local installed source directory.'
+        }
+    }
+    if (!(Test-Path -LiteralPath (Join-Path $clientSource 'quant_research/cli.py') -PathType Leaf) -or
+        !(Test-Path -LiteralPath (Join-Path $clientSource 'quant_research_backtest_service/protocol.py') -PathType Leaf)) {
+        throw 'The configured client release is missing the installed Python client source.'
+    }
+}
+$env:PYTHONPATH = $clientSource
 $env:PYTHONUTF8 = '1'
 $python = 'D:/miniconda3/envs/backtesting/python.exe'
 if ($Arguments.Count -ge 1 -and $Arguments[0] -eq 'plans') {
     $filters = @($Arguments | Select-Object -Skip 1)
-    & $python -s -B (Join-Path $PSScriptRoot 'plans.py') $release @filters
+    $native = Join-Path $release 'qr-backtest.exe'
+    if (Test-Path -LiteralPath $native -PathType Leaf) {
+        & $native plans $release @filters
+    } else {
+        & $python -s -B (Join-Path $PSScriptRoot 'plans.py') $release @filters
+    }
     exit $LASTEXITCODE
 } elseif ($Arguments.Count -eq 4 -and $Arguments[0] -eq 'verify') {
     & $python -B (Join-Path $PSScriptRoot 'verify.py') $release $Arguments[1] $Arguments[2] $Arguments[3]

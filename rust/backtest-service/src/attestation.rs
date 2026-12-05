@@ -88,7 +88,7 @@ fn read_member(root: &Path, reference: &Value) -> Result<Vec<u8>> {
     Ok(raw)
 }
 
-fn verify_manifest<'a>(
+pub(crate) fn verify_manifest<'a>(
     envelope: &'a Value,
     settings: &Value,
     plan: &Value,
@@ -211,7 +211,7 @@ fn add_size(wanted: &mut BTreeMap<String, u64>, sha: &str, size: u64) -> Result<
     }
 }
 
-fn verify_members(manifest: &Value, root: &Path, store: &Store) -> Result<()> {
+pub(crate) fn verify_members(manifest: &Value, root: &Path, store: &Store) -> Result<()> {
     let bundle = &manifest["artifact_ref"];
     let sha = wire::text(bundle, "sha256");
     if !wire::fields(bundle, &["sha256", "bytes"]) || !wire::digest(sha) {

@@ -13,7 +13,8 @@ from quant_research.continuity.campaign_delivery import final_result
 from quant_research.core.experiment import canonical_hash
 from quant_research.core.nas_paths import resolved_nas_unc
 from quant_research_backtest_service.historical_replacement import (
-    historical_store_prefix, is_exact_historical_plan, read_active_replacement,
+    historical_account_predecessor, historical_execution, historical_original_accounts, historical_store_prefix,
+    is_exact_historical_plan, read_active_replacement, verify_historical_signal_proof,
 )
 from quant_research_backtest_service.historical_replay import logical_account
 from quant_research_backtest_service.jobs import MySQLJobs
@@ -56,7 +57,7 @@ def archive_source_documents(store, execution):
         'plan_ref', 'workload_ref', 'result_ref', 'economic_review_ref')}
 
 
-def approved_candidate(spec, body, plan, original_plan, review):
+def approved_candidate(spec, body, plan, original_plan, review, *, execution=None):
     candidate = spec['candidate_id']
     definition = plan['definition_sha256']
     if candidate.removeprefix('legacy:') == definition:
@@ -74,14 +75,15 @@ def approved_candidate(spec, body, plan, original_plan, review):
           'Approved service plan identifies a different original comparison')
     from quant_research.continuity.period_coverage import supplement_admission
 
-    check(supplement_admission(original_plan['experiments'], body, plan['execution']['workspace'],
+    if execution is None:
+        execution = plan['execution']
+    check(supplement_admission(original_plan['experiments'], body, execution['workspace'],
                                execution=False) == admission,
           'Approved candidate differs from the registered historical definition binding')
     return inventory_id, {'economic_candidate_id': candidate, **link}
 
 
-def research_contract(spec, body, plan, source, rows):
-    execution = plan['execution']
+def research_contract(spec, body, plan, execution, source, rows):
     comparison_id = spec['comparison_id']
     original_plan, workload, original, review = (source[key] for key in (
         'plan_ref', 'workload_ref', 'result_ref', 'economic_review_ref'))
@@ -103,7 +105,7 @@ def research_contract(spec, body, plan, source, rows):
     check(review.get('complete') is True and review['comparison_id'] == comparison_id
           and review['comparison_sha256'] == canonical_hash(spec),
           'Economic review does not bind the frozen original comparison')
-    candidate, binding = approved_candidate(spec, body, plan, original_plan, review)
+    candidate, binding = approved_candidate(spec, body, plan, original_plan, review, execution=execution)
     original_accounts = final_result(spec, execution['workspace'], result=original)
     inventory = {**workload['native_accounts'], **workload['base_accounts']}
     sessions = original_plan['delivery_contract']['sessions']
@@ -125,7 +127,7 @@ def read_signed_result(release, receipt):
     settings, plan = approved_release(release, claims['build_sha256'], claims['plan_sha256'],
                                       claims['trial_id'], claims['definition_sha256'])
     build = settings['build_sha256']
-    check(settings['environment'] == 'engineering' and settings['store_prefix'] == historical_store_prefix(plan)
+    check(settings['environment'] == 'engineering' and settings['store_prefix'] == historical_store_prefix(plan, settings=settings)
           and plan['build_sha256'] == build and is_exact_historical_plan(plan)
           and receipt['event'] == 'verified' and receipt['state'] == 'succeeded'
           and all(receipt[key] == claims[key] for key in ('trial_id', 'run_id', 'definition_sha256', 'plan_sha256')),
@@ -155,17 +157,17 @@ def read_signed_result(release, receipt):
     check(receipt['artifact'] == bundle, 'Receipt archive marker differs from the signed archive')
     check(plan['runner'] != 't43_reconstruction' or manifest['evaluation'].get('opening_policy') == 'original',
           'Signed trend reconstruction does not retain the original opening policy')
-    check(manifest['evaluation'].get('independent_signal_source_ref') == plan['execution'].get('independent_signal_source_ref'),
-          'Signed FIRE68 reconstruction does not bind the approved independent formation source')
     files = parse_json(raw)['files']
-    if proof := manifest['evaluation'].get('independent_signal_source_ref'):
-        entry = files['independent-signal-proof.json']
-        check(entry['sha256'] == proof['sha256'] and entry['byte_size'] == proof['bytes'],
-              'Signed FIRE68 source proof differs from the archived proof')
+    execution = historical_execution(plan, release_root=release.parent)
+    if plan['execution'] is execution:
+        check(manifest['evaluation'].get('independent_signal_source_ref') == execution.get('independent_signal_source_ref'),
+              'Signed FIRE68 reconstruction does not bind the approved independent formation source')
+    verify_historical_signal_proof(plan, execution, manifest['evaluation'], files, paths)
     return plan, manifest, files, paths
 
 
-def account_projection(store, manifest, files, verified_paths, original_plan, original_accounts, cohort):
+def account_projection(store, manifest, files, verified_paths, original_plan, original_accounts, cohort,
+                       *, predecessors=None):
     def member(name, evidence=None):
         entry = files[name]
         ref = {'path': name, 'sha256': entry['sha256'], 'bytes': entry['byte_size']}
@@ -187,17 +189,19 @@ def account_projection(store, manifest, files, verified_paths, original_plan, or
     originals = {}
     original_manifest_refs = {}
     for name, old in original_accounts.items():
-        row = accounts[logical_account(name, original_plan)]
+        role = logical_account(name, original_plan)
+        row = accounts[role]
+        old_id, old_manifest = historical_account_predecessor(old, predecessors[role] if predecessors else None)
         computation = row['computation_id']
         signed = {ref['path']: ref for ref in row['evidence']}
         folder = 'accounts/' + computation + '/'
         manifest_ref = member(folder + 'manifest.json', signed)
-        verification_ref = member(folder + f"verification-{old['account_id']}.json", signed)
+        verification_ref = member(folder + f'verification-{old_id}.json', signed)
         saved = read_member(manifest_ref)
         report = read_member(verification_ref)
         check(canonical_hash(saved['identity']) == computation and saved['audit']['status'] == 'passed'
-              and report['new_account_id'] == computation and report['original_account_id'] == old['account_id']
-              and report['original_manifest_sha256'] == old['manifest_sha256']
+              and report['new_account_id'] == computation and report['original_account_id'] == old_id
+              and report['original_manifest_sha256'] == old_manifest
               and report['exact_table_comparison']['status'] == 'passed'
               and report['independent_audit']['status'] == 'passed',
               'Signed account proof does not bind the original role and manifest')
@@ -232,12 +236,12 @@ def metric_aliases(original, metrics):
     return aliases
 
 
-def result_wrapper(store, body, spec, rows, plan, manifest, files, paths, envelope):
-    execution = plan['execution']
+def result_wrapper(store, body, spec, rows, plan, manifest, files, paths, envelope, *, release_root=None):
+    execution = historical_execution(plan, release_root=release_root)
     source = archive_source_documents(store, execution)
     original = source['result_ref']
     original_plan = source['plan_ref']
-    originals, candidate, candidate_binding = research_contract(spec, body, plan, source, rows)
+    originals, candidate, candidate_binding = research_contract(spec, body, plan, execution, source, rows)
     check(FIELD not in original and 'service_supersession' not in original, 'Original result already has a successor wrapper')
     review = source['economic_review_ref']
     evaluation = manifest['evaluation']
@@ -247,8 +251,9 @@ def result_wrapper(store, body, spec, rows, plan, manifest, files, paths, envelo
           and scopes == review['cohorts'] and scopes.keys() == evaluation['comparisons'].keys()
           and all(value == {**spec['window'], 'sessions': len(spec['sessions']), 'initial_cash': spec['initial_cash']}
                   for value in scopes.values()), 'Signed economic review or cohort differs')
+    predecessors = historical_original_accounts(plan, manifest, release_root=release_root)
     accounts, current_accounts, original_manifest_refs = account_projection(
-        store, manifest, files, paths, original_plan, originals, execution['cohort'])
+        store, manifest, files, paths, original_plan, originals, execution['cohort'], predecessors=predecessors)
     unique_originals = {row['account_id']: row for row in originals.values()}
     qualification = historical_qualification(original_plan, list(unique_originals.values()),
                                              original_t43=plan['runner'] == 't43_reconstruction')
@@ -361,7 +366,7 @@ def verify_current_successor(store, release, key, body, spec, plan):
     """Confirm the outgoing signature and its attachment to the frozen originals."""
     cid = spec['comparison_id']
     active = body[FIELD][cid]
-    execution = plan['execution']
+    execution = historical_execution(plan, release_root=release.parent)
     ref = active['result_ref']
     outgoing, verified = read_active_replacement(
         active, result_ref=ref, comparison_id=cid, lane=body['lane'], task_id=body['run_id'],
@@ -581,7 +586,7 @@ def main():
         for cid, receipt in receipts.items():
             plan, manifest, files, paths = read_signed_result(release, receipt)
             wrapper = result_wrapper(store, current, specs[cid], source_rows(current, cid),
-                                     plan, manifest, files, paths, receipt['envelope'])
+                                     plan, manifest, files, paths, receipt['envelope'], release_root=release.parent)
             path = target_for(store, args.task, cid, manifest['run_id'])
             raw = canonical_bytes(wrapper)
             ref = {'path': str(path), **identity(raw)}

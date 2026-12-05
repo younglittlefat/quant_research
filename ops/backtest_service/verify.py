@@ -2,7 +2,19 @@
 import argparse
 import json
 from pathlib import Path
+import re
 import sys
+
+
+def client_source(active, name):
+    if name is None:
+        return active / "src"
+    if not isinstance(name, str) or re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", name) is None:
+        raise ValueError("installation.json client_release requires an installed release name")
+    source = active.parent / name / "src"
+    if not source.is_dir() or source.resolve(strict=True) != source:
+        raise ValueError("The configured client release requires a local installed source directory")
+    return source
 
 
 def approved_release(active, claimed_build, claimed_plan, trial, definition):
@@ -39,12 +51,12 @@ def main():
     parser.add_argument("definition_sha256")
     args = parser.parse_args()
     root = args.release.resolve(strict=True)
-    sys.path.insert(0, str(root / "src"))
+    settings = json.loads((root / "installation.json").read_bytes())
+    sys.path.insert(0, str(client_source(root, settings.get("client_release"))))
     from quant_research.adapters.central import CentralStore
     from quant_research.core.experiment import canonical_hash
     from quant_research_backtest_service.cli import dispatch
     from quant_research_backtest_service.protocol import verify_attestation
-    settings = json.loads((root / "installation.json").read_bytes())
     response = dispatch(argparse.Namespace(action="result", run_id=args.run_id, url=f"http://127.0.0.1:{settings['port']}"))
     claims = response["manifest"]
     settings, plan = approved_release(root, claims["build_sha256"], claims["plan_sha256"], args.trial_id, args.definition_sha256)

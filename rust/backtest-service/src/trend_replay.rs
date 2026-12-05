@@ -4,6 +4,12 @@ use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
+use crate::{trend_base, trend_signal, trend_signal_formation, trend_signal_source};
+
+#[path = "trend_base_audit.rs"]
+pub mod audit;
+#[path = "trend_base_matrix.rs"]
+pub mod matrix;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -12,11 +18,25 @@ struct Input {
     initial_cash: f64,
     delay: usize,
     slippage_bps: f64,
-    sessions: Vec<String>,
-    quotes: BTreeMap<String, BTreeMap<String, Quote>>,
+    #[serde(default)] sessions: Vec<String>,
+    #[serde(default)] quotes: BTreeMap<String, BTreeMap<String, Quote>>,
     orders: Option<BTreeMap<String, Vec<Order>>>,
     targets: Option<BTreeMap<String, BTreeMap<String, f64>>>,
-    corporate_actions: Vec<Action>,
+    native_source: Option<NativeSource>,
+    #[serde(default)] corporate_actions: Vec<Action>,
+}
+
+/// Engineering-only source locator. Bytes, projections, calendars and actions
+/// are checked against fixed historical source identities before replay.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NativeSource {
+    quotes_path: String,
+    events_path: String,
+    runtime_path: String,
+    cohort: String,
+    scenario: String,
+    role: String,
 }
 
 #[derive(Deserialize)]
@@ -133,16 +153,75 @@ struct Posting<'a> {
     receivable_delta: f64,
 }
 
+#[derive(Serialize)]
+struct DailyEquity<'a> {
+    trade_date: &'a str,
+    equity: f64,
+    daily_return: f64,
+}
+
+#[derive(Serialize)]
+struct ExecutionContract {
+    delay: usize,
+    cost: f64,
+    initial_cash: f64,
+    engine_version: &'static str,
+}
+
+#[derive(Serialize)]
+struct CompleteDecision<'a> {
+    formation_date: &'a str,
+    portfolio_json: String,
+    result_json: String,
+    execution_in_window: bool,
+}
+
 #[derive(Default, Serialize)]
 struct Book<'a> {
     daily_account: Vec<Daily<'a>>,
     fills: Vec<Fill<'a>>,
     positions: Vec<Position<'a>>,
     corporate_actions: Vec<Posting<'a>>,
+    /// Diagnostic native outputs. They are not a replacement for the original
+    /// decision/formation receipt schema or an independent financial audit.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    native_targets: Option<Vec<Value>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    native_decisions: Option<Vec<Value>>,
+    // Only native engineering output has these additional original tables.
+    // Independent audit, type/schema fidelity and service admission remain separate.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    daily_equity: Option<Vec<DailyEquity<'a>>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    execution_contract: Option<Vec<ExecutionContract>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    decisions: Option<Vec<CompleteDecision<'a>>>,
 }
 
 fn invalid() -> Error {
     Error::bad("invalid_trend_v2_replay_input")
+}
+
+// The frozen decision records use Python json.dumps(sort_keys=True), whose
+// default separators include one space. wire::canonical supplies the Python
+// float spelling and sorted keys; add separator spaces only outside strings.
+fn decision_json(value: &Value) -> Result<String> {
+    let compact = crate::wire::canonical(value)?;
+    let mut text = String::with_capacity(compact.len());
+    let (mut in_string, mut escaped) = (false, false);
+    for ch in compact.chars() {
+        text.push(ch);
+        if in_string {
+            if escaped { escaped = false; }
+            else if ch == '\\' { escaped = true; }
+            else if ch == '"' { in_string = false; }
+        } else if ch == '"' {
+            in_string = true;
+        } else if ch == ',' || ch == ':' {
+            text.push(' ');
+        }
+    }
+    Ok(text)
 }
 
 fn date(raw: &str) -> bool {
@@ -351,22 +430,81 @@ fn fill<'a>(
     })
 }
 
+fn native_role(source: &NativeSource) -> Result<Option<trend_signal::Role>> {
+    Ok(match source.role.as_str() {
+        "base" => None,
+        "candidate" => Some(trend_signal::Role::ConsensusTransfer),
+        "control:direct_parent" => Some(trend_signal::Role::DirectParent),
+        "control:simple_transfer" => Some(trend_signal::Role::SimpleTransfer),
+        "control:state_parent" => Some(trend_signal::Role::StateParent),
+        "control:cash" => Some(trend_signal::Role::Cash),
+        _ => return Err(Error::bad("unsupported_trend_native_engineering_role")),
+    })
+}
+
+fn load_native(input: &mut Input) -> Result<(Vec<trend_signal_formation::ObservedSeries>, Option<trend_signal::Role>)> {
+    if !input.sessions.is_empty() || !input.quotes.is_empty() || !input.corporate_actions.is_empty()
+        || input.orders.is_some() || input.targets.is_some() || input.initial_cash != 100_000.0 {
+        return Err(Error::bad("trend_native_untrusted_projection_rejected"));
+    }
+    let source = input.native_source.as_ref().ok_or_else(invalid)?;
+    let role = native_role(source)?;
+    let (delay, slippage) = match source.scenario.as_str() {
+        "normal" => (1, 5.0), "cost" => (1, 10.0), "delay" => (2, 5.0),
+        _ => return Err(Error::bad("unsupported_trend_native_scenario")),
+    };
+    if input.delay != delay || input.slippage_bps != slippage {
+        return Err(Error::bad("trend_native_scenario_differs"));
+    }
+    let projection = trend_signal_source::load(std::path::Path::new(&source.quotes_path),
+        std::path::Path::new(&source.events_path), std::path::Path::new(&source.runtime_path), &source.cohort)?;
+    Ok((apply_projection(input, projection)?, role))
+}
+
+fn apply_projection(input: &mut Input, projection: trend_signal_source::SourceProjection)
+    -> Result<Vec<trend_signal_formation::ObservedSeries>> {
+    let mut actions = Vec::new();
+    for event in projection.events.as_array().ok_or_else(invalid)? {
+        let text = |name| event.get(name).and_then(Value::as_str).map(str::to_owned).ok_or_else(invalid);
+        match text("kind")?.as_str() {
+            "split" => {
+                let ratio = event.get("share_ratio").and_then(Value::as_number).ok_or_else(invalid)?.to_string();
+                actions.push(Action::Split { symbol: text("symbol")?, ex_date: text("ex_date")?,
+                    basis: Basis { ratio, rounding: text("rounding")? } });
+            }
+            "cash_dividend" => actions.push(Action::CashDividend { symbol: text("symbol")?,
+                ex_date: text("ex_date")?, record_date: text("record_date")?, pay_date: text("pay_date")?,
+                cash_per_share: event.get("cash_per_share").and_then(Value::as_f64).ok_or_else(invalid)?,
+                entitlement_basis: None }),
+            _ => return Err(Error::bad("unsupported_trend_native_corporate_action")),
+        }
+    }
+    input.sessions = projection.sessions;
+    input.quotes = projection.quotes.into_iter().map(|(day, rows)| (day, rows.into_iter().map(|(s, q)| (s, Quote {
+        open:q.open, close:q.close, high:q.high, low:q.low, pre_close:q.pre_close, volume:q.volume,
+        valuation_only:q.valuation_only, up_limit:q.up_limit, down_limit:q.down_limit,
+    })).collect())).collect();
+    input.corporate_actions = actions;
+    Ok(projection.series)
+}
+
 fn validate(input: &Input) -> Result<()> {
     let sessions: BTreeSet<_> = input.sessions.iter().map(String::as_str).collect();
-    let formation_valid = match (input.schema.as_str(), &input.orders, &input.targets) {
-        ("qr-trend-v2-formed-orders-v1", Some(orders), None) => {
+    let formation_valid = match (input.schema.as_str(), &input.orders, &input.targets, &input.native_source) {
+        ("qr-trend-v2-formed-orders-v1", Some(orders), None, None) => {
             orders.iter().all(|(day, orders)| {
                 sessions.contains(day.as_str())
                     && orders.iter().all(|o| o.shares > 0 && !o.symbol.is_empty())
             })
         }
-        ("qr-trend-v2-close-targets-v1", None, Some(targets)) => {
+        ("qr-trend-v2-close-targets-v1", None, Some(targets), None) => {
             targets.iter().all(|(day, weights)| {
                 sessions.contains(day.as_str())
                     && weights.values().all(|&w| w.is_finite() && w >= 0.0)
                     && weights.values().sum::<f64>() <= 1.0 + 1e-9
             })
         }
+        ("qr-trend-v2-native-engineering-v1", None, None, Some(source)) => native_role(source).is_ok(),
         _ => false,
     };
     if !formation_valid
@@ -413,13 +551,43 @@ fn validate(input: &Input) -> Result<()> {
     Ok(())
 }
 
-fn replay(input: &Input) -> Result<Book<'_>> {
+pub(crate) struct DeclaredPolicy {
+    pub scenario: String,
+    pub targets: BTreeMap<String, Vec<(String, f64)>>,
+    pub rebalance: BTreeSet<String>,
+}
+
+fn replay<'a>(input: &'a Input, native: Option<(&[trend_signal_formation::ObservedSeries],
+    Option<trend_signal::Role>, Option<&[trend_signal_formation::FormationDay]>)>,
+    declared: Option<&DeclaredPolicy>) -> Result<Book<'a>> {
     validate(input)?;
+    if native.is_some() && declared.is_some() { return Err(invalid()); }
+    let complete = native.is_some() || declared.is_some();
     let mut book = Book::default();
+    if complete {
+        book.native_targets = Some(Vec::new());
+        book.native_decisions = Some(Vec::new());
+        book.daily_equity = Some(Vec::new());
+        let scenario = if let Some(policy) = declared { policy.scenario.as_str() }
+            else { input.native_source.as_ref().ok_or_else(invalid)?.scenario.as_str() };
+        let cost = match scenario {
+            "normal" | "delay" => 1.0,
+            "cost" => 2.0,
+            _ => return Err(Error::bad("unsupported_trend_native_scenario")),
+        };
+        book.execution_contract = Some(vec![ExecutionContract {
+            delay: input.delay, cost, initial_cash: input.initial_cash,
+            engine_version: "trend_cash_share_v2_decimal",
+        }]);
+        book.decisions = Some(Vec::new());
+    }
     let mut holdings = Holdings::new();
+    let mut costs = BTreeMap::<String, f64>::new();
+    let mut entries = BTreeMap::<String, NaiveDate>::new();
     let mut due = BTreeMap::<(&str, &str), f64>::new();
     let mut queued = BTreeMap::<usize, Vec<Order>>::new();
     let mut cash = input.initial_cash;
+    let mut previous_nav: Option<f64> = None;
     for (i, day) in input.sessions.iter().map(String::as_str).enumerate() {
         let quotes = input.quotes.get(day).ok_or_else(invalid)?;
         let previous = holdings.clone();
@@ -437,6 +605,12 @@ fn replay(input: &Input) -> Result<Book<'_>> {
                     let old = quantity(&holdings, symbol);
                     let new = basis.shares(old)?;
                     changes.insert(symbol.as_str(), new - old);
+                    if complete && old > 0 {
+                        let ratio: f64 = basis.ratio.parse().map_err(|_| invalid())?;
+                        if !positive(ratio) { return Err(invalid()); }
+                        *costs.get_mut(symbol).ok_or_else(invalid)? /= ratio;
+                        if new == 0 { costs.remove(symbol); entries.remove(symbol); }
+                    }
                     hold(&mut holdings, symbol, new)?;
                     book.corporate_actions.push(Posting {
                         trade_date: day,
@@ -518,7 +692,22 @@ fn replay(input: &Input) -> Result<Book<'_>> {
                 if !cash.is_finite() || cash < -1e-8 {
                     return Err(invalid());
                 }
-                hold(&mut holdings, symbol, add(held, deal.fill_quantity)?)?;
+                let next_holding = add(held, deal.fill_quantity)?;
+                if complete && deal.fill_quantity != 0 {
+                    if deal.fill_quantity > 0 {
+                        let previous_cost = costs.get(symbol).copied().unwrap_or(0.0);
+                        let next_cost = (previous_cost * held as f64
+                            + deal.fill_quantity as f64 * deal.execution_price) / next_holding as f64;
+                        if !next_cost.is_finite() { return Err(invalid()); }
+                        costs.insert(symbol.to_owned(), next_cost);
+                        if !entries.contains_key(symbol.as_str()) {
+                            let entry = NaiveDate::parse_from_str(day, "%Y-%m-%d").map_err(|_| invalid())?;
+                            entries.insert(symbol.to_owned(), entry);
+                        }
+                    }
+                    if next_holding == 0 { costs.remove(symbol); entries.remove(symbol); }
+                }
+                hold(&mut holdings, symbol, next_holding)?;
                 let total = fill_quantities.entry(symbol.as_str()).or_insert(0);
                 *total = add(*total, deal.fill_quantity)?;
                 notional += deal.fill_notional;
@@ -586,7 +775,168 @@ fn replay(input: &Input) -> Result<Book<'_>> {
         if !nav.is_finite() {
             return Err(invalid());
         }
-        if i + input.delay < input.sessions.len() {
+        if let Some(equity) = book.daily_equity.as_mut() {
+            let daily_return = match previous_nav {
+                None => 0.0,
+                Some(value) if value != 0.0 => nav / value - 1.0,
+                Some(_) => return Err(Error::bad("unsupported_trend_zero_previous_nav")),
+            };
+            if !daily_return.is_finite() { return Err(invalid()); }
+            equity.push(DailyEquity { trade_date: day, equity: nav, daily_return });
+            previous_nav = Some(nav);
+        }
+        if i + 1 < input.sessions.len() {
+            if let Some((market, role, cached)) = native.as_ref() {
+                let formation_day = NaiveDate::parse_from_str(day, "%Y-%m-%d").map_err(|_| invalid())?;
+                let owned;
+                let formed = if let Some(cache) = cached {
+                    let value = cache.get(i).ok_or_else(invalid)?;
+                    if value.as_of != formation_day { return Err(invalid()); }
+                    value
+                } else {
+                    owned = trend_signal_formation::prepare_day(market, formation_day)
+                        .map_err(|_| Error::bad("trend_native_formation_failed"))?;
+                    &owned
+                };
+                let mut snapshot = Vec::with_capacity(holdings.len());
+                for (symbol, shares) in &holdings {
+                    snapshot.push(trend_base::Holding { symbol: (*symbol).to_owned(), shares: *shares,
+                        cost_basis: *costs.get(*symbol).ok_or_else(invalid)?,
+                        entry_date: *entries.get(*symbol).ok_or_else(invalid)?, stop_level: 0.0 });
+                }
+                let account = trend_base::Account { as_of: formation_day, cash, total_value: nav, holdings: snapshot };
+                let (target_sequence, orders, diagnostic, base_result) = if let Some(role) = role {
+                    let target = formed.candidate(*role).map_err(|_| Error::bad("trend_native_candidate_failed"))?;
+                    let sequence: Vec<_> = formed.assets.iter().zip(&target.target)
+                        .map(|(asset, value)| (asset.symbol.clone(), *value)).collect();
+                    let weights: BTreeMap<_, _> = sequence.iter().cloned().collect();
+                    let orders = declared_orders(&weights, quotes, &holdings, nav)?;
+                    let diagnostics = serde_json::json!({"decision_mode":"declared_close_target_policy"});
+                    (sequence, orders, diagnostics, None)
+                } else {
+                    let (decision, complete) = formed.deployed_base_complete(&account)
+                        .map_err(|_| Error::bad("trend_native_base_failed"))?;
+                    let sequence: Vec<_> = decision.target_positions.iter()
+                        .map(|position| (position.symbol.clone(), position.weight)).collect();
+                    let orders: Vec<_> = decision.orders.iter().map(|order| Order {
+                        symbol: order.symbol.clone(),
+                        side: if order.action == trend_base::Action::Buy { Side::Buy } else { Side::Sell },
+                        shares: order.shares,
+                    }).collect();
+                    let items: Vec<_> = decision.orders.iter().map(|order| serde_json::json!({
+                        "symbol":order.symbol, "action":if order.action == trend_base::Action::Buy {"buy"} else {"sell"},
+                        "shares":order.shares, "reason":order.reason, "current_price":order.price,
+                        "signal_strength":order.signal_strength, "momentum_score":order.momentum_score,
+                        "target_weight":order.target_weight,
+                    })).collect();
+                    let diagnostics = serde_json::json!({"decision_mode":"stateful_native", "orders":items,
+                                                         "deferred_count":decision.deferred_orders.len()});
+                    (sequence, orders, diagnostics, Some(complete))
+                };
+                if target_sequence.iter().any(|(_, v)| !v.is_finite() || *v < 0.0)
+                    || target_sequence.iter().map(|(_, v)| *v).sum::<f64>() > 1.0 + 1e-8 {
+                    return Err(invalid());
+                }
+                for (symbol, value) in &target_sequence {
+                    book.native_targets.as_mut().unwrap().push(serde_json::json!({
+                        "formation_date":day, "ts_code":symbol, "target_weight":value,
+                    }));
+                }
+                if let Some(decisions) = book.decisions.as_mut() {
+                    let mut portfolio_holdings = serde_json::Map::new();
+                    for holding in &account.holdings {
+                        let close = quotes.get(&holding.symbol).ok_or_else(invalid)?.close;
+                        portfolio_holdings.insert(holding.symbol.clone(), serde_json::json!({
+                            "shares":holding.shares, "cost_basis":holding.cost_basis,
+                            "entry_date":holding.entry_date.to_string(), "value":holding.shares as f64 * close,
+                        }));
+                    }
+                    let portfolio = serde_json::json!({
+                        "as_of_date":day, "cash":cash, "total_value":nav,
+                        "holdings":portfolio_holdings, "cluster_assignments":{},
+                        "metadata":{"initial_capital":input.initial_cash, "cash_source":"trade_history_ledger",
+                                    "ledger_scope":"trend_current_default_family_mix"},
+                    });
+                    let result = if let Some(value) = base_result { value } else {
+                        let weights: BTreeMap<_, _> = target_sequence.iter().cloned().collect();
+                        let mut target_positions = serde_json::Map::new();
+                        for (symbol, weight) in &target_sequence {
+                            target_positions.insert(symbol.clone(), serde_json::json!({"target_weight":weight}));
+                        }
+                        let recorded_orders: Vec<_> = orders.iter().map(|order| {
+                            let exit = weights.get(&order.symbol).copied().unwrap_or(0.0) == 0.0
+                                && quantity(&holdings, &order.symbol) > 0;
+                            serde_json::json!({"symbol":order.symbol,
+                                "action":if order.side == Side::Buy {"buy"} else {"sell"},
+                                "shares":order.shares,
+                                "reason":if exit {"target_exit"} else {"declared_rebalance"}})
+                        }).collect();
+                        serde_json::json!({"orders":recorded_orders,
+                            "target_portfolio":{"target_positions":target_positions},
+                            "decision_model":"declared_close_target_policy", "decision_date":day})
+                    };
+                    decisions.push(CompleteDecision { formation_date:day,
+                        portfolio_json:decision_json(&portfolio)?, result_json:decision_json(&result)?,
+                        execution_in_window:i + input.delay < input.sessions.len() });
+                }
+                let account_holdings: Vec<_> = account.holdings.iter().map(|h| serde_json::json!({
+                    "symbol":h.symbol, "shares":h.shares, "cost_basis":h.cost_basis,
+                    "entry_date":h.entry_date.to_string(),
+                })).collect();
+                book.native_decisions.as_mut().unwrap().push(serde_json::json!({
+                    "formation_date":day, "cash":cash, "total_value":nav, "holdings":account_holdings,
+                    "result":diagnostic, "execution_in_window":i + input.delay < input.sessions.len(),
+                }));
+                if i + input.delay < input.sessions.len() { queued.insert(i + input.delay, orders); }
+            } else if let Some(policy) = declared {
+                let sequence = policy.targets.get(day).ok_or_else(invalid)?;
+                let weights: BTreeMap<_,_> = sequence.iter().cloned().collect();
+                if weights.len() != sequence.len() || input.targets.as_ref().and_then(|x| x.get(day)) != Some(&weights)
+                    || sequence.iter().any(|(_,v)| !v.is_finite() || *v < 0.0)
+                    || sequence.iter().map(|(_,v)| *v).sum::<f64>() > 1.0+1e-8 { return Err(invalid()); }
+                let orders = if policy.rebalance.contains(day) {
+                    declared_orders(&weights,quotes,&holdings,nav)?
+                } else { Vec::new() };
+                for (symbol,weight) in sequence {
+                    book.native_targets.as_mut().unwrap().push(serde_json::json!({
+                        "formation_date":day,"ts_code":symbol,"target_weight":weight}));
+                }
+                let mut portfolio_holdings = serde_json::Map::new();
+                for (symbol,shares) in &holdings {
+                    let close = quotes.get(*symbol).ok_or_else(invalid)?.close;
+                    portfolio_holdings.insert((*symbol).to_owned(),serde_json::json!({
+                        "shares":shares,"cost_basis":costs.get(*symbol).ok_or_else(invalid)?,
+                        "entry_date":entries.get(*symbol).ok_or_else(invalid)?.to_string(),
+                        "value":*shares as f64*close}));
+                }
+                let portfolio = serde_json::json!({"as_of_date":day,"cash":cash,"total_value":nav,
+                    "holdings":portfolio_holdings,"cluster_assignments":{},
+                    "metadata":{"initial_capital":input.initial_cash,"cash_source":"trade_history_ledger",
+                                "ledger_scope":"trend_current_default_family_mix"}});
+                let mut positions = serde_json::Map::new();
+                for (symbol,weight) in sequence {
+                    positions.insert(symbol.clone(),serde_json::json!({"target_weight":weight}));
+                }
+                let recorded_orders: Vec<_> = orders.iter().map(|order| {
+                    let exit = weights.get(&order.symbol).copied().unwrap_or(0.0) == 0.0
+                        && quantity(&holdings,&order.symbol) > 0;
+                    serde_json::json!({"symbol":order.symbol,
+                        "action":if order.side == Side::Buy {"buy"} else {"sell"},
+                        "shares":order.shares,"reason":if exit {"target_exit"} else {"declared_rebalance"}})
+                }).collect();
+                let result = serde_json::json!({"orders":recorded_orders,
+                    "target_portfolio":{"target_positions":positions},
+                    "decision_model":"declared_close_target_policy","decision_date":day});
+                book.decisions.as_mut().unwrap().push(CompleteDecision {formation_date:day,
+                    portfolio_json:decision_json(&portfolio)?,result_json:decision_json(&result)?,
+                    execution_in_window:i+input.delay < input.sessions.len()});
+                book.native_decisions.as_mut().unwrap().push(serde_json::json!({"formation_date":day,
+                    "cash":cash,"total_value":nav,"result":{"decision_mode":"declared_close_target_policy"},
+                    "execution_in_window":i+input.delay < input.sessions.len()}));
+                if i+input.delay < input.sessions.len() { queued.insert(i+input.delay,orders); }
+            }
+        }
+        if native.is_none() && declared.is_none() && i + input.delay < input.sessions.len() {
             if let Some(weights) = input.targets.as_ref().and_then(|targets| targets.get(day)) {
                 queued.insert(
                     i + input.delay,
@@ -615,8 +965,58 @@ pub fn from_frozen_input(raw: &[u8], digest: &str) -> Result<Value> {
     if !crate::wire::digest(digest) || crate::wire::sha256(raw) != digest {
         return Err(Error::bad("trend_replay_input_digest_differs"));
     }
+    let mut input: Input = serde_json::from_value(crate::wire::parse(raw)?).map_err(|_| invalid())?;
+    let native = if input.schema == "qr-trend-v2-native-engineering-v1" {
+        Some(load_native(&mut input)?)
+    } else { None };
+    let borrowed = native.as_ref().map(|(market, role)| (market.as_slice(), *role, None));
+    let book = replay(&input, borrowed, None)?;
+    serde_json::to_value(book).map_err(|_| invalid())
+}
+
+/// Internal adapter for a separately source-verified, 20-session declared
+/// policy. A public service entry must construct this from pinned sources and
+/// native signal formation, never from a caller's saved historical orders.
+pub(crate) fn from_declared_policy(input: Value, policy: DeclaredPolicy) -> Result<Value> {
+    let input: Input = serde_json::from_value(input).map_err(|_| invalid())?;
+    let (delay,bps) = match policy.scenario.as_str() {
+        "normal" => (1,5.0), "cost" => (1,10.0), "delay" => (2,5.0),
+        _ => return Err(Error::bad("unsupported_trend_native_scenario")),
+    };
+    if input.schema != "qr-trend-v2-close-targets-v1" || input.initial_cash != 100_000.0
+        || input.delay != delay || input.slippage_bps != bps || input.native_source.is_some()
+        || input.orders.is_some() || input.targets.is_none() || input.sessions.len() < 2
+        || policy.targets.len() != input.sessions.len() { return Err(invalid()); }
+    let expected: BTreeSet<_> = input.sessions.iter().take(input.sessions.len()-1).step_by(20).cloned().collect();
+    if policy.rebalance != expected || input.sessions.iter().any(|day| !policy.targets.contains_key(day)) {
+        return Err(invalid());
+    }
+    let book = replay(&input,None,Some(&policy))?;
+    serde_json::to_value(book).map_err(|_| invalid())
+}
+
+/// Synthetic-only injection to exercise the account loop independently of
+/// filesystem/network fixtures. Not compiled into a non-test executable.
+#[cfg(test)]
+pub(crate) fn from_test_fixture(raw: &[u8], market: Vec<trend_signal_formation::ObservedSeries>) -> Result<Value> {
     let input: Input = serde_json::from_value(crate::wire::parse(raw)?).map_err(|_| invalid())?;
-    let book = replay(&input)?;
+    let role = native_role(input.native_source.as_ref().ok_or_else(invalid)?)?;
+    let book = replay(&input, Some((market.as_slice(), role, None)), None)?;
+    serde_json::to_value(book).map_err(|_| invalid())
+}
+
+#[cfg(test)]
+pub(crate) fn from_test_cached_fixture(raw: &[u8], market: Vec<trend_signal_formation::ObservedSeries>) -> Result<Value> {
+    let input: Input = serde_json::from_value(crate::wire::parse(raw)?).map_err(|_| invalid())?;
+    let role = native_role(input.native_source.as_ref().ok_or_else(invalid)?)?;
+    let mut cache = Vec::new();
+    for day in input.sessions.iter().take(input.sessions.len().saturating_sub(1)) {
+        let day = NaiveDate::parse_from_str(day,"%Y-%m-%d").map_err(|_| invalid())?;
+        cache.push(trend_signal_formation::prepare_day(&market,day)
+            .and_then(trend_signal_formation::FormationDay::compact_for_accounts)
+            .map_err(|_| invalid())?);
+    }
+    let book = replay(&input, Some((market.as_slice(), role, Some(&cache))), None)?;
     serde_json::to_value(book).map_err(|_| invalid())
 }
 

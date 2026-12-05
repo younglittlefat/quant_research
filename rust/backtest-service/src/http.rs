@@ -1,9 +1,11 @@
 //! Loopback HTTP transport. Financial execution belongs to the worker.
 use crate::{
+    dividend_preparation::{self, InputArchive},
     error::{Error, Result},
     plan::Registry,
     queue::{self, Store},
     wire,
+    worker_archive,
 };
 use axum::{
     body::{to_bytes, Body},
@@ -14,17 +16,32 @@ use axum::{
     Router,
 };
 use serde_json::{json, Value};
-use std::{collections::BTreeSet, sync::Arc, time::Duration};
+use std::{collections::BTreeSet, path::{Path, PathBuf}, sync::Arc, time::Duration};
 use subtle::ConstantTimeEq;
 
 pub struct Api {
-    store: Store,
+    store: Arc<Store>,
     registry: Registry,
     tokens: Vec<(String, [u8; 32])>,
+    build: String,
+    release: PathBuf,
+    dividend: Option<dividend_preparation::Service>,
+}
+
+impl InputArchive for worker_archive::Archive {
+    fn read(&self, reference: &Value) -> Result<Vec<u8>> {
+        worker_archive::Archive::read(self, reference)
+    }
+    fn put_bytes(&self, bytes: &[u8]) -> Result<Value> {
+        worker_archive::Archive::put_bytes(self, bytes)
+    }
 }
 
 impl Api {
-    pub fn new(store: Store, registry: Registry, tokens: &Value) -> Result<Self> {
+    pub fn new(store: Store, registry: Registry, tokens: &Value, build: &str, release: PathBuf) -> Result<Self> {
+        if !wire::digest(build) {
+            return Err(Error::bad("invalid_worker_installation"));
+        }
         let mut values = BTreeSet::new();
         let mut hashes = Vec::new();
         let map = tokens
@@ -42,10 +59,21 @@ impl Api {
             hashes.push((name.clone(), bytes));
         }
         Ok(Self {
-            store,
+            store: Arc::new(store),
             registry,
             tokens: hashes,
+            build: build.to_owned(),
+            release,
+            dividend: None,
         })
+    }
+
+    /// Enable only the operator-pinned dividend template.  Archive creation
+    /// retains the native service's engineering isolation gate.
+    pub fn with_dividend(mut self, settings: &Value, archive_root: &Path, build: &str) -> Result<Self> {
+        let archive = Arc::new(worker_archive::Archive::new(archive_root, Arc::clone(&self.store))?);
+        self.dividend = Some(dividend_preparation::Service::new(settings, &self.registry, archive, build)?);
+        Ok(self)
     }
 
     fn authenticate(&self, authorization: &str) -> Result<String> {
@@ -75,6 +103,10 @@ impl Api {
         target: &str,
         body: &[u8],
     ) -> Result<(u16, Value)> {
+        if method == Method::POST && target == "/dividend-plans" {
+            let preparation = self.dividend.as_ref().ok_or_else(unavailable_run)?;
+            return Ok((200, preparation.prepare(body, principal)?));
+        }
         if method == Method::POST && target == "/runs" {
             let request = wire::parse(body)?;
             if !wire::fields(
@@ -94,6 +126,11 @@ impl Api {
                 return Ok((200, queue::status(&job)));
             }
             let plan = self.registry.get(trial, definition, principal)?;
+            // A registered historical plan is not evidence that its runner,
+            // independent audit, archive and signer have migrated.  Reject a
+            // new submission before it can block the queue.  Existing keys
+            // above still return their original job without changing history.
+            crate::worker::validate_new_plan(&plan, &self.build, &self.release)?;
             let (job, created) = self.store.submit(principal, &request, &plan)?;
             return Ok((if created { 202 } else { 200 }, queue::status(&job)));
         }

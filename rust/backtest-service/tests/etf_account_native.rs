@@ -1,0 +1,131 @@
+#[path = "../src/etf_account.rs"]
+mod etf_account;
+
+use etf_account::{replay, Input};
+use serde_json::{json, Value};
+
+fn input() -> Value {
+    let quote = json!({"open": 10.0, "close": 10.0, "pre_close": 10.0, "volume": 10000.0});
+    json!({
+        "sessions": ["2024-01-04", "2024-01-05", "2024-01-08", "2024-01-09"],
+        "codes": ["A"],
+        "targets": [[1.0], [1.0], [0.0], [0.0]],
+        "quotes": [[quote.clone()], [quote.clone()], [quote.clone()], [quote]],
+        "target_event_dates": ["2024-01-04", "2024-01-08"],
+        "dividends": [{
+            "event_id": "cash-a", "ts_code": "A", "record_date": "2024-01-05",
+            "ex_date": "2024-01-08", "pay_date": "2024-01-09", "cash_per_share": 0.1,
+            "status": "confirmed", "action_type": "cash_dividend"
+        }],
+        "cost_bps": 5, "item_id": "test", "initial_cash": 10000.0, "execution_lag": 1
+    })
+}
+
+fn run(raw: Value) -> Value {
+    let input: Input = serde_json::from_value(raw).unwrap();
+    serde_json::to_value(replay(&input).unwrap()).unwrap()
+}
+
+#[test]
+fn entitlement_survives_sale_and_close_cash_is_unavailable_at_open() {
+    let result = run(input());
+    let equity = result["daily_equity"].as_array().unwrap();
+    let orders = result["order_ledger"].as_array().unwrap();
+    let actions = result["corporate_action_ledger"].as_array().unwrap();
+    assert_eq!(orders[0]["requested_shares"], 1000);
+    assert_eq!(orders[0]["filled_shares"], 900);
+    assert_eq!(orders[0]["commission_cny"], 6.8);
+    assert_eq!(orders[1]["filled_shares"], -900);
+    assert_eq!(equity[2]["receivable_cny"], 90.0);
+    assert_eq!(
+        equity[3]["cash_available_at_open_cny"],
+        equity[2]["cash_cny"]
+    );
+    assert_eq!(equity[3]["receivable_cny"], 0.0);
+    assert_eq!(equity[3]["cash_cny"], equity[3]["nav_cny"]);
+    assert_eq!(
+        actions
+            .iter()
+            .map(|row| row["phase"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["record_close", "ex_receivable", "pay_close"]
+    );
+    assert_eq!(result["dividend_entitlements"][0]["entitled_shares"], 900);
+    assert_eq!(result["dividend_entitlements"][0]["paid"], true);
+    assert_eq!(run(input()), result);
+}
+
+#[test]
+fn rejects_changed_targets_outside_event_dates() {
+    let mut raw = input();
+    raw["target_event_dates"] = json!(["2024-01-04"]);
+    let input: Input = serde_json::from_value(raw).unwrap();
+    assert_eq!(
+        replay(&input).err().unwrap().to_string(),
+        "ETF target changed outside a declared event: 2024-01-08"
+    );
+}
+
+#[test]
+fn rejects_session_valuation_that_changes_an_executable_price() {
+    let mut raw = input();
+    raw["session"] = json!({
+        "clock": "scheduled_0930",
+        "marks": [
+            [{"eligible": true, "valuation_open": 10.0, "valuation_close": 10.0}],
+            [{"eligible": true, "valuation_open": 20.0, "valuation_close": 10.0}],
+            [{"eligible": true, "valuation_open": 10.0, "valuation_close": 10.0}],
+            [{"eligible": true, "valuation_open": 10.0, "valuation_close": 10.0}]
+        ]
+    });
+    let input: Input = serde_json::from_value(raw).unwrap();
+    assert_eq!(
+        replay(&input).err().unwrap().to_string(),
+        "ETF scheduled_0930 session changes an observed price: 2024-01-05/A"
+    );
+}
+
+fn exact(left: &Value, right: &Value, path: &str) {
+    match (left, right) {
+        (Value::Array(left), Value::Array(right)) => {
+            assert_eq!(left.len(), right.len(), "{path}");
+            for (row, (left, right)) in left.iter().zip(right).enumerate() {
+                exact(left, right, &format!("{path}[{row}]"));
+            }
+        }
+        (Value::Object(left), Value::Object(right)) => {
+            assert_eq!(
+                left.keys().collect::<Vec<_>>(),
+                right.keys().collect::<Vec<_>>(),
+                "{path}"
+            );
+            for (key, left) in left {
+                exact(left, &right[key], &format!("{path}.{key}"));
+            }
+        }
+        (Value::Number(left), Value::Number(right)) if left.is_f64() || right.is_f64() => {
+            assert_eq!(
+                left.as_f64().unwrap().to_bits(),
+                right.as_f64().unwrap().to_bits(),
+                "{path}"
+            );
+        }
+        _ => assert_eq!(left, right, "{path}"),
+    }
+}
+
+#[test]
+#[ignore = "requires the pre-frozen Python input and output evidence directory"]
+fn matches_frozen_python_ledgers() {
+    let directory = std::path::PathBuf::from(std::env::var_os("ETF_ACCOUNT_EVIDENCE").unwrap());
+    let read = |file| -> Vec<Value> {
+        serde_json::from_slice(&std::fs::read(directory.join(file)).unwrap()).unwrap()
+    };
+    let cases = read("frozen-input.json");
+    let expected = read("python-output.json");
+    assert_eq!(cases.len(), expected.len());
+    for (case, expected) in cases.into_iter().zip(expected) {
+        let name = case["item_id"].as_str().unwrap().to_owned();
+        exact(&run(case), &expected, &name);
+    }
+}

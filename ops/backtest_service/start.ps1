@@ -5,13 +5,32 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $releaseDir = (Resolve-Path -LiteralPath $Release).Path
-$hostScript = Join-Path $releaseDir 'host.py'
-$runner = Join-Path $releaseDir 'hidden_task_runner.py'
-$hash = (Get-FileHash -LiteralPath $runner -Algorithm SHA256).Hash.ToLowerInvariant()
 $hidden = Join-Path (Split-Path $Python) 'pythonw.exe'
 $starter = Join-Path $PSScriptRoot '../../tools/start_hidden_task.ps1'
 $actions = @('serve','worker')
 $settings = Get-Content -Raw -Encoding utf8 -LiteralPath (Join-Path $releaseDir 'installation.json') | ConvertFrom-Json
+$rust = $null -ne $settings.rust_engineering_root_identity
+if ($rust) {
+    if ($settings.environment -cne 'engineering' -or $settings.store_prefix -cnotmatch '\Aqr_bt_eng_(?:[a-z0-9_]{1,32}_)?\z' -or
+        ($settings.port -isnot [int] -and $settings.port -isnot [long]) -or $settings.port -lt 1 -or $settings.port -gt 65535) {
+        throw 'Rust startup requires a registered engineering installation.'
+    }
+    $executable = Join-Path $releaseDir 'qr-backtest.exe'
+    $configuration = Join-Path $releaseDir 'config.json'
+    if (!(Test-Path -LiteralPath $configuration -PathType Leaf) -or
+        (Get-FileHash -LiteralPath $executable -Algorithm SHA256).Hash.ToLowerInvariant() -cne $settings.build_sha256) {
+        throw 'Rust installation configuration or executable build differs.'
+    }
+    $arguments = @{ serve = @('serve',$configuration,[string]$settings.port); worker = @('worker',$configuration,$releaseDir) }
+    $runnerSource = Join-Path $PSScriptRoot '../../tools/hidden_task_runner.py'
+} else {
+    $executable = $Python
+    $hostScript = Join-Path $releaseDir 'host.py'
+    if (!(Test-Path -LiteralPath $hostScript -PathType Leaf)) { throw 'Installed Python service host is missing.' }
+    $arguments = @{ serve = @('-s','-B',$hostScript,$releaseDir,'serve'); worker = @('-s','-B',$hostScript,$releaseDir,'worker') }
+    $runner = Join-Path $releaseDir 'hidden_task_runner.py'
+    $hash = (Get-FileHash -LiteralPath $runner -Algorithm SHA256).Hash.ToLowerInvariant()
+}
 $taskPrefix = 'QuantResearch-BacktestEngineering'
 if ($settings.store_prefix -ne 'qr_bt_eng_') {
     if ($settings.store_prefix -notmatch '^qr_bt_eng_([a-z0-9_]+)_$') { throw 'Invalid engineering queue name' }
@@ -31,7 +50,12 @@ foreach ($action in $actions) {
         $logDirectory = Join-Path $logDirectory ([Guid]::NewGuid().ToString('N'))
     }
     $control = New-Item -ItemType Directory -Path $logDirectory
-    & $starter -TaskName $name -Executable $Python -Pythonw $hidden -WorkingDirectory $releaseDir -ControlRoot $control.FullName -RunnerPath $runner -RunnerSha256 $hash -Description "Quant Research engineering backtest $action" -ArgumentList @('-s','-B',$hostScript,$releaseDir,$action)
+    if ($rust) {
+        $runner = Join-Path $control.FullName 'hidden_task_runner.py'
+        Copy-Item -LiteralPath $runnerSource -Destination $runner
+        $hash = (Get-FileHash -LiteralPath $runner -Algorithm SHA256).Hash.ToLowerInvariant()
+    }
+    & $starter -TaskName $name -Executable $executable -Pythonw $hidden -WorkingDirectory $releaseDir -ControlRoot $control.FullName -RunnerPath $runner -RunnerSha256 $hash -Description "Quant Research engineering backtest $action" -ArgumentList $arguments[$action]
     if ($AtLogon) {
         $trigger = New-ScheduledTaskTrigger -AtLogOn -User ([Security.Principal.WindowsIdentity]::GetCurrent().Name)
         Set-ScheduledTask -TaskName $name -Trigger $trigger | Out-Null

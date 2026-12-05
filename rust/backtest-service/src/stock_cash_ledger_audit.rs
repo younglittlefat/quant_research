@@ -1,0 +1,2675 @@
+//! Independent source-to-ledger checks for persisted board-aware cash accounts.
+//! The trusted Input supplies the market and approved execution contract. This
+//! module reads and verifies Parquet members and never calls the replay engine.
+use crate::stock_cash_account::{Action, Input, Policy, Quote};
+use bytes::Bytes;
+use chrono::{DateTime, Datelike, Months, NaiveDate, Utc};
+use parquet::{
+    file::reader::{FileReader, SerializedFileReader},
+    record::{Field, Row},
+};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    fs,
+    path::Path,
+};
+
+#[path = "stock_cash_ledger_exchange.rs"]
+mod exchange;
+use exchange::{exchange_error, ExchangeAudit, RightsDay, RIGHTS};
+
+const CASH: f64 = 1e-6;
+const RATE: f64 = 1e-12;
+const DAY_NS: i64 = 86_400_000_000_000;
+
+#[derive(Debug)]
+pub struct AuditError {
+    pub code: &'static str,
+    pub detail: String,
+}
+impl std::fmt::Display for AuditError {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(out, "{}: {}", self.code, self.detail)
+    }
+}
+impl std::error::Error for AuditError {}
+
+type Result<T> = std::result::Result<T, AuditError>;
+
+fn issue(code: &'static str, detail: impl Into<String>) -> AuditError {
+    AuditError {
+        code,
+        detail: detail.into(),
+    }
+}
+fn schema(name: &str) -> AuditError {
+    issue("stock_cash_audit_schema", name)
+}
+fn source(name: &str) -> AuditError {
+    issue("stock_cash_audit_source", name)
+}
+fn mismatch(name: &'static str, detail: impl Into<String>) -> AuditError {
+    issue(name, detail)
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct TableRef {
+    pub sha256: String,
+    pub bytes: u64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Report {
+    pub status: &'static str,
+    pub scope: &'static str,
+    pub sessions: usize,
+    pub orders: usize,
+    pub filled_orders: usize,
+    pub action_postings: usize,
+    pub tax_rows: usize,
+    pub exchange_rows: usize,
+    pub checks: usize,
+    pub max_residual_cny: f64,
+    pub evaluated_lag: usize,
+    pub sized_sessions: usize,
+    pub sized_orders: usize,
+    pub sizing_skipped_reserve_sessions: usize,
+    pub sizing_skipped_tax_aware_sessions: usize,
+    pub limitations: Vec<&'static str>,
+}
+
+#[derive(Default)]
+struct Checks {
+    count: usize,
+    max_cny: f64,
+}
+impl Checks {
+    fn amount(&mut self, field: &str, observed: f64, expected: f64) -> Result<()> {
+        let residual = self.close(field, observed, expected, CASH)?;
+        self.max_cny = self.max_cny.max(residual);
+        Ok(())
+    }
+    fn close(&mut self, field: &str, observed: f64, expected: f64, tolerance: f64) -> Result<f64> {
+        let residual = (observed - expected).abs();
+        if !residual.is_finite() || residual > tolerance {
+            return Err(mismatch(
+                "stock_cash_audit_financial_mismatch",
+                format!("{field}: observed {observed}, reconstructed {expected}"),
+            ));
+        }
+        self.count += 1;
+        Ok(residual)
+    }
+}
+
+pub(crate) fn verified_table(
+    root: &Path,
+    references: &BTreeMap<String, TableRef>,
+    name: &str,
+) -> Result<Vec<Row>> {
+    let reference = references
+        .get(name)
+        .ok_or_else(|| issue("stock_cash_audit_reference", format!("missing {name}")))?;
+    if reference.bytes == 0
+        || reference.sha256.len() != 64
+        || !reference
+            .sha256
+            .bytes()
+            .all(|n| n.is_ascii_digit() || (b'a'..=b'f').contains(&n))
+    {
+        return Err(issue("stock_cash_audit_reference", name));
+    }
+    let data = fs::read(root.join(format!("{name}.parquet")))
+        .map_err(|err| issue("stock_cash_audit_read", format!("{name}: {err}")))?;
+    if data.len() as u64 != reference.bytes
+        || format!("{:x}", Sha256::digest(&data)) != reference.sha256
+    {
+        return Err(issue(
+            "stock_cash_audit_reference",
+            format!("digest or byte count differs for {name}"),
+        ));
+    }
+    parquet_rows(name, Bytes::from(data))
+}
+
+fn parquet_rows(name: &str, data: Bytes) -> Result<Vec<Row>> {
+    let invalid_parquet = |err| issue("stock_cash_audit_parquet", format!("{name}: {err}"));
+    let reader = SerializedFileReader::new(data).map_err(invalid_parquet)?;
+    if reader.metadata().file_metadata().num_rows() == 0 {
+        return Ok(Vec::new());
+    }
+    reader
+        .get_row_iter(None)
+        .map_err(invalid_parquet)?
+        .map(|row| row.map_err(invalid_parquet))
+        .collect()
+}
+
+pub(crate) trait Cells {
+    fn has(&self, name: &str) -> bool;
+    fn required(&self, name: &str) -> Result<&Field>;
+    fn maybe_text(&self, name: &str) -> Result<Option<&str>>;
+    fn text(&self, name: &str) -> Result<&str>;
+    fn maybe_num(&self, name: &str) -> Result<Option<f64>>;
+    fn num(&self, name: &str) -> Result<f64>;
+    fn maybe_int(&self, name: &str) -> Result<Option<i64>>;
+    fn int(&self, name: &str) -> Result<i64>;
+    fn yes(&self, name: &str) -> Result<bool>;
+    fn maybe_date(&self, name: &str) -> Result<Option<NaiveDate>>;
+    fn day(&self, name: &str) -> Result<NaiveDate>;
+}
+impl Cells for Row {
+    fn has(&self, name: &str) -> bool {
+        self.get_column_iter().any(|(key, _)| key == name)
+    }
+    fn required(&self, name: &str) -> Result<&Field> {
+        self.get_column_iter()
+            .find_map(|(key, value)| (key == name).then_some(value))
+            .ok_or_else(|| schema(name))
+    }
+    fn maybe_text(&self, name: &str) -> Result<Option<&str>> {
+        match self.required(name)? {
+            Field::Str(value) => Ok(Some(value)),
+            Field::Null => Ok(None),
+            _ => Err(schema(name)),
+        }
+    }
+    fn text(&self, name: &str) -> Result<&str> {
+        self.maybe_text(name)?
+            .filter(|text| !text.is_empty())
+            .ok_or_else(|| schema(name))
+    }
+    fn maybe_num(&self, name: &str) -> Result<Option<f64>> {
+        match self.required(name)? {
+            Field::Long(value) if value.unsigned_abs() <= 1 << 53 => Ok(Some(*value as f64)),
+            Field::Double(value) if value.is_finite() => Ok(Some(*value)),
+            Field::Null => Ok(None),
+            _ => Err(schema(name)),
+        }
+    }
+    fn num(&self, name: &str) -> Result<f64> {
+        self.maybe_num(name)?.ok_or_else(|| schema(name))
+    }
+    fn maybe_int(&self, name: &str) -> Result<Option<i64>> {
+        match self.required(name)? {
+            Field::Long(value) => Ok(Some(*value)),
+            Field::Double(value)
+                if value.is_finite()
+                    && value.fract() == 0.0
+                    && value.abs() < (1_u64 << 53) as f64 =>
+            {
+                Ok(Some(*value as i64))
+            }
+            Field::Null => Ok(None),
+            _ => Err(schema(name)),
+        }
+    }
+    fn int(&self, name: &str) -> Result<i64> {
+        self.maybe_int(name)?.ok_or_else(|| schema(name))
+    }
+    fn yes(&self, name: &str) -> Result<bool> {
+        match self.required(name)? {
+            Field::Bool(value) => Ok(*value),
+            _ => Err(schema(name)),
+        }
+    }
+    fn maybe_date(&self, name: &str) -> Result<Option<NaiveDate>> {
+        match self.required(name)? {
+            Field::Long(value) if value.rem_euclid(DAY_NS) == 0 => {
+                DateTime::<Utc>::from_timestamp(value / 1_000_000_000, 0)
+                    .map(|date| Some(date.date_naive()))
+                    .ok_or_else(|| schema(name))
+            }
+            Field::Null => Ok(None),
+            _ => Err(schema(name)),
+        }
+    }
+    fn day(&self, name: &str) -> Result<NaiveDate> {
+        self.maybe_date(name)?.ok_or_else(|| schema(name))
+    }
+}
+
+fn date(raw: &str) -> Result<NaiveDate> {
+    NaiveDate::parse_from_str(raw, "%Y-%m-%d")
+        .ok()
+        .filter(|date| date.to_string() == raw)
+        .ok_or_else(|| source(raw))
+}
+fn positive(value: f64) -> bool {
+    value.is_finite() && value > 0.0
+}
+fn count_add(left: i64, right: i64) -> Result<i64> {
+    left.checked_add(right)
+        .ok_or_else(|| mismatch("stock_cash_audit_share_overflow", "share totals overflow"))
+}
+fn normal_lot(symbol: &str) -> (i64, i64, i64) {
+    if symbol.ends_with(".SH") && (symbol.starts_with("688") || symbol.starts_with("689")) {
+        (200, 1, 50_000)
+    } else {
+        (100, 100, i64::MAX)
+    }
+}
+
+struct FormationTarget {
+    weight: f64,
+    priority: Option<usize>,
+}
+
+struct Market<'a> {
+    input: &'a Input,
+    sessions: Vec<NaiveDate>,
+    range: std::ops::Range<usize>,
+    symbols: BTreeMap<&'a str, usize>,
+    stocks: BTreeSet<&'a str>,
+    suspensions: BTreeSet<(&'a str, &'a str)>,
+    formations: BTreeMap<NaiveDate, BTreeMap<usize, FormationTarget>>,
+}
+impl<'a> Market<'a> {
+    fn new(input: &'a Input) -> Result<Self> {
+        if !positive(input.initial_cash)
+            || !positive(input.cost_multiple)
+            || !matches!(input.delay, 1 | 2)
+            || input
+                .slippage_bps
+                .is_some_and(|v| !v.is_finite() || !(0.0..10000.0).contains(&v))
+            || input.dividend_income && input.withdrawal
+        {
+            return Err(source(
+                "unsupported cash account funding or execution contract",
+            ));
+        }
+        let sessions = input
+            .sessions
+            .iter()
+            .map(|day| date(day))
+            .collect::<Result<Vec<_>>>()?;
+        let start = date(&input.start)?;
+        let end = date(&input.end)?;
+        let range = sessions.partition_point(|day| *day < start)
+            ..sessions.partition_point(|day| *day <= end);
+        let symbols = input
+            .codes
+            .iter()
+            .map(String::as_str)
+            .zip(0..)
+            .collect::<BTreeMap<_, _>>();
+        let stocks = input
+            .stocks
+            .iter()
+            .map(String::as_str)
+            .collect::<BTreeSet<_>>();
+        if range.len() < 2
+            || sessions.windows(2).any(|pair| pair[0] >= pair[1])
+            || symbols.len() != input.codes.len()
+            || stocks.iter().any(|code| !symbols.contains_key(code))
+            || input.quotes.len() != sessions.len()
+            || input.quotes.iter().any(|row| row.len() != symbols.len())
+        {
+            return Err(source("market axes or calendar"));
+        }
+        let mut formations: BTreeMap<_, BTreeMap<_, _>> = BTreeMap::new();
+        let explicit_priority =
+            input.dividend_income && input.targets.iter().any(|row| row.priority.is_some());
+        for row in &input.targets {
+            let code = *symbols
+                .get(row.ts_code.as_str())
+                .ok_or_else(|| source(&row.ts_code))?;
+            let formation = date(&row.formation_date)?;
+            if sessions.binary_search(&formation).is_err()
+                || !row.target_weight.is_finite()
+                || row.target_weight < 0.0
+                || formations
+                    .entry(formation)
+                    .or_default()
+                    .insert(
+                        code,
+                        FormationTarget {
+                            weight: row.target_weight,
+                            priority: if explicit_priority {
+                                row.priority
+                            } else {
+                                None
+                            },
+                        },
+                    )
+                    .is_some()
+            {
+                return Err(source("untrusted formation row or duplicate target"));
+            }
+        }
+        for group in formations.values() {
+            let mut seen = BTreeSet::new();
+            if group.values().map(|target| target.weight).sum::<f64>() > 1.0 + 1e-9
+                || explicit_priority
+                    && group
+                        .values()
+                        .any(|target| target.priority.is_none() || !seen.insert(target.priority))
+            {
+                return Err(source("invalid formation allocation or explicit priority"));
+            }
+        }
+        let suspensions = input
+            .suspensions
+            .iter()
+            .map(|(day, code)| (day.as_str(), code.as_str()))
+            .collect();
+        Ok(Self {
+            input,
+            sessions,
+            range,
+            symbols,
+            stocks,
+            suspensions,
+            formations,
+        })
+    }
+    fn index(&self, day: NaiveDate) -> Result<usize> {
+        self.sessions
+            .binary_search(&day)
+            .ok()
+            .filter(|day| self.range.contains(day))
+            .ok_or_else(|| schema("ledger date is outside funded sessions"))
+    }
+    fn formation(&self, index: usize) -> Option<&BTreeMap<usize, FormationTarget>> {
+        let session = self.sessions[index.checked_sub(self.input.delay)?];
+        if self.input.policy == Policy::DailyCarry {
+            self.formations
+                .range(..=session)
+                .next_back()
+                .map(|(_, group)| group)
+        } else {
+            self.formations.get(&session)
+        }
+    }
+    fn symbol(&self, row: &Row) -> Result<usize> {
+        self.symbols
+            .get(row.text("ts_code")?)
+            .copied()
+            .ok_or_else(|| schema("ledger instrument is outside market universe"))
+    }
+    fn stock(&self, code: usize) -> bool {
+        self.stocks.contains(self.input.codes[code].as_str())
+    }
+    fn suspended(&self, index: usize, code: usize) -> bool {
+        self.suspensions.contains(&(
+            self.input.sessions[index].as_str(),
+            self.input.codes[code].as_str(),
+        ))
+    }
+    fn can_fill(&self, index: usize, code: usize, quote: Quote, price: f64) -> bool {
+        if !positive(price)
+            || self.suspended(index, code)
+            || !quote.volume.is_some_and(positive)
+            || !quote.adv20.is_some_and(positive)
+        {
+            return false;
+        }
+        if self.stock(code) {
+            quote
+                .up_limit
+                .zip(quote.down_limit)
+                .is_some_and(|(up, down)| {
+                    up.is_finite() && down.is_finite() && price < up - CASH && price > down + CASH
+                })
+        } else {
+            quote.pre_close.is_some_and(|reference| {
+                positive(reference) && (price / reference - 1.0).abs() < 0.095
+            })
+        }
+    }
+    fn mark(&self, index: usize, code: usize, previous: Option<f64>) -> Result<f64> {
+        if let Some(close) = self.input.quotes[index][code]
+            .close
+            .filter(|price| positive(*price))
+        {
+            return Ok(close);
+        }
+        let symbol = &self.input.codes[code];
+        let day = &self.input.sessions[index];
+        if self.input.delisted.get(symbol).is_some_and(|d| d <= day) {
+            return Ok(0.0);
+        }
+        if let Some(previous) = previous.filter(|_| {
+            self.suspended(index, code) || self.input.pauses.get(symbol).is_some_and(|d| d <= day)
+        }) {
+            return Ok(previous);
+        }
+        Err(source(&format!(
+            "unexplained held valuation gap: {day}/{symbol}"
+        )))
+    }
+    fn fee(&self, index: usize, code: usize, fill: i64, price: f64) -> f64 {
+        let notional = fill.unsigned_abs() as f64 * price;
+        let iso = &self.input.sessions[index];
+        let stamp = if self.stock(code) && fill < 0 {
+            notional
+                * if iso.as_str() < "2023-08-28" {
+                    0.001
+                } else {
+                    0.0005
+                }
+        } else {
+            0.0
+        };
+        let transfer = if self.stock(code) {
+            notional
+                * if iso.as_str() < "2022-04-29" {
+                    0.00002
+                } else {
+                    0.00001
+                }
+        } else {
+            0.0
+        };
+        if self.input.dividend_income || self.input.statutory_fixed {
+            (notional * 0.001 * self.input.cost_multiple).max(5.0) + stamp + transfer
+        } else {
+            self.input.cost_multiple * ((notional * 0.001).max(5.0) + stamp + transfer)
+        }
+    }
+    fn slip(&self) -> f64 {
+        self.input
+            .slippage_bps
+            .map(|value| value / 10000.0)
+            .unwrap_or_else(|| {
+                if self.input.dividend_income {
+                    0.0005 * self.input.cost_multiple
+                } else {
+                    0.0
+                }
+            })
+    }
+}
+
+fn table_days<'a>(market: &Market, rows: &'a [Row]) -> Result<BTreeMap<usize, Vec<&'a Row>>> {
+    let mut groups = BTreeMap::<_, Vec<_>>::new();
+    let mut prior = None;
+    for row in rows {
+        let day = market.index(row.day("trade_date")?)?;
+        if prior.is_some_and(|old| day < old) {
+            return Err(schema("ledger trade dates are not ordered"));
+        }
+        groups.entry(day).or_default().push(row);
+        prior = Some(day);
+    }
+    Ok(groups)
+}
+fn keyed_positions<'a>(
+    market: &Market,
+    rows: &'a [Row],
+) -> Result<BTreeMap<(usize, usize), &'a Row>> {
+    let mut result = BTreeMap::new();
+    let mut prior = None;
+    for row in rows {
+        let day = market.index(row.day("trade_date")?)?;
+        if market.input.share_exchange.is_some() && row.text("ts_code")? == RIGHTS {
+            if prior.is_some_and(|old| day < old) {
+                return Err(schema("positions must be chronological"));
+            }
+            prior = Some(day);
+            continue;
+        }
+        let code = market.symbol(row)?;
+        if prior.is_some_and(|old| day < old) || result.insert((day, code), row).is_some() {
+            return Err(schema("positions must be unique and chronological"));
+        }
+        prior = Some(day);
+    }
+    Ok(result)
+}
+
+fn decimal(value: &str) -> Result<(i128, i128)> {
+    let invalid = || source("unsupported source decimal encoding for money or shares");
+    let (mantissa, exponent) = value.split_once(['e', 'E']).unwrap_or((value, "0"));
+    let (whole, part) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    let digits = format!("{whole}{part}");
+    if digits.is_empty() || !digits.bytes().all(|x| x.is_ascii_digit()) {
+        return Err(invalid());
+    }
+    let numerator = digits.parse::<i128>().map_err(|_| invalid())?;
+    let scale = (part.len() as i32)
+        .checked_sub(exponent.parse::<i32>().map_err(|_| invalid())?)
+        .ok_or_else(invalid)?;
+    let power = 10_i128
+        .checked_pow(scale.unsigned_abs())
+        .ok_or_else(invalid)?;
+    if scale < 0 {
+        Ok((numerator.checked_mul(power).ok_or_else(invalid)?, 1))
+    } else {
+        Ok((numerator, power))
+    }
+}
+fn rounded_amount(shares: i64, amount: &str, tenths: i128) -> Result<f64> {
+    let overflow = || source("source dividend amount exceeds audit decimal precision");
+    let (num, den) = decimal(amount)?;
+    let n = i128::from(shares)
+        .checked_mul(num)
+        .and_then(|n| n.checked_mul(100 * tenths))
+        .ok_or_else(overflow)?;
+    let d = den.checked_mul(10).ok_or_else(overflow)?;
+    let cents = n / d + i128::from(n % d >= d / 2);
+    Ok(cents as f64 / 100.0)
+}
+#[derive(Clone, Copy)]
+struct DividendBasis {
+    numerator: i128,
+    denominator: i128,
+}
+
+impl DividendBasis {
+    fn source(action: &Action) -> Result<Self> {
+        let overflow = || source("dividend tax basis exceeds exact audit decimal precision");
+        let (cash, cash_den) = decimal(&action.cash_per_share.to_string())?;
+        let (bonus, bonus_den) = decimal(&action.taxable_bonus_per_share.to_string())?;
+        let denominator = cash_den.max(bonus_den);
+        let numerator = cash
+            .checked_mul(denominator / cash_den)
+            .and_then(|value| {
+                bonus
+                    .checked_mul(denominator / bonus_den)
+                    .and_then(|bonus| value.checked_add(bonus))
+            })
+            .ok_or_else(overflow)?;
+        Ok(Self {
+            numerator,
+            denominator,
+        })
+    }
+
+    fn per_share(self) -> f64 {
+        self.numerator as f64 / self.denominator as f64
+    }
+
+    fn cents(self, shares: i64, rate_tenths: i128) -> Result<i128> {
+        let overflow = || source("dividend lot tax exceeds exact audit decimal precision");
+        let n = self
+            .numerator
+            .checked_mul(i128::from(shares))
+            .and_then(|value| value.checked_mul(100 * rate_tenths))
+            .ok_or_else(overflow)?;
+        let d = self.denominator.checked_mul(10).ok_or_else(overflow)?;
+        Ok(n / d + i128::from(n % d >= d / 2))
+    }
+}
+
+#[derive(Clone, Copy)]
+struct EventPosting<'a> {
+    action: &'a Action,
+    day: usize,
+    symbol: usize,
+    quantity: i64,
+    adjustment: i64,
+    cash: f64,
+    fractional: Option<f64>,
+    available: usize,
+    after: Option<i64>,
+}
+#[derive(Default)]
+struct CashActionDay<'a> {
+    before_open: f64,
+    at_close: f64,
+    receivable_change: f64,
+    ex: Vec<EventPosting<'a>>,
+}
+struct Corporate<'a> {
+    by_day: BTreeMap<usize, CashActionDay<'a>>,
+    tax_records: BTreeMap<usize, Vec<(usize, &'a Action)>>,
+}
+
+fn closing(positions: &BTreeMap<(usize, usize), &Row>, index: usize, code: usize) -> Result<i64> {
+    positions
+        .get(&(index, code))
+        .map_or(Ok(0), |row| row.int("position_after"))
+}
+fn verify_post(
+    row: &Row,
+    expected: EventPosting,
+    market: &Market,
+    checks: &mut Checks,
+) -> Result<()> {
+    if market.index(row.day("trade_date")?)? != expected.day
+        || market.symbol(row)? != expected.symbol
+        || row.int("shares")? != expected.adjustment
+    {
+        return Err(mismatch(
+            "stock_cash_audit_action",
+            format!(
+                "posting day, instrument or share count: {}",
+                expected.action.event_id
+            ),
+        ));
+    }
+    checks.amount("corporate action cash", row.num("cash")?, expected.cash)?;
+    let act = expected.action;
+    if market.input.dividend_income {
+        if row.int("entitled_quantity")? != expected.quantity
+            || row.day("record_date")? != date(&act.record_date)?
+            || row.day("ex_date")? != date(&act.ex_date)?
+            || row.maybe_date("pay_date")? != act.pay_date.as_deref().map(date).transpose()?
+            || row.maybe_date("pay_session")? != act.pay_session.as_deref().map(date).transpose()?
+            || row.maybe_text("source_ref")? != act.source_ref.as_deref()
+            || row.maybe_text("distribution_type")? != act.distribution_type.as_deref()
+            || row.text("security_type")?
+                != if market.stock(expected.symbol) {
+                    "stock"
+                } else {
+                    "etf"
+                }
+        {
+            return Err(mismatch(
+                "stock_cash_audit_action",
+                "entitlement source metadata differs",
+            ));
+        }
+    }
+    if let Some(remainder) = expected.fractional {
+        checks.close(
+            "share entitlement fractional remainder",
+            row.num("fractional_share_lower_bound_loss")?,
+            remainder,
+            RATE,
+        )?;
+    }
+    if let Some(after) = expected.after {
+        if row.int("shares_before")? != expected.quantity
+            || row.int("shares_after")? != after
+            || row.maybe_text("conversion_ratio")? != act.conversion_ratio.as_deref()
+            || row.maybe_text("conversion_rounding")? != act.conversion_rounding.as_deref()
+            || row.maybe_text("source_sha256")? != act.source_sha256.as_deref()
+            || row.maybe_text("conversion_confirmation_sha256")?
+                != act.conversion_confirmation_sha256.as_deref()
+        {
+            return Err(mismatch(
+                "stock_cash_audit_action",
+                "ETF share conversion evidence differs",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn corporate<'a>(
+    market: &Market<'a>,
+    positions: &BTreeMap<(usize, usize), &Row>,
+    raw: &[Row],
+    checks: &mut Checks,
+) -> Result<Corporate<'a>> {
+    let mut ids = BTreeSet::new();
+    let mut tax_records = BTreeMap::<usize, Vec<_>>::new();
+    let mut by_day = BTreeMap::<usize, CashActionDay>::new();
+    let mut expected = BTreeMap::new();
+    for action in &market.input.actions {
+        let id = action.event_id.as_str();
+        if id.is_empty() || !ids.insert(id) {
+            return Err(source("duplicate corporate event identity"));
+        }
+        let Some(&symbol) = market.symbols.get(action.ts_code.as_str()) else {
+            return Err(source(&action.ts_code));
+        };
+        let record = date(&action.record_date)?;
+        let ex = date(&action.ex_date)?;
+        if record >= ex {
+            return Err(source(id));
+        }
+        let record_index = market.sessions.binary_search(&record).ok();
+        if let Some(index) = record_index.filter(|index| market.range.contains(index)) {
+            if market.stock(symbol) {
+                if !matches!(
+                    action.action_type.as_deref(),
+                    None | Some("cash_dividend" | "cash_or_bonus")
+                ) {
+                    return Err(source(id));
+                }
+                tax_records.entry(index).or_default().push((symbol, action));
+            }
+        }
+        let Ok(ex_index) = market.sessions.binary_search(&ex) else {
+            if ex >= market.sessions[market.range.start]
+                && ex <= market.sessions[market.range.end - 1]
+            {
+                return Err(source(id));
+            }
+            continue;
+        };
+        if !market.range.contains(&ex_index) {
+            continue;
+        }
+        let quantity = record_index
+            .filter(|index| market.range.contains(index))
+            .map_or(Ok(0), |index| closing(positions, index, symbol))?;
+        if quantity < 0 {
+            return Err(schema("negative dividend record holding"));
+        }
+        if action.action_type.as_deref() == Some("etf_reverse_split") {
+            if !market.input.dividend_income
+                || market.stock(symbol)
+                || !record_index.is_some_and(|record| record + 1 == ex_index)
+                || action.pay_date.is_some()
+                || action.pay_session.is_some()
+                || action.conversion_rounding.as_deref() != Some("ceil_funded_by_manager")
+                || action.cash_per_share.as_f64() != Some(0.0)
+                || action.taxable_bonus_per_share.as_f64() != Some(0.0)
+                || action.share_ratio != 0.0
+            {
+                return Err(source(id));
+            }
+            if quantity == 0 {
+                continue;
+            }
+            let (ratio, unit) = decimal(
+                action
+                    .conversion_ratio
+                    .as_deref()
+                    .ok_or_else(|| source(id))?,
+            )?;
+            if ratio <= 0 || ratio >= unit {
+                return Err(source(id));
+            }
+            let numerator = i128::from(quantity)
+                .checked_mul(ratio)
+                .ok_or_else(|| source(id))?;
+            let after = i64::try_from(numerator / unit + i128::from(numerator % unit != 0))
+                .map_err(|_| source(id))?;
+            let posting = EventPosting {
+                action,
+                day: ex_index,
+                symbol,
+                quantity,
+                adjustment: after - quantity,
+                cash: 0.0,
+                fractional: None,
+                available: ex_index,
+                after: Some(after),
+            };
+            expected.insert((id, "etf_reverse_split"), posting);
+            by_day.entry(ex_index).or_default().ex.push(posting);
+            continue;
+        }
+        if !matches!(
+            action.action_type.as_deref(),
+            None | Some("cash_dividend" | "cash_or_bonus")
+        ) {
+            return Err(source(id));
+        }
+        let pay = date(action.pay_date.as_deref().ok_or_else(|| source(id))?)?;
+        let settled = date(action.pay_session.as_deref().ok_or_else(|| source(id))?)?;
+        let pay_index = market.sessions.partition_point(|day| *day < pay);
+        if pay < ex || market.sessions.get(pay_index).copied().unwrap_or(pay) != settled {
+            return Err(source(id));
+        }
+        let cash_per_share = action
+            .cash_per_share
+            .as_f64()
+            .filter(|amount| amount.is_finite() && *amount >= 0.0)
+            .ok_or_else(|| source(id))?;
+        let cash = if market.input.dividend_income {
+            rounded_amount(quantity, &action.cash_per_share.to_string(), 10)?
+        } else {
+            quantity as f64 * cash_per_share
+        };
+        let exact = quantity as f64 * action.share_ratio;
+        if !exact.is_finite() || exact < 0.0 || exact >= i64::MAX as f64 {
+            return Err(source(id));
+        }
+        let bonus = (exact + 1e-9).floor() as i64;
+        let fractional = (exact - bonus as f64).max(0.0);
+        if market.input.dividend_income && fractional > 1e-9 {
+            return Err(source(id));
+        }
+        let listing = if bonus > 0 {
+            let listed = date(
+                action
+                    .share_available_date
+                    .as_deref()
+                    .ok_or_else(|| source(id))?,
+            )?;
+            if listed < ex || !market.stock(symbol) {
+                return Err(source(id));
+            }
+            market.sessions.partition_point(|day| *day < listed)
+        } else {
+            ex_index
+        };
+        let posting = EventPosting {
+            action,
+            day: ex_index,
+            symbol,
+            quantity,
+            adjustment: bonus,
+            cash,
+            fractional: Some(fractional),
+            available: listing,
+            after: None,
+        };
+        if quantity > 0 {
+            expected.insert((id, "ex_entitlement"), posting);
+            by_day.entry(ex_index).or_default().ex.push(posting);
+        }
+        by_day.entry(ex_index).or_default().receivable_change += cash;
+        if market.range.contains(&pay_index) {
+            let non_session = pay < settled;
+            let phase = if non_session {
+                "weekend_pay_open"
+            } else {
+                "pay_close"
+            };
+            if cash != 0.0 || non_session && !market.input.dividend_income {
+                expected.insert(
+                    (id, phase),
+                    EventPosting {
+                        day: pay_index,
+                        adjustment: 0,
+                        fractional: None,
+                        ..posting
+                    },
+                );
+            }
+            let settlement = by_day.entry(pay_index).or_default();
+            settlement.receivable_change -= cash;
+            if non_session {
+                settlement.before_open += cash;
+            } else {
+                settlement.at_close += cash;
+            }
+        }
+    }
+    for row in raw {
+        let id = row.text("event_id")?;
+        let phase = row.text("phase")?;
+        let posting = expected.remove(&(id, phase)).ok_or_else(|| {
+            mismatch(
+                "stock_cash_audit_action",
+                format!("unexpected or duplicate corporate posting {id}/{phase}"),
+            )
+        })?;
+        verify_post(row, posting, market, checks)?;
+    }
+    if let Some(((event, phase), _)) = expected.first_key_value() {
+        return Err(mismatch(
+            "stock_cash_audit_action",
+            format!("missing corporate posting {event}/{phase}"),
+        ));
+    }
+    Ok(Corporate {
+        by_day,
+        tax_records,
+    })
+}
+
+fn verify_issues(
+    market: &Market,
+    positions: &BTreeMap<(usize, usize), &Row>,
+    rows: &[Row],
+) -> Result<()> {
+    let mixed = market.input.dividend_income;
+    if mixed && rows.len() != market.input.action_issues.len() {
+        return Err(mismatch(
+            "stock_cash_audit_action",
+            "unresolved issue inventory differs",
+        ));
+    }
+    let first = market.sessions[market.range.start];
+    let last = market.sessions[market.range.end - 1];
+    for (i, issue_row) in market.input.action_issues.iter().enumerate() {
+        let code = *market
+            .symbols
+            .get(issue_row.ts_code.as_str())
+            .ok_or_else(|| source(&issue_row.ts_code))?;
+        let record = issue_row.record_date.as_deref().map(date).transpose()?;
+        let ex = issue_row.ex_date.as_deref().map(date).transpose()?;
+        let pay = issue_row.pay_date.as_deref().map(date).transpose()?;
+        let affected = if mixed {
+            if let Some(record) = record {
+                if record < first || record > last {
+                    false
+                } else {
+                    let session = market.sessions.partition_point(|day| *day <= record) - 1;
+                    closing(positions, session, code)? > 0
+                }
+            } else if let Some(ex) = ex {
+                if ex < first || ex > last {
+                    false
+                } else if issue_row.exposure_basis.as_deref() == Some("ownership_at_delisting") {
+                    let index = market.sessions.partition_point(|day| *day < ex);
+                    let previous = index
+                        .checked_sub(1)
+                        .map_or(Ok(0), |day| closing(positions, day, code))?;
+                    previous > 0
+                        || market.sessions.get(index) == Some(&ex)
+                            && closing(positions, index, code)? > 0
+                } else {
+                    let end = market
+                        .sessions
+                        .partition_point(|day| *day <= ex)
+                        .min(market.range.end);
+                    (market.range.start..end)
+                        .any(|day| closing(positions, day, code).is_ok_and(|share| share > 0))
+                }
+            } else {
+                market
+                    .range
+                    .clone()
+                    .any(|day| closing(positions, day, code).is_ok_and(|share| share > 0))
+            }
+        } else {
+            ex.and_then(|date| market.sessions.binary_search(&date).ok())
+                .filter(|day| market.range.contains(day))
+                .is_some_and(|day| {
+                    positions
+                        .get(&(day, code))
+                        .is_some_and(|row| row.int("position_before").is_ok_and(|q| q > 0))
+                })
+        };
+        if affected {
+            return Err(mismatch(
+                "stock_cash_audit_action",
+                format!("unresolved held corporate action: {}", issue_row.ts_code),
+            ));
+        }
+        if mixed {
+            let row = &rows[i];
+            if row.yes("affects_positions")?
+                || market.symbol(row)? != code
+                || row.maybe_text("event_id")? != issue_row.event_id.as_deref()
+                || row.maybe_date("record_date")? != record
+                || row.maybe_date("ex_date")? != ex
+                || row.maybe_date("pay_date")? != pay
+                || row.text("error")? != issue_row.error
+                || row.maybe_text("source_ref")? != issue_row.source_ref.as_deref()
+            {
+                return Err(mismatch(
+                    "stock_cash_audit_action",
+                    "unresolved issue row differs from the source",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[derive(Default)]
+struct TaxDay {
+    assessment: f64,
+    by_symbol: BTreeMap<usize, f64>,
+    pending: Vec<TaxPayment>,
+    potential: f64,
+}
+
+struct TaxPayment {
+    due: Option<usize>,
+    collected: Option<usize>,
+    amount: f64,
+}
+
+fn age_band(bought: NaiveDate, sold: NaiveDate) -> i128 {
+    if bought
+        .checked_add_months(Months::new(1))
+        .is_some_and(|expiry| sold <= expiry)
+    {
+        2
+    } else if bought
+        .checked_add_months(Months::new(12))
+        .is_some_and(|expiry| sold <= expiry)
+    {
+        1
+    } else {
+        0
+    }
+}
+
+#[derive(Clone, Copy)]
+struct TaxEntitlement<'a> {
+    event: &'a str,
+    basis: DividendBasis,
+}
+
+struct AuditTaxLot<'a> {
+    id: usize,
+    acquired: usize,
+    available: usize,
+    shares: i64,
+    legacy_basis: f64,
+    recorded: Vec<TaxEntitlement<'a>>,
+}
+
+#[derive(Default)]
+struct TaxLots<'a> {
+    holdings: BTreeMap<usize, Vec<AuditTaxLot<'a>>>,
+    legacy_records: BTreeMap<&'a str, Vec<(usize, i64)>>,
+    next_id: usize,
+}
+
+struct ExpectedTax<'a> {
+    code: usize,
+    acquired: NaiveDate,
+    quantity: i64,
+    basis: f64,
+    rate: f64,
+    amount: f64,
+    event: Option<&'a str>,
+}
+
+impl<'a> TaxLots<'a> {
+    fn buy(&mut self, code: usize, acquired: usize, available: usize, shares: i64) {
+        self.holdings.entry(code).or_default().push(AuditTaxLot {
+            id: self.next_id,
+            acquired,
+            available,
+            shares,
+            legacy_basis: 0.0,
+            recorded: Vec::new(),
+        });
+        self.next_id += 1;
+    }
+
+    fn record(&mut self, code: usize, action: &'a Action, mixed: bool) -> Result<()> {
+        let Some(lots) = self.holdings.get_mut(&code) else {
+            return Ok(());
+        };
+        if lots.is_empty() {
+            return Ok(());
+        }
+        if mixed {
+            let basis = DividendBasis::source(action)?;
+            if basis.numerator != 0 {
+                let right = TaxEntitlement {
+                    event: &action.event_id,
+                    basis,
+                };
+                for lot in lots {
+                    lot.recorded.push(right);
+                }
+            }
+        } else {
+            self.legacy_records.insert(
+                &action.event_id,
+                lots.iter().map(|lot| (lot.id, lot.shares)).collect(),
+            );
+        }
+        Ok(())
+    }
+
+    fn ex(&mut self, market: &Market, event: &EventPosting<'a>) -> Result<()> {
+        let code = event.symbol;
+        if !market.stock(code) {
+            return Ok(());
+        }
+        if !market.input.dividend_income {
+            let event_id = event.action.event_id.as_str();
+            let records = self.legacy_records.remove(event_id).unwrap_or_default();
+            let reported = records
+                .iter()
+                .try_fold(0_i64, |sum, (_, shares)| count_add(sum, *shares))?;
+            if reported != event.quantity {
+                return Err(tax_mismatch(
+                    "legacy ex-date tax basis lacks the reconstructed record-date lots",
+                ));
+            }
+            let change = event
+                .action
+                .cash_per_share
+                .as_f64()
+                .ok_or_else(|| source(event_id))?
+                + event
+                    .action
+                    .taxable_bonus_per_share
+                    .as_f64()
+                    .ok_or_else(|| source(event_id))?;
+            let lots = self.holdings.entry(code).or_default();
+            for (id, shares) in records {
+                let lot = lots
+                    .iter_mut()
+                    .find(|lot| lot.id == id && lot.shares == shares)
+                    .ok_or_else(|| {
+                        tax_mismatch("legacy dividend lot changed between record and ex-date")
+                    })?;
+                lot.legacy_basis += change;
+            }
+        }
+        if event.adjustment > 0 {
+            self.buy(code, event.day, event.available, event.adjustment);
+        }
+        Ok(())
+    }
+
+    fn sell(
+        &mut self,
+        market: &Market,
+        code: usize,
+        day: usize,
+        shares: i64,
+        expected: &mut Vec<ExpectedTax<'a>>,
+    ) -> Result<()> {
+        let lots = self
+            .holdings
+            .get_mut(&code)
+            .ok_or_else(|| tax_mismatch("FIFO sale without a tax lot"))?;
+        let mixed = market.input.dividend_income;
+        let mut order: Vec<_> = (0..lots.len())
+            .filter(|&index| lots[index].available <= day)
+            .collect();
+        // Execution and legacy tax sort available lots by acquired date and
+        // then listing date. The mixed tax ledger uses acquisition insertion
+        // order, including bonus lots added before that session's net fills.
+        if !mixed {
+            order.sort_by_key(|&index| (lots[index].acquired, lots[index].available));
+        }
+        let mut remaining = shares;
+        for index in order {
+            if remaining == 0 {
+                break;
+            }
+            let lot = &mut lots[index];
+            let used = remaining.min(lot.shares);
+            let acquired = market.sessions[lot.acquired];
+            let band = age_band(acquired, market.sessions[day]);
+            let rate = band as f64 / 10.0;
+            if mixed {
+                for right in &lot.recorded {
+                    expected.push(ExpectedTax {
+                        code,
+                        acquired,
+                        quantity: used,
+                        rate,
+                        basis: right.basis.per_share(),
+                        amount: right.basis.cents(used, band)? as f64 / 100.0,
+                        event: Some(right.event),
+                    });
+                }
+            } else if lot.legacy_basis != 0.0 {
+                expected.push(ExpectedTax {
+                    code,
+                    acquired,
+                    quantity: used,
+                    rate,
+                    basis: lot.legacy_basis,
+                    amount: used as f64 * lot.legacy_basis * rate,
+                    event: None,
+                });
+            }
+            lot.shares -= used;
+            remaining -= used;
+        }
+        if remaining != 0 {
+            return Err(tax_mismatch("FIFO sale exceeds available tax inventory"));
+        }
+        lots.retain(|lot| lot.shares != 0);
+        Ok(())
+    }
+
+    fn validate_close(
+        &self,
+        market: &Market,
+        positions: &BTreeMap<(usize, usize), &Row>,
+        index: usize,
+    ) -> Result<()> {
+        let expected: BTreeMap<usize, i64> = self
+            .holdings
+            .iter()
+            .filter(|(_, lots)| !lots.is_empty())
+            .map(|(&code, lots)| {
+                let shares = lots
+                    .iter()
+                    .try_fold(0_i64, |sum, lot| count_add(sum, lot.shares))?;
+                Ok((code, shares))
+            })
+            .collect::<Result<_>>()?;
+        let observed: BTreeMap<usize, i64> = positions
+            .range((index, 0)..=(index, usize::MAX))
+            .filter(|(&(_, code), _)| market.stock(code))
+            .try_fold(BTreeMap::new(), |mut values, (&(_, code), row)| {
+                let shares = row.int("position_after")?;
+                if shares != 0 {
+                    values.insert(code, shares);
+                }
+                Ok::<_, AuditError>(values)
+            })?;
+        if expected != observed {
+            return Err(tax_mismatch(
+                "closing settled tax-lot shares differ from stock holdings",
+            ));
+        }
+        Ok(())
+    }
+
+    fn potential(&self, market: &Market, day: usize) -> Result<f64> {
+        let mut cents = 0_i128;
+        for lots in self.holdings.values() {
+            for lot in lots {
+                let band = age_band(market.sessions[lot.acquired], market.sessions[day]);
+                for right in &lot.recorded {
+                    cents = cents
+                        .checked_add(right.basis.cents(lot.shares, band)?)
+                        .ok_or_else(|| {
+                            source("hypothetical liquidation tax exceeds audit decimal precision")
+                        })?;
+                }
+            }
+        }
+        Ok(cents as f64 / 100.0)
+    }
+}
+
+fn tax_mismatch(detail: &str) -> AuditError {
+    mismatch("stock_cash_audit_tax", detail)
+}
+
+fn verify_tax_day(
+    market: &Market,
+    index: usize,
+    expected: &[ExpectedTax<'_>],
+    rows: &[&Row],
+    potential: f64,
+    checks: &mut Checks,
+) -> Result<TaxDay> {
+    if expected.len() != rows.len() {
+        return Err(tax_mismatch(
+            "FIFO tax row count differs from the source lots",
+        ));
+    }
+    let mut tax = TaxDay {
+        potential,
+        ..TaxDay::default()
+    };
+    for (calculated, row) in expected.iter().zip(rows) {
+        if market.symbol(row)? != calculated.code
+            || row.day("acquired")? != calculated.acquired
+            || row.int("quantity")? != calculated.quantity
+        {
+            return Err(tax_mismatch(
+                "FIFO sold lot identity, acquired date or quantity differs",
+            ));
+        }
+        if let Some(event) = calculated.event {
+            if row.text("event_id")? != event {
+                return Err(tax_mismatch(
+                    "FIFO dividend event basis is assigned to the wrong sold lot",
+                ));
+            }
+            let due = row.maybe_date("deduction_due_date")?;
+            if due != market.sessions.get(index + 1).copied() {
+                return Err(tax_mismatch(
+                    "tax deduction due date differs from next session",
+                ));
+            }
+            let collected = row
+                .maybe_date("collection_date")?
+                .map(|day| market.index(day))
+                .transpose()?;
+            if collected.is_some_and(|day| day <= index || calculated.amount == 0.0) {
+                return Err(tax_mismatch(
+                    "tax collection precedes assessment eligibility",
+                ));
+            }
+            if calculated.amount != 0.0 {
+                tax.pending.push(TaxPayment {
+                    due: due.map(|_| index + 1),
+                    collected,
+                    amount: calculated.amount,
+                });
+            }
+        } else if row.has("event_id") || row.has("deduction_due_date") || row.has("collection_date")
+        {
+            return Err(tax_mismatch(
+                "legacy lot carries mixed tax settlement fields",
+            ));
+        }
+        let basis = row.num("taxable_per_share")?;
+        if basis < 0.0 || (basis - calculated.basis).abs() > RATE {
+            return Err(tax_mismatch(
+                "FIFO sold lot per-share dividend basis differs",
+            ));
+        }
+        checks.close("FIFO dividend basis", basis, calculated.basis, RATE)?;
+        checks.close("FIFO tax age rate", row.num("rate")?, calculated.rate, RATE)?;
+        checks.amount(
+            "FIFO lot tax amount",
+            row.num("tax_cny")?,
+            calculated.amount,
+        )?;
+        tax.assessment += calculated.amount;
+        *tax.by_symbol.entry(calculated.code).or_default() += calculated.amount;
+    }
+    Ok(tax)
+}
+
+fn taxes(
+    market: &Market,
+    corporate: &Corporate,
+    positions: &BTreeMap<(usize, usize), &Row>,
+    orders: &BTreeMap<usize, Vec<&Row>>,
+    rows: &[Row],
+    mut exchange: Option<&mut ExchangeAudit>,
+    checks: &mut Checks,
+) -> Result<BTreeMap<usize, TaxDay>> {
+    if market.stocks.is_empty() {
+        if !rows.is_empty() {
+            return Err(tax_mismatch(
+                "non-stock account contains stock dividend taxes",
+            ));
+        }
+        return Ok(BTreeMap::new());
+    }
+    let mut by_day = table_days(market, rows)?;
+    let mut days = BTreeMap::new();
+    let mut lots = TaxLots::default();
+    let mut locked_tax_lot = None;
+    let mixed = market.input.dividend_income;
+    for index in market.range.clone() {
+        if let Some(exchange) = exchange.as_deref_mut() {
+            exchange.tax_open(index, market, &mut lots, &mut locked_tax_lot)?;
+        }
+        if let Some(events) = corporate.by_day.get(&index) {
+            for event in &events.ex {
+                lots.ex(market, event)?;
+            }
+        }
+        let mut expected = Vec::new();
+        let mut seen = BTreeSet::new();
+        if let Some(orders) = orders.get(&index) {
+            for row in orders {
+                let code = market.symbol(row)?;
+                if !market.stock(code) {
+                    continue;
+                }
+                let fill = row.int("fill_quantity")?;
+                if fill != 0
+                    && exchange
+                        .as_ref()
+                        .is_some_and(|event| event.old_trading_closed(index, market, code))
+                {
+                    return Err(exchange_error(
+                        "predecessor traded on or after the lock date",
+                    ));
+                }
+                // This account's frozen order contract permits one order per
+                // security per session. The stock fill is therefore the same
+                // transaction as its end-of-day net stock settlement.
+                if !seen.insert(code) {
+                    return Err(tax_mismatch(
+                        "more than one stock order on a net tax settlement day",
+                    ));
+                }
+                if fill > 0 {
+                    lots.buy(code, index, index + 1, fill);
+                } else if fill < 0 {
+                    lots.sell(
+                        market,
+                        code,
+                        index,
+                        fill.checked_neg()
+                            .ok_or_else(|| tax_mismatch("FIFO sold lot size overflow"))?,
+                        &mut expected,
+                    )?;
+                }
+            }
+        }
+        lots.validate_close(market, positions, index)?;
+        if let Some(records) = corporate.tax_records.get(&index) {
+            for &(code, action) in records {
+                lots.record(code, action, mixed)?;
+            }
+        }
+        if let Some(exchange) = exchange.as_deref_mut() {
+            exchange.capture_tax_lot(index, market, &lots)?;
+        }
+        let potential = if mixed {
+            lots.potential(market, index)?
+        } else {
+            0.0
+        };
+        let rows = by_day.remove(&index).unwrap_or_default();
+        if !expected.is_empty() || !rows.is_empty() || potential != 0.0 {
+            days.insert(
+                index,
+                verify_tax_day(market, index, &expected, &rows, potential, checks)?,
+            );
+        }
+    }
+    Ok(days)
+}
+
+#[derive(Clone, Copy)]
+struct Lot {
+    acquired: usize,
+    available: usize,
+    shares: i64,
+}
+
+fn qty(lots: &[Lot]) -> Result<i64> {
+    lots.iter()
+        .try_fold(0_i64, |sum, lot| count_add(sum, lot.shares))
+}
+
+fn available_shares(lots: &[Lot], day: usize) -> Result<i64> {
+    lots.iter()
+        .filter(|lot| lot.available <= day)
+        .try_fold(0_i64, |sum, lot| count_add(sum, lot.shares))
+}
+
+fn sell(lots: &mut Vec<Lot>, day: usize, code: &str, shares: i64) -> Result<()> {
+    let available = available_shares(lots, day)?;
+    let (minimum, step, maximum) = normal_lot(code);
+    if shares > available
+        || shares > maximum
+        || shares < available && (shares < minimum || shares % step != 0)
+    {
+        return Err(mismatch(
+            "stock_cash_audit_sellable",
+            "sale exceeds available lots or board quantity",
+        ));
+    }
+    let mut remaining = shares;
+    lots.sort_by_key(|lot| (lot.acquired, lot.available));
+    for lot in lots.iter_mut().filter(|lot| lot.available <= day) {
+        let consumed = lot.shares.min(remaining);
+        lot.shares -= consumed;
+        remaining -= consumed;
+    }
+    lots.retain(|lot| lot.shares > 0);
+    Ok(())
+}
+
+#[derive(Default)]
+struct InstrumentDay {
+    before: i64,
+    adjustment: i64,
+    fill: i64,
+    price: f64,
+    attribution: f64,
+}
+
+fn apply_events(
+    actions: Option<&CashActionDay>,
+    index: usize,
+    inventory: &mut BTreeMap<usize, Vec<Lot>>,
+    movements: &mut BTreeMap<usize, InstrumentDay>,
+) -> Result<()> {
+    if let Some(actions) = actions {
+        for event in &actions.ex {
+            let code = event.symbol;
+            if let Some(after) = event.after {
+                let lots = inventory
+                    .get_mut(&code)
+                    .ok_or_else(|| source("reverse split inventory missing"))?;
+                let acquired = lots
+                    .iter()
+                    .map(|lot| lot.acquired)
+                    .min()
+                    .ok_or_else(|| source("reverse split inventory empty"))?;
+                if qty(lots)? != event.quantity || lots.iter().any(|lot| lot.available > index) {
+                    return Err(mismatch(
+                        "stock_cash_audit_action",
+                        "reverse split record inventory changed or is unavailable",
+                    ));
+                }
+                *lots = vec![Lot {
+                    acquired,
+                    available: index,
+                    shares: after,
+                }];
+            } else if event.adjustment > 0 {
+                inventory.entry(code).or_default().push(Lot {
+                    acquired: index,
+                    available: event.available,
+                    shares: event.adjustment,
+                });
+            }
+            let movement = movements.entry(code).or_default();
+            movement.adjustment = count_add(movement.adjustment, event.adjustment)?;
+            movement.attribution += event.cash;
+        }
+    }
+    Ok(())
+}
+
+fn verify_targets(
+    market: &Market,
+    index: usize,
+    requested: &[&Row],
+    orders: &[&Row],
+    movements: &BTreeMap<usize, InstrumentDay>,
+    checks: &mut Checks,
+) -> Result<()> {
+    if requested.len() != orders.len() {
+        return Err(mismatch(
+            "stock_cash_audit_targets",
+            "unmatched order/target counts",
+        ));
+    }
+    let planned = market.formation(index);
+    let mut symbols = BTreeSet::new();
+    for (target, order) in requested.iter().zip(orders) {
+        let code = market.symbol(target)?;
+        let trade = target.day("trade_date")?;
+        let signal = target.day("formation")?;
+        let target_id = format!("{}:{}", trade.format("%Y%m%d"), market.input.codes[code]);
+        if trade != market.sessions[index]
+            || order.day("trade_date")? != trade
+            || order.day("formation")? != signal
+            || market.symbol(order)? != code
+            || target.text("target_id")? != target_id
+            || order.text("target_id")? != target_id
+            || order.text("reason")? != target.text("reason")?
+            || order.maybe_int("requested_quantity")? != target.maybe_int("requested_quantity")?
+            || !symbols.insert(code)
+            || index
+                .checked_sub(market.input.delay)
+                .map(|prior| market.sessions[prior])
+                != Some(signal)
+        {
+            return Err(mismatch(
+                "stock_cash_audit_targets",
+                "target row, open clock or requested order differs",
+            ));
+        }
+        if target.text("reason")? == "reserve_refill" {
+            if !market.input.withdrawal
+                || target.maybe_num("target_weight")?.is_some()
+                || target.int("requested_quantity")? > 0
+            {
+                return Err(mismatch(
+                    "stock_cash_audit_targets",
+                    "invalid withdrawal reserve request",
+                ));
+            }
+            continue;
+        }
+        let Some(group) = planned else {
+            return Err(mismatch(
+                "stock_cash_audit_targets",
+                "order on an undeclared formation",
+            ));
+        };
+        let weight = target.num("target_weight")?;
+        if matches!(
+            market.input.policy,
+            Policy::CoreCash | Policy::Formation | Policy::DailyCarry
+        ) {
+            checks.close(
+                "frozen target weight",
+                weight,
+                group.get(&code).map_or(0.0, |row| row.weight),
+                RATE,
+            )?;
+        }
+        if market.input.policy == Policy::CoreCash
+            && market.input.codes[code] == "510880.SH"
+            && weight == 1.0
+            && (order.int("fill_quantity")? < 0
+                || order
+                    .maybe_int("requested_quantity")?
+                    .is_some_and(|q| q < 0))
+        {
+            return Err(mismatch(
+                "stock_cash_audit_targets",
+                "full cash-only core generates an unauthorized sale",
+            ));
+        }
+    }
+    if let Some(planned) = planned {
+        if !market.input.withdrawal
+            && matches!(
+                market.input.policy,
+                Policy::CoreCash | Policy::Formation | Policy::DailyCarry
+            )
+        {
+            let mut expected = planned.keys().copied().collect::<BTreeSet<_>>();
+            for (&code, change) in movements {
+                if count_add(change.before, change.adjustment)? > 0 {
+                    expected.insert(code);
+                }
+            }
+            if symbols != expected {
+                return Err(mismatch(
+                    "stock_cash_audit_targets",
+                    "expected formation requests missing or duplicated",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn quantity_error(market: &Market, index: usize, code: usize, detail: &str) -> AuditError {
+    mismatch(
+        "stock_cash_audit_sizing",
+        format!(
+            "{}/{}: {detail}",
+            market.sessions[index], market.input.codes[code]
+        ),
+    )
+}
+
+struct SizedIntent {
+    code: usize,
+    weight: f64,
+    old: i64,
+    priority: Option<usize>,
+    held_only: bool,
+    cash_only: bool,
+    delta: Option<i64>,
+}
+
+fn floor_shares(shares: f64, step: i64) -> Result<i64> {
+    let lots = (shares / step as f64).floor().max(0.0);
+    if !lots.is_finite() || lots >= (i64::MAX / step) as f64 {
+        return Err(source("order sizing exceeds the checked share range"));
+    }
+    Ok(lots as i64 * step)
+}
+
+fn affordable_buy(
+    market: &Market,
+    index: usize,
+    code: usize,
+    ceiling: i64,
+    price: f64,
+    budget: f64,
+) -> i64 {
+    let (minimum, step, _) = normal_lot(&market.input.codes[code]);
+    let (mut lower, mut upper) = (0, ceiling / step);
+    // Positive fees and prices make affordability monotone across board lots.
+    while lower < upper {
+        let width = upper - lower;
+        let middle = lower + width / 2 + width % 2;
+        let shares = middle * step;
+        let total = shares as f64 * price + market.fee(index, code, shares, price);
+        if total <= budget + 1e-8 {
+            lower = middle;
+        } else {
+            upper = middle - 1;
+        }
+    }
+    let shares = lower * step;
+    if shares >= minimum {
+        shares
+    } else {
+        0
+    }
+}
+
+fn target_shares(
+    market: &Market,
+    index: usize,
+    code: usize,
+    open: f64,
+    budget: f64,
+) -> Result<i64> {
+    let (_, step, _) = normal_lot(&market.input.codes[code]);
+    Ok(affordable_buy(
+        market,
+        index,
+        code,
+        floor_shares(budget / open, step)?,
+        open * (1.0 + market.slip()),
+        budget,
+    ))
+}
+
+fn sizing_plan(
+    market: &Market,
+    index: usize,
+    budget: f64,
+    movements: &BTreeMap<usize, InstrumentDay>,
+    orders: &[&Row],
+) -> Result<Vec<SizedIntent>> {
+    let Some(formation) = market.formation(index) else {
+        if market.input.policy == Policy::DailyCarry {
+            return Err(source(
+                "daily carry has no known formation for a funded session",
+            ));
+        }
+        return Ok(Vec::new());
+    };
+    let mut remaining_held = BTreeMap::new();
+    for (&code, movement) in movements {
+        let old = count_add(movement.before, movement.adjustment)?;
+        if old > 0 {
+            remaining_held.insert(code, old);
+        }
+    }
+    let mut intents = Vec::new();
+    for (&code, target) in formation {
+        let old = remaining_held.remove(&code).unwrap_or(0);
+        let cash_only = market.input.policy == Policy::CoreCash
+            && market.input.codes[code] == "510880.SH"
+            && target.weight == 1.0;
+        let delta = if target.weight == 0.0 {
+            Some(-old)
+        } else if let Some(open) = market.input.quotes[index][code]
+            .open
+            .filter(|v| positive(*v))
+        {
+            Some(if cash_only {
+                0
+            } else {
+                target_shares(market, index, code, open, budget * target.weight)? - old
+            })
+        } else {
+            None
+        };
+        intents.push(SizedIntent {
+            code,
+            weight: target.weight,
+            old,
+            priority: target.priority,
+            held_only: false,
+            cash_only,
+            delta,
+        });
+    }
+    intents.extend(remaining_held.into_iter().map(|(code, old)| SizedIntent {
+        code,
+        old,
+        weight: 0.0,
+        priority: None,
+        held_only: true,
+        cash_only: false,
+        delta: Some(-old),
+    }));
+    intents.sort_by(|left, right| {
+        (!left.delta.is_some_and(|value| value < 0))
+            .cmp(&!right.delta.is_some_and(|value| value < 0))
+            .then_with(|| {
+                let weight = || right.weight.partial_cmp(&left.weight).unwrap();
+                if market.input.policy == Policy::DailyCarry {
+                    weight()
+                } else {
+                    left.held_only.cmp(&right.held_only).then_with(|| {
+                        left.priority
+                            .zip(right.priority)
+                            .map_or_else(weight, |(a, b)| a.cmp(&b))
+                    })
+                }
+            })
+            .then_with(|| market.input.codes[left.code].cmp(&market.input.codes[right.code]))
+    });
+    if intents.len() != orders.len() {
+        return Err(mismatch(
+            "stock_cash_audit_sizing",
+            format!(
+                "{}: ordinary order count differs from formation and held inventory",
+                market.sessions[index]
+            ),
+        ));
+    }
+    for (intent, order) in intents.iter().zip(orders) {
+        if market.symbol(order)? != intent.code {
+            return Err(quantity_error(
+                market,
+                index,
+                intent.code,
+                "ordinary order sequence differs",
+            ));
+        }
+    }
+    Ok(intents)
+}
+
+#[derive(Default)]
+struct FilledHistory(VecDeque<(usize, usize, i64)>);
+
+impl FilledHistory {
+    fn minimal_reversal(&self, code: usize, request: i64) -> bool {
+        let (mut last, mut days) = (None, 0);
+        for &(session, symbol, fill) in self.0.iter().rev() {
+            if last != Some(session) {
+                days += 1;
+                last = Some(session);
+            }
+            if days > 3 {
+                break;
+            }
+            if symbol == code && fill.signum() != request.signum() {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn finish_day(&mut self, market: &Market, index: usize, mut fills: Vec<(usize, i64)>) {
+        fills.sort_unstable_by_key(|(code, _)| market.input.codes[*code].as_str());
+        self.0
+            .extend(fills.into_iter().map(|(code, fill)| (index, code, fill)));
+        self.0.drain(..self.0.len().saturating_sub(200));
+    }
+}
+
+struct SizingDay<'a> {
+    intents: &'a [SizedIntent],
+    history: &'a FilledHistory,
+    exchange: Option<&'a ExchangeAudit>,
+    omit: &'a super::stock_cash_account::ExecutionOmission<'a>,
+}
+
+impl SizingDay<'_> {
+    fn fill(
+        &self,
+        market: &Market,
+        index: usize,
+        intent: &SizedIntent,
+        order: &Row,
+        cash: f64,
+        slots: usize,
+        lots: &[Lot],
+    ) -> Result<i64> {
+        let code = intent.code;
+        let quote = market.input.quotes[index][code];
+        let delta = if intent.cash_only && intent.delta == Some(0) {
+            Some(target_shares(
+                market,
+                index,
+                code,
+                quote.open.unwrap(),
+                cash,
+            )?)
+        } else {
+            intent.delta
+        };
+        if order.maybe_int("requested_quantity")? != delta {
+            return Err(quantity_error(
+                market,
+                index,
+                code,
+                "requested quantity differs",
+            ));
+        }
+        let Some(request) = delta.filter(|value| *value != 0) else {
+            return Ok(0);
+        };
+        if self
+            .exchange
+            .is_some_and(|event| event.old_trading_closed(index, market, code))
+        {
+            return Ok(0);
+        }
+        let Some(open) = quote
+            .open
+            .filter(|price| market.can_fill(index, code, quote, *price))
+        else {
+            return Ok(0);
+        };
+        if request > 0 && intent.old == 0 && slots >= market.input.slot_limit.unwrap_or(100000) {
+            return Ok(0);
+        }
+        // Determine eligibility from inputs and preceding verified fills. The
+        // reported status and its explanation never drive this calculation.
+        let notional = request.unsigned_abs() as f64 * open;
+        if !(request < 0 && intent.weight == 0.0)
+            && (notional < 500.0
+                || notional < 2000.0 && self.history.minimal_reversal(code, request))
+        {
+            return Ok(0);
+        }
+        let omitted = (self.omit)(&market.input.sessions[index], &market.input.codes[code], request > 0);
+        if omitted != (order.text("status")? == "stress_order_omitted") {
+            return Err(quantity_error(market, index, code, "stress order omission differs"));
+        }
+        if omitted {
+            return Ok(0);
+        }
+        let price = open * (1.0 + market.slip() * request.signum() as f64);
+        if market.input.slippage_bps.is_some() && !market.can_fill(index, code, quote, price) {
+            return Ok(0);
+        }
+        let (minimum, step, maximum) = normal_lot(&market.input.codes[code]);
+        let capacity = floor_shares(quote.adv20.unwrap() * 0.01 / open, step)?;
+        if request > 0 {
+            return Ok(affordable_buy(
+                market,
+                index,
+                code,
+                request.min(capacity).min(maximum),
+                price,
+                cash,
+            ));
+        }
+        let available = available_shares(lots, index)?;
+        let shares = (-request).min(capacity).min(maximum).min(available);
+        if shares == available {
+            return Ok(-shares);
+        }
+        let rounded = shares / step * step;
+        Ok(if rounded >= minimum { -rounded } else { 0 })
+    }
+}
+
+#[derive(Default)]
+struct OrderDay {
+    notional: f64,
+    traded: f64,
+    costs: f64,
+    filled: usize,
+    forced: usize,
+    filled_symbols: Vec<(usize, i64)>,
+}
+
+fn verify_orders(
+    market: &Market,
+    index: usize,
+    orders: &[&Row],
+    tax: Option<&TaxDay>,
+    reserve: f64,
+    payable: f64,
+    cash: &mut f64,
+    inventory: &mut BTreeMap<usize, Vec<Lot>>,
+    movements: &mut BTreeMap<usize, InstrumentDay>,
+    sizing: Option<SizingDay>,
+    checks: &mut Checks,
+) -> Result<OrderDay> {
+    let mut totals = OrderDay::default();
+    let mut first_buy = false;
+    let mut consumed_tax = BTreeSet::new();
+    let mut slots = inventory
+        .values()
+        .filter(|lots| lots.iter().any(|lot| lot.shares > 0))
+        .count();
+    let capture_prices = market.input.dividend_income || market.input.slippage_bps.is_some();
+    for (row, order) in orders.iter().enumerate() {
+        let code = market.symbol(order)?;
+        let symbol = &market.input.codes[code];
+        let quote = market.input.quotes[index][code];
+        let movement = movements.entry(code).or_default();
+        let before = count_add(movement.before, movement.adjustment)?;
+        let fill = order.int("fill_quantity")?;
+        if let Some(sizing) = &sizing {
+            let available = (*cash - reserve - payable).max(0.0);
+            let lots = inventory.get(&code).map_or(&[][..], Vec::as_slice);
+            let expected = sizing.fill(
+                market,
+                index,
+                &sizing.intents[row],
+                order,
+                available,
+                slots,
+                lots,
+            )?;
+            if fill != expected {
+                return Err(quantity_error(
+                    market,
+                    index,
+                    code,
+                    &format!("filled quantity {fill} differs from {expected}"),
+                ));
+            }
+            checks.count += 2;
+        }
+        let fee = order.num("fee_cny")?;
+        let assessed = order.num("dividend_tax_cny")?;
+        if order.int("old_quantity")? != before
+            || fee < 0.0
+            || assessed < 0.0
+            || fill != 0
+                && !order
+                    .maybe_int("requested_quantity")?
+                    .is_some_and(|request| {
+                        request.signum() == fill.signum()
+                            && request.unsigned_abs() >= fill.unsigned_abs()
+                    })
+        {
+            return Err(mismatch(
+                "stock_cash_audit_execution",
+                "order positions, direction, size or costs invalid",
+            ));
+        }
+        if capture_prices && order.maybe_num("raw_open_price")? != quote.open
+            || order.maybe_num("adv20_cny")? != quote.adv20
+        {
+            return Err(mismatch(
+                "stock_cash_audit_execution",
+                "raw order quote or ADV differs",
+            ));
+        }
+        if fill != 0 {
+            if fill < 0 && first_buy {
+                return Err(mismatch(
+                    "stock_cash_audit_execution",
+                    "sale filled after an opening buy",
+                ));
+            }
+            let price = order.num("execution_price")?;
+            let opening = quote
+                .open
+                .ok_or_else(|| source("order raw opening quote is absent"))?;
+            let modeled = opening * (1.0 + market.slip() * fill.signum() as f64);
+            if !market.can_fill(index, code, quote, opening)
+                || market.input.slippage_bps.is_some()
+                    && !market.can_fill(index, code, quote, modeled)
+            {
+                return Err(mismatch(
+                    "stock_cash_audit_execution",
+                    "filled on a suspended, unavailable or band-limited source quote",
+                ));
+            }
+            checks.close("source modeled open", price, modeled, 1e-10)?;
+            if capture_prices {
+                checks.amount(
+                    "explicit slippage attribution",
+                    order.num("slippage_cny")?,
+                    fill.unsigned_abs() as f64 * (price - opening).abs(),
+                )?;
+            }
+            checks.amount(
+                "source transaction fee",
+                fee,
+                market.fee(index, code, fill, price),
+            )?;
+            let units = fill.unsigned_abs() as f64;
+            if units * opening > quote.adv20.unwrap() * 0.01 + 1e-5 {
+                return Err(mismatch(
+                    "stock_cash_audit_execution",
+                    "fill exceeds the frozen one-percent ADV cap",
+                ));
+            }
+            let signed = fill as f64 * price;
+            let book = inventory.entry(code).or_default();
+            if fill > 0 {
+                first_buy = true;
+                let (minimum, step, maximum) = normal_lot(symbol);
+                if fill < minimum
+                    || fill % step != 0
+                    || fill > maximum
+                    || signed + fee > (*cash - reserve - payable).max(0.0) + CASH
+                {
+                    return Err(mismatch(
+                        "stock_cash_audit_execution",
+                        "buy violates board lots or available cash",
+                    ));
+                }
+                book.push(Lot {
+                    acquired: index,
+                    available: index + 1,
+                    shares: fill,
+                });
+            } else {
+                sell(book, index, symbol, -fill)?;
+            }
+            let expected_tax = if fill < 0 {
+                consumed_tax.insert(code);
+                tax.and_then(|tax| tax.by_symbol.get(&code))
+                    .copied()
+                    .unwrap_or(0.0)
+            } else {
+                0.0
+            };
+            checks.amount("order dividend tax vs tax ledger", assessed, expected_tax)?;
+            *cash -= signed
+                + fee
+                + if market.input.dividend_income {
+                    0.0
+                } else {
+                    assessed
+                };
+            movement.fill = count_add(movement.fill, fill)?;
+            movement.price = price;
+            movement.attribution -= fee + assessed;
+            totals.notional += signed;
+            totals.traded += signed.abs();
+            totals.costs += fee + assessed;
+            totals.filled += 1;
+            totals.filled_symbols.push((code, fill));
+            if before == 0 && fill > 0 {
+                slots += 1;
+            } else if before > 0 && fill == -before {
+                slots -= 1;
+            }
+            totals.forced += usize::from(fill < 0 && order.text("reason")? == "reserve_refill");
+        } else {
+            checks.amount("unfilled order fees", fee, 0.0)?;
+            checks.amount("unfilled order taxes", assessed, 0.0)?;
+            if capture_prices {
+                checks.amount("unfilled order slippage", order.num("slippage_cny")?, 0.0)?;
+            }
+        }
+        checks.amount(
+            "cash after individual order",
+            order.num("cash_after")?,
+            *cash,
+        )?;
+    }
+    if tax.is_some_and(|tax| {
+        tax.by_symbol
+            .keys()
+            .any(|code| !consumed_tax.contains(code))
+    }) {
+        return Err(mismatch(
+            "stock_cash_audit_tax",
+            "tax lot exists without a corresponding sale",
+        ));
+    }
+    Ok(totals)
+}
+
+fn reconcile_positions<'a>(
+    market: &Market,
+    index: usize,
+    positions: &[&'a Row],
+    movements: &BTreeMap<usize, InstrumentDay>,
+    inventory: &BTreeMap<usize, Vec<Lot>>,
+    last_marks: &mut BTreeMap<usize, f64>,
+    prior_nav: f64,
+    exchange: Option<(&ExchangeAudit, &RightsDay)>,
+    checks: &mut Checks,
+) -> Result<(f64, f64, usize, Option<&'a Row>)> {
+    let mut seen = BTreeSet::new();
+    let (mut total, mut pnl, mut holding_count) = (0.0, 0.0, 0);
+    let mut rights_row = None;
+    for row in positions {
+        if exchange.is_some() && row.text("ts_code")? == RIGHTS {
+            if rights_row.replace(*row).is_some() {
+                return Err(exchange_error("duplicate noncash rights position"));
+            }
+            continue;
+        }
+        let code = market.symbol(row)?;
+        let movement = movements.get(&code).ok_or_else(|| {
+            mismatch(
+                "stock_cash_audit_positions",
+                "position has no inventory movement or entitlement",
+            )
+        })?;
+        if !seen.insert(code) {
+            return Err(schema("position duplicated"));
+        }
+        let held = inventory.get(&code).map_or(Ok(0), |lots| qty(lots))?;
+        if row.int("position_before")? != movement.before
+            || row.int("position_after")? != held
+            || row.int("fill_quantity")? != movement.fill
+            || row.int("position_adjustment")? != movement.adjustment
+            || held
+                != count_add(
+                    count_add(movement.before, movement.adjustment)?,
+                    movement.fill,
+                )?
+            || held == 0
+                && movement.before == 0
+                && movement.fill == 0
+                && movement.adjustment == 0
+                && (!market.input.dividend_income || movement.attribution == 0.0)
+        {
+            return Err(mismatch(
+                "stock_cash_audit_positions",
+                "share movements or position inventory differs",
+            ));
+        }
+        let prior = last_marks.get(&code).copied();
+        let mark =
+            if exchange.is_some_and(|(event, _)| event.old_trading_closed(index, market, code)) {
+                0.0
+            } else if held > 0 || movement.before > 0 {
+                market.mark(index, code, prior)?
+            } else {
+                0.0
+            };
+        let value = held as f64 * mark;
+        let prior_mark = prior.unwrap_or(mark);
+        let transfer = if let Some((event, rights)) = exchange {
+            event.verify_security(code, rights, row, checks)?
+        } else {
+            0.0
+        };
+        let expected_pnl = movement.attribution
+            + movement.before as f64 * (mark - prior_mark)
+            + movement.fill as f64 * (mark - movement.price)
+            + movement.adjustment as f64 * mark
+            - transfer;
+        checks.amount("position raw close mark", row.num("valuation_price")?, mark)?;
+        checks.amount("position market value", row.num("market_value")?, value)?;
+        checks.amount(
+            "position PnL contribution",
+            row.num("pnl_contribution_cny")?,
+            expected_pnl,
+        )?;
+        checks.close(
+            "position weight",
+            row.num("weight")?,
+            value / prior_nav,
+            RATE,
+        )?;
+        let stale = held > 0
+            && !market.input.quotes[index][code]
+                .close
+                .is_some_and(f64::is_finite);
+        if row.yes("stale_valuation")? != stale {
+            return Err(mismatch(
+                "stock_cash_audit_positions",
+                "stale-valuation marker differs from source",
+            ));
+        }
+        if held > 0 {
+            last_marks.insert(code, mark);
+            holding_count += 1;
+        }
+        total += value;
+        pnl += expected_pnl;
+    }
+    for (&code, item) in movements {
+        if (item.before != 0
+            || item.fill != 0
+            || item.adjustment != 0
+            || market.input.dividend_income && item.attribution != 0.0)
+            && !seen.contains(&code)
+        {
+            return Err(mismatch(
+                "stock_cash_audit_positions",
+                "missing expected position row",
+            ));
+        }
+    }
+    Ok((total, pnl, holding_count, rights_row))
+}
+
+/// Verify the names, byte sizes and SHA-256 of all native cash-account members,
+/// then reconcile the saved books against a separately trusted account input.
+/// Extra formation or evaluation artifacts must be verified by their owner.
+pub fn audit(
+    input: &Input,
+    root: &Path,
+    references: &BTreeMap<String, TableRef>,
+) -> Result<Report> {
+    audit_tables(input, references.len(), |name| verified_table(root, references, name), &|_, _, _| false)
+}
+
+pub(crate) fn audit_with_omission(
+    input: &Input,
+    files: BTreeMap<&'static str, Vec<u8>>,
+    omit: &super::stock_cash_account::ExecutionOmission<'_>,
+) -> Result<Report> {
+    let mut files = files;
+    audit_tables(input, files.len(), |name| {
+        let raw = files.remove(name).ok_or_else(|| issue("stock_cash_audit_reference", name))?;
+        parquet_rows(name, Bytes::from(raw))
+    }, omit)
+}
+
+fn audit_tables(
+    input: &Input,
+    table_count: usize,
+    mut read: impl FnMut(&str) -> Result<Vec<Row>>,
+    omit: &super::stock_cash_account::ExecutionOmission<'_>,
+) -> Result<Report> {
+    let market = Market::new(input)?;
+    let required =
+        7 + usize::from(input.dividend_income) + usize::from(input.share_exchange.is_some());
+    if table_count != required {
+        return Err(issue(
+            "stock_cash_audit_reference",
+            "ledger inventory differs from approved scope",
+        ));
+    }
+    let daily = read("daily_equity")?;
+    let accounting = read("accounting")?;
+    let order_rows = read("orders")?;
+    if input.policy == Policy::CoreCash && order_rows.is_empty() {
+        return Err(mismatch(
+            "stock_cash_audit_execution",
+            "cash-only core account is missing its required initial order",
+        ));
+    }
+    let position_rows = read("positions")?;
+    let action_rows = read("corporate_actions")?;
+    let tax_rows = read("tax_ledger")?;
+    let target_rows = read("targets")?;
+    let exchange_rows = if input.share_exchange.is_some() {
+        read("share_exchange_ledger")?
+    } else {
+        Vec::new()
+    };
+    let issues = if input.dividend_income {
+        read("corporate_action_issues")?
+    } else {
+        Vec::new()
+    };
+    if daily.len() != market.range.len() || accounting.len() != daily.len() {
+        return Err(schema(
+            "daily equity and accounting must cover every funded session",
+        ));
+    }
+    let orders = table_days(&market, &order_rows)?;
+    let targets = table_days(&market, &target_rows)?;
+    let positions = table_days(&market, &position_rows)?;
+    let closing_positions = keyed_positions(&market, &position_rows)?;
+    let mut exchange = ExchangeAudit::new(&market, &closing_positions)?;
+    let exchange_days = table_days(&market, &exchange_rows)?;
+    let mut previous_rights_mark = None;
+    let mut checks = Checks::default();
+    let corporate = corporate(&market, &closing_positions, &action_rows, &mut checks)?;
+    verify_issues(&market, &closing_positions, &issues)?;
+    let mut tax = taxes(
+        &market,
+        &corporate,
+        &closing_positions,
+        &orders,
+        &tax_rows,
+        exchange.as_mut(),
+        &mut checks,
+    )?;
+    let mut inventory: BTreeMap<usize, Vec<Lot>> = BTreeMap::new();
+    let mut marks = BTreeMap::new();
+    let mut pending_tax: Vec<TaxPayment> = Vec::new();
+    let (mut cash, mut previous_nav) = (input.initial_cash, input.initial_cash);
+    let (mut receivables, mut payable, mut total_withdrawals) = (0.0, 0.0, 0.0);
+    let mut filled_orders = 0;
+    let mut previous_month = None;
+    let mut history = FilledHistory::default();
+    let (mut sized_sessions, mut sized_orders) = (0, 0);
+    let (mut sizing_skipped_reserve_sessions, mut sizing_skipped_tax_aware_sessions) = (0, 0);
+    let first = market.sessions[market.range.start];
+    let reserve = if input.withdrawal {
+        input.initial_cash * 0.08
+    } else {
+        0.0
+    };
+    for (index, (equity, account)) in market.range.clone().zip(daily.iter().zip(&accounting)) {
+        let day = market.sessions[index];
+        if equity.day("trade_date")? != day || account.day("trade_date")? != day {
+            return Err(schema("funded session order differs"));
+        }
+        let before_cash = cash;
+        let before_payable = payable;
+        let month = (day.year(), day.month());
+        let scheduled = if input.withdrawal && previous_month != Some(month) {
+            let years = (day.year() - first.year() - i32::from(day.month() < first.month())).max(0);
+            input.initial_cash * 0.04 * 1.02_f64.powf(f64::from(years)) / 12.0
+        } else {
+            0.0
+        };
+        let day_events = corporate.by_day.get(&index);
+        let early_dividends = day_events.map_or(0.0, |events| events.before_open);
+        let late_dividends = day_events.map_or(0.0, |events| events.at_close);
+        cash += early_dividends;
+        receivables += day_events.map_or(0.0, |events| events.receivable_change);
+        let mut collected = 0.0;
+        let mut outstanding = Vec::new();
+        for payment in pending_tax.drain(..) {
+            if payment.due.is_some_and(|day| day <= index)
+                && collected + payment.amount <= cash + CASH
+            {
+                if payment.collected != Some(index) {
+                    return Err(mismatch(
+                        "stock_cash_audit_tax",
+                        "tax collection timing disagrees with opening cash and due amount",
+                    ));
+                }
+                collected += payment.amount;
+            } else {
+                if payment.collected == Some(index) {
+                    return Err(mismatch(
+                        "stock_cash_audit_tax",
+                        "tax collected before it was payable from cash",
+                    ));
+                }
+                outstanding.push(payment);
+            }
+        }
+        pending_tax = outstanding;
+        payable -= collected;
+        cash -= collected;
+        let mut day_tax = tax.remove(&index);
+        let mut movement = BTreeMap::new();
+        for (&code, lots) in &inventory {
+            let before = qty(lots)?;
+            if before > 0 {
+                movement.insert(
+                    code,
+                    InstrumentDay {
+                        before,
+                        ..InstrumentDay::default()
+                    },
+                );
+            }
+        }
+        let rights = exchange
+            .as_ref()
+            .map(|event| event.day(index, &market))
+            .transpose()?;
+        let exchange_day = exchange.as_ref().zip(rights.as_ref());
+        if let Some((event, rights)) = exchange_day {
+            event.open(rights, index, &mut inventory, &mut movement)?;
+        }
+        apply_events(day_events, index, &mut inventory, &mut movement)?;
+        let sized = targets.get(&index).map_or(&[][..], Vec::as_slice);
+        let orders = orders.get(&index).map_or(&[][..], Vec::as_slice);
+        verify_targets(&market, index, sized, orders, &movement, &mut checks)?;
+        let may_refill = scheduled > 0.0
+            && cash < reserve + scheduled
+            && inventory.iter().any(|(&code, lots)| {
+                lots.iter().any(|lot| lot.shares > 0)
+                    && input.quotes[index][code].open.is_some_and(positive)
+            });
+        let intents = if may_refill {
+            sizing_skipped_reserve_sessions += 1;
+            None
+        } else if input.policy == Policy::TaxAware {
+            sizing_skipped_tax_aware_sessions += 1;
+            None
+        } else {
+            sized_sessions += 1;
+            sized_orders += orders.len();
+            for order in orders {
+                if order.text("reason")? == "reserve_refill" {
+                    return Err(quantity_error(
+                        &market,
+                        index,
+                        market.symbol(order)?,
+                        "outside a funded reserve liquidation session",
+                    ));
+                }
+            }
+            Some(sizing_plan(
+                &market,
+                index,
+                (previous_nav - reserve).max(0.0),
+                &movement,
+                orders,
+            )?)
+        };
+        let mut fills = verify_orders(
+            &market,
+            index,
+            orders,
+            day_tax.as_ref(),
+            reserve,
+            payable,
+            &mut cash,
+            &mut inventory,
+            &mut movement,
+            intents.as_deref().map(|intents| SizingDay {
+                intents,
+                history: &history,
+                exchange: exchange.as_ref(),
+                omit,
+            }),
+            &mut checks,
+        )?;
+        filled_orders += fills.filled;
+        history.finish_day(&market, index, std::mem::take(&mut fills.filled_symbols));
+        if input.dividend_income {
+            if let Some(day_tax) = day_tax.as_mut() {
+                payable += day_tax.assessment;
+                pending_tax.append(&mut day_tax.pending);
+            }
+        }
+        cash += late_dividends;
+        let withdrawal = (cash - payable).max(0.0).min(scheduled);
+        cash -= withdrawal;
+        total_withdrawals += withdrawal;
+        let position_rows = positions.get(&index).map_or(&[][..], Vec::as_slice);
+        let (security_value, contributions, position_count, rights_row) = reconcile_positions(
+            &market,
+            index,
+            position_rows,
+            &movement,
+            &inventory,
+            &mut marks,
+            previous_nav,
+            exchange_day,
+            &mut checks,
+        )?;
+        let (rights_value, rights_pnl) = if let Some((event, rights)) = exchange_day {
+            let rows = exchange_days.get(&index).map_or(&[][..], Vec::as_slice);
+            event.verify_day(
+                &market,
+                index,
+                rights,
+                rows,
+                rights_row,
+                &mut previous_rights_mark,
+                previous_nav,
+                &mut checks,
+            )?
+        } else {
+            (0.0, 0.0)
+        };
+        let value = security_value + rights_value;
+        let nav = cash + value + receivables - payable;
+        if cash < -CASH
+            || receivables < -CASH
+            || payable < -CASH
+            || !positive(nav)
+            || equity.int("positions")?
+                != i64::try_from(position_count).map_err(|_| schema("positions"))?
+            || equity.int("forced_sale_count")?
+                != i64::try_from(fills.forced).map_err(|_| schema("forced_sale_count"))?
+            || equity.yes("reserve_breach")?
+                != (input.withdrawal && cash < (reserve - scheduled).max(0.0) - CASH)
+        {
+            return Err(mismatch(
+                "stock_cash_audit_balances",
+                "invalid funded balance, position count or reserve status",
+            ));
+        }
+        for (table, fields) in [
+            (
+                account,
+                &[
+                    ("cash_before", before_cash),
+                    ("cash_after", cash),
+                    ("signed_fill_notional", fills.notional),
+                    ("cost", fills.costs),
+                    ("market_value", value),
+                    ("reported_nav", nav),
+                    ("external_cashflow", -withdrawal),
+                    ("settlement_cashflow", early_dividends + late_dividends),
+                    ("receivables", receivables),
+                ][..],
+            ),
+            (
+                equity,
+                &[
+                    ("nav_cny", nav),
+                    ("cash_cny", cash),
+                    ("receivable_cny", receivables),
+                    ("market_value_cny", value),
+                    ("cost_cny", fills.costs),
+                    ("traded_cny", fills.traded),
+                    ("withdrawal_cny", withdrawal),
+                    ("unmet_withdrawal_cny", scheduled - withdrawal),
+                    ("total_wealth_cny", nav + total_withdrawals),
+                ][..],
+            ),
+        ] {
+            for (field, amount) in fields {
+                checks.amount(field, table.num(field)?, *amount)?;
+            }
+        }
+        checks.close(
+            "withdrawal-adjusted return",
+            equity.num("daily_return")?,
+            (nav + withdrawal) / previous_nav - 1.0,
+            RATE,
+        )?;
+        checks.close(
+            "market exposure",
+            equity.num("exposure")?,
+            value / nav,
+            RATE,
+        )?;
+        checks.amount(
+            "daily instrument contribution rollup",
+            contributions + rights_pnl,
+            nav + withdrawal - previous_nav,
+        )?;
+        if exchange.is_some() {
+            for (table, field, amount) in [
+                (equity, "security_market_value_cny", security_value),
+                (equity, "rights_market_value_cny", rights_value),
+                (account, "security_market_value", security_value),
+                (account, "rights_market_value", rights_value),
+                (account, "noncash_transfer_net_cny", 0.0),
+            ] {
+                checks.amount(field, table.num(field)?, amount)?;
+            }
+            checks.close(
+                "security exposure",
+                equity.num("security_exposure")?,
+                security_value / nav,
+                RATE,
+            )?;
+        } else if equity.has("rights_market_value_cny") || account.has("noncash_transfer_net_cny") {
+            return Err(schema("undeclared exchange fields"));
+        }
+        if input.dividend_income {
+            let potential = day_tax.as_ref().map_or(0.0, |tax| tax.potential);
+            let reported_potential = equity.num("potential_dividend_tax_cny")?;
+            if reported_potential < 0.0 || (reported_potential - potential).abs() > CASH {
+                return Err(tax_mismatch(
+                    "hypothetical liquidation tax differs from remaining dividend lots",
+                ));
+            }
+            checks.amount(
+                "hypothetical liquidation tax",
+                reported_potential,
+                potential,
+            )?;
+            checks.amount(
+                "tax payable accounting",
+                account.num("dividend_tax_payable_cny")?,
+                payable,
+            )?;
+            checks.amount(
+                "tax payable movement",
+                account.num("dividend_tax_payable_change_cny")?,
+                payable - before_payable,
+            )?;
+            checks.amount(
+                "tax payable equity",
+                equity.num("dividend_tax_payable_cny")?,
+                payable,
+            )?;
+            checks.amount(
+                "tax payment",
+                equity.num("dividend_tax_paid_cny")?,
+                collected,
+            )?;
+            checks.amount(
+                "net liquidation NAV",
+                equity.num("net_liquidation_nav_cny")?,
+                nav - potential,
+            )?;
+        } else if account.has("dividend_tax_payable_cny") || equity.has("dividend_tax_payable_cny")
+        {
+            return Err(schema("legacy account carries mixed dividend tax fields"));
+        }
+        previous_nav = nav;
+        previous_month = Some(month);
+    }
+    Ok(Report {
+        status:"passed",
+        scope:"verified native stock cash ledger members and source-based financial reconciliation",
+        sessions:daily.len(), filled_orders, orders:order_rows.len(),
+        action_postings:action_rows.len(),tax_rows:tax_rows.len(),exchange_rows:exchange_rows.len(),checks:checks.count,
+        max_residual_cny:checks.max_cny,evaluated_lag:input.delay,
+        sized_sessions,sized_orders,sizing_skipped_reserve_sessions,sizing_skipped_tax_aware_sessions,
+        limitations:vec![
+            "no independent strategy formation, economic evaluation or service qualification",
+            "cross-security exchange checked only for the frozen FIRE 601989 integer protocol; no theoretical Treasury execution",
+            "hypothetical liquidation tax applies only to the mixed dividend contract; the legacy ledger has no such field",
+            "ordinary sizing excludes TaxAware and possible withdrawal reserve-liquidation sessions; status and unfilled reason text are not audited",
+        ],
+    })
+}

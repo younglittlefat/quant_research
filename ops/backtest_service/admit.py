@@ -10,6 +10,11 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
+if __package__:
+    from .verify import client_source
+else:
+    from verify import client_source
+
 
 @lru_cache(maxsize=None)
 def admission_helper(name):
@@ -447,12 +452,12 @@ def main():
     first.add_argument("--request", required=True, type=Path)
     args = parser.parse_args()
     root = args.release.resolve(strict=True)
-    sys.path.insert(0, str(root / "src"))
+    settings = json.loads((root / "installation.json").read_bytes())
+    sys.path.insert(0, str(client_source(root, settings.get("client_release"))))
     from quant_research.adapters.central import CentralStore
     from quant_research.adapters.storage import file_hash
     from quant_research.core.experiment import canonical_hash
     from quant_research_backtest_service.protocol import PlanRegistry, canonical_bytes, parse_json, plan_filename, token
-    settings = json.loads((root / "installation.json").read_bytes())
     store = CentralStore(prefix=settings["store_prefix"], archive_root=settings["archive_root"])
     directory = root / "plans"
     def register(ident, execution, matrix, runner, *, principals=("research",), disclosure="owner"):

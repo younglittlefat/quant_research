@@ -17,6 +17,10 @@
 
 同一提交使用同一个幂等键。结果状态为 `succeeded` 后可取回。`verify` 按已安装版本中的公开验签密钥和试验计划检查运行 ID、环境、构建、角色×周期×场景以及 NAS 实际账表。同一试验重试沿原运行 ID 查询；原计算、核验、归档或签发失败的阶段和异常保留在服务日志与作业事件中。
 
+仅含 Rust 服务运行时的安装可在 `installation.json` 的 `client_release` 中指定同一本机服务目录 `releases/` 下已受信的旧 Python 安装名。`client.ps1` 和运营方的 `admit.py` 从该安装加载客户端与准入工具源码，从所选 Rust 安装读取端口、提交构建和当前计划。运营方可通过 `client_token_file` 指定客户端令牌的绝对路径。省略该字段时继续从 `key_file` 所在目录读取 `client.token`。保留签发旧回执的安装元数据和登记计划，以便 `verify` 根据签发构建查找对应公钥及归档。Rust 服务进程独立使用其可执行文件和服务配置；登记计划不表示相应 runner 已完成移植。
+
+Rust 安装的 `plans` 还显示 `rust_route`：`available_for_preflight` 表示已有对应适配器，提交时仍核对该计划的实际来源和合同；`not_migrated` 表示尚未实现。原 Python 安装的列表格式不变。
+
 引用结果时同时记录 `verify` 给出的 `scope`、`run_id`、`artifact.sha256` 和 `qualification`。历史结果的 `original_accounts_checked` 是已核对的不同账户数。`limitations` 中每一项给出有冻结证据的账户数和证据摘要，`unknown` 表示尚无相符的证据。早期签名缺此字段时，客户端显示 `qualification_source=absent_from_older_manifest`。本机工程结果不得登记为生产采用。
 
 新构建的 `result` 和 `verify` 默认返回签名结果中的 `stress_reference`。agent 按 `roles[角色]` 读取。用 `verified_scenarios` 查看同周期的费用、延迟等实跑对照，用 `execution_cohort` 和 `execution.samples` 查看漏买、错过调仓、剔除标的的原生重放。每个样本列出被选日期或证券、受影响意图数和收益风险变化。`concentration.years` 给出各年盈利最集中的交易标的，`sector_concentration` 在行业来源可用时给出行业组。回撤以负数表示，回撤差为正表示变浅。结果供研究解释，缺项读 `reason`。旧签名在 `verify` 中显示 `not_recorded`。[默认口径、兼容性与验收](../../docs/research-framework/backtest-stress-reference.md)
@@ -241,13 +245,21 @@ foreach ($p in $prepared.plans) {
 
 Rust 迁移的独立联调命令、验收证据和切换条件见 [Rust 工程入口](../../rust/backtest-service/README.md)。
 
-运行时使用 backtesting 解释器和当前 Windows 用户既有的 NAS/MySQL 配置。安装程序将代码复制到独立版本目录并校验构建摘要。归档与运行产物使用 `backtesting_archive/quant_research/tests` 下专用子目录。私钥和 bearer 文件放到操作者预先设置专属 ACL 的目录。服务配置只存 bearer 摘要。
+现有 Python 工程服务使用 backtesting 解释器和当前 Windows 用户既有的 NAS/MySQL 配置。安装程序将代码复制到独立版本目录并校验构建摘要。归档与运行产物使用 `backtesting_archive/quant_research/tests` 下专用子目录。私钥和 bearer 文件放到操作者预先设置专属 ACL 的目录。服务配置只存 bearer 摘要。
 
 1. 用 `release.py INSTALL --state-root PRIVATE_DIR --archive-root ENGINEERING_NAS_ROOT --port PORT` 创建全新版本，运行 `python INSTALL/host.py INSTALL initialize` 建立工程表。已有版本和批准过的同名计划如有内容冲突会拒绝覆盖。
 2. 用 `admit.py INSTALL native --drafts DIR --trial-id TRIAL --task-id TASK` 登记原生信号。每个子目录提供 `definition.json`、`history.json` 和 `market-input.json`，三者以确定性字节归档回读。参考资料可由 `tests/engineering/listed_cash_fixture.py` 生成。操作员须审核实际来源与适用市场。历史复测使用 `admit.py INSTALL history --descriptors RUN.json --scope SCOPE.json --scope-sha256 SHA`，可按 `--item`、`--cohort` 选择。金融输入与历史状态来自冻结的登记引用。
 3. 用 `start.ps1 -Release INSTALL -AtLogon` 在当前用户登录后运行 API 与唯一串行 worker。默认队列的任务名为 `QuantResearch-BacktestEngineering-serve`、`QuantResearch-BacktestEngineering-worker`，使用独立工程表前缀的版本按队列名区分两项任务，控制日志位于版本目录。版本指针是 `%LOCALAPPDATA%/QuantResearch/BacktestEngineering/active-release.txt`。升级先核对无待执行和运行作业，只排空、停止本服务自己的任务。旧版本继续用于复核其签发的结果。
 4. 独立调用 CLI 时指定 `QR_BACKTEST_URL`、`QR_BACKTEST_TOKEN_FILE`，从安装的源目录执行 `python -m quant_research.cli backtest`。同一 Windows 用户下的研究会话共用工程身份，无法据此区分个人。正式部署需要独立运行权限、正式信任锚及中央所有写入和消费入口的准入。
 5. 用 `freeze_release.py INSTALL ENGINEERING_NAS_DIR/release-evidence/NEW_NAME.zip` 保存实际安装源码、依赖版本、验签公钥和本次批准的计划字节。命令经工程中央目录归档并逐成员回读。增补计划时使用新的快照名。升级使用 `activate.ps1 -Release INSTALL`。客户端 `verify` 会在保留的本机版本中寻找与签发构建匹配的登记计划。
+
+### 已登记的隔离 Rust 工程安装
+
+Rust 工程安装目录包含 `qr-backtest.exe`、`config.json`、`installation.json` 和已登记的 `plans/`。构建身份是实际可执行文件 SHA-256。安装配置绑定独立 `qr_bt_eng_rust_*` 工程表前缀、经登记的 NAS 工程根及 Windows 目录身份，`work_root` 指向该根下的 `runs/`。研究端选定旧 Python 客户端安装和令牌的方式见[研究客户端](#研究客户端)。
+
+隔离工程表由安装目录中的 `qr-backtest.exe initialize CONFIG` 建立。完成工程登记后，现有 `start.ps1 -Release INSTALL -AtLogon` 可启动该 Rust 安装的 API 与唯一 worker，调度仍通过现有 `pythonw.exe` 无窗口包装。任务名按安装前缀区分，启动器和日志保存在安装目录下。Rust 服务进程继续从既有 `MYSQL_*` 环境机制取得凭据。[后台无窗口启动](../../docs/background-no-window.md)
+
+`release.py`、`freeze_release.py` 和 `activate.ps1` 对应现有 Python 安装。Rust 工程前缀和 NAS 根受隔离约束，现役同队列接替仍需验收。旧运行 ID 留在原队列，已取得的原签名回执可使用原安装公钥、计划和归档目录验签。[安装接入与证据](../../reports/rust-backtest-migration-20261205/client-compatibility.md#隔离工程安装与正常启动)
 
 ## 查询 27 个候补的历史复测
 

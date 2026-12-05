@@ -4,6 +4,7 @@ use serde::de::{self, MapAccess, Visitor};
 use serde::Deserializer;
 use serde_json::{value::RawValue, Map, Value};
 use sha2::{Digest, Sha256};
+use std::borrow::Cow;
 use std::fmt;
 
 pub fn sha256(bytes: &[u8]) -> String {
@@ -38,6 +39,12 @@ pub fn member_name(s: &str) -> bool {
     !s.is_empty()
         && !s.bytes().any(|b| b < 32 || b == b'\\' || b == b':')
         && s.split('/').all(|p| !matches!(p, "" | "." | ".."))
+}
+
+pub(crate) fn engineering_prefix(prefix: &str) -> bool {
+    prefix.len() <= 43 && prefix.strip_prefix("qr_bt_eng_").is_some_and(|suffix|
+        suffix.is_empty() || (suffix.len() > 1 && suffix.ends_with('_')))
+        && prefix.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
 }
 
 pub fn fields(value: &Value, keys: &[&str]) -> bool {
@@ -102,9 +109,67 @@ fn decode(raw: &str, depth: usize) -> Result<Value> {
     }
 }
 
+// Python's json.loads accepts byte strings in UTF-8, UTF-16, or UTF-32,
+// detecting the endianness from a BOM or the initial zero-byte pattern. Keep
+// the original bytes with the caller for its frozen SHA and decode only here.
+fn json_text(bytes: &[u8]) -> Result<Cow<'_, str>> {
+    #[derive(Clone, Copy)]
+    enum Encoding { Utf8, Utf16Le, Utf16Be, Utf32Le, Utf32Be }
+    let (encoding, content) = if let Some(rest) = bytes.strip_prefix(b"\x00\x00\xfe\xff") {
+        (Encoding::Utf32Be, rest)
+    } else if let Some(rest) = bytes.strip_prefix(b"\xff\xfe\x00\x00") {
+        (Encoding::Utf32Le, rest)
+    } else if let Some(rest) = bytes.strip_prefix(b"\xfe\xff") {
+        (Encoding::Utf16Be, rest)
+    } else if let Some(rest) = bytes.strip_prefix(b"\xff\xfe") {
+        (Encoding::Utf16Le, rest)
+    } else if let Some(rest) = bytes.strip_prefix(b"\xef\xbb\xbf") {
+        (Encoding::Utf8, rest)
+    } else if bytes.len() >= 4 && bytes[0] == 0 {
+        (if bytes[1] == 0 { Encoding::Utf32Be } else { Encoding::Utf16Be }, bytes)
+    } else if bytes.len() >= 4 && bytes[1] == 0 {
+        (if bytes[2] == 0 && bytes[3] == 0 { Encoding::Utf32Le } else { Encoding::Utf16Le }, bytes)
+    } else if bytes.len() == 2 && bytes[0] == 0 {
+        (Encoding::Utf16Be, bytes)
+    } else if bytes.len() == 2 && bytes[1] == 0 {
+        (Encoding::Utf16Le, bytes)
+    } else {
+        (Encoding::Utf8, bytes)
+    };
+    let invalid = || Error::bad("invalid_json");
+    match encoding {
+        Encoding::Utf8 => std::str::from_utf8(content).map(Cow::Borrowed).map_err(|_| invalid()),
+        Encoding::Utf16Le | Encoding::Utf16Be => {
+            if content.len() % 2 != 0 { return Err(invalid()); }
+            let values = content.chunks_exact(2).map(|c| {
+                if matches!(encoding, Encoding::Utf16Le) {
+                    u16::from_le_bytes([c[0], c[1]])
+                } else {
+                    u16::from_be_bytes([c[0], c[1]])
+                }
+            }).collect::<Vec<_>>();
+            String::from_utf16(&values).map(Cow::Owned).map_err(|_| invalid())
+        }
+        Encoding::Utf32Le | Encoding::Utf32Be => {
+            if content.len() % 4 != 0 { return Err(invalid()); }
+            let mut output = String::new();
+            for c in content.chunks_exact(4) {
+                let word = [c[0], c[1], c[2], c[3]];
+                let value = if matches!(encoding, Encoding::Utf32Le) {
+                    u32::from_le_bytes(word)
+                } else {
+                    u32::from_be_bytes(word)
+                };
+                output.push(char::from_u32(value).ok_or_else(invalid)?);
+            }
+            Ok(Cow::Owned(output))
+        }
+    }
+}
+
 pub fn parse(bytes: &[u8]) -> Result<Value> {
-    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
-    let raw: &RawValue = serde_json::from_slice(bytes).map_err(json_error)?;
+    let text = json_text(bytes)?;
+    let raw: &RawValue = serde_json::from_str(&text).map_err(json_error)?;
     decode(raw.get(), 0)
 }
 
@@ -239,5 +304,36 @@ mod tests {
             "duplicate_json_field"
         );
         assert!(parse(br#"{"x":1}garbage"#).is_err());
+    }
+
+    #[test]
+    fn python_json_byte_encodings_preserve_identity_and_reject_duplicates() {
+        let original = "{\"中文\":[\"𝄞\",1]}";
+        let expected = parse(original.as_bytes()).unwrap();
+        let mut encodings = vec![original.as_bytes().to_vec(),
+                                 [b"\xef\xbb\xbf".as_slice(), original.as_bytes()].concat()];
+        for little in [true, false] {
+            let mut utf16 = Vec::new();
+            for word in original.encode_utf16() {
+                utf16.extend(if little { word.to_le_bytes() } else { word.to_be_bytes() });
+            }
+            encodings.push(utf16.clone());
+            encodings.push([if little { b"\xff\xfe".as_slice() } else { b"\xfe\xff".as_slice() }, &utf16].concat());
+            let mut utf32 = Vec::new();
+            for ch in original.chars() {
+                let word = ch as u32;
+                utf32.extend(if little { word.to_le_bytes() } else { word.to_be_bytes() });
+            }
+            encodings.push(utf32.clone());
+            encodings.push([if little { b"\xff\xfe\x00\x00".as_slice() } else { b"\x00\x00\xfe\xff".as_slice() }, &utf32].concat());
+        }
+        for encoded in &encodings {
+            assert_eq!(parse(encoded).unwrap(), expected);
+        }
+        assert_ne!(sha256(&encodings[0]), sha256(&encodings[2]));
+        let duplicate: Vec<u8> = "{\"a\":{\"b\":1,\"b\":2}}".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        assert_eq!(parse(&duplicate).unwrap_err().code, "duplicate_json_field");
+        assert_eq!(parse(b"\xff\xfe\x7b").unwrap_err().code, "invalid_json");
+        assert_eq!(parse(b"\x00\x00\xfe\xff\x00\x11\x00\x00").unwrap_err().code, "invalid_json");
     }
 }

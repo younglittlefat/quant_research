@@ -8,7 +8,48 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from ops.backtest_service import supersede
 from quant_research.continuity.campaign_delivery import final_result
 from quant_research.core.experiment import canonical_hash
-from quant_research_backtest_service.protocol import ATTESTATION_SCHEMA, canonical_bytes, sign_manifest
+from quant_research_backtest_service.protocol import (
+    ATTESTATION_SCHEMA, PLAN_SCHEMA, ServiceError, canonical_bytes, plan_filename, sign_manifest,
+)
+from quant_research_backtest_service.historical_replacement import (
+    historical_account_predecessor, historical_execution, historical_store_prefix, verify_historical_signal_proof,
+)
+
+
+def test_rust_trend62_namespace_is_bound_to_the_trusted_installation():
+    execution = {'schema': 'qr-trend62-rust-historical-v1', 'cohort': 'cash_start_2020',
+                 'comparison_id': 'campaign:ec9c412a9e595b4140b15e7d2dc4036b08aa13575d409c5288de6b506e4702b4:TREND62-CONSENSUS-TRANSFER',
+                 'plan_ref': {'sha256': 'f2289a7e5b6deb95408cf46b908958317744d2b768b4d33f049c8cfb89b15be5'},
+                 'original_run_id': '3c714631c89b4c9db920311dcaa09261',
+                 'original_artifact_sha256': '2334c41daa0e8701319e6943c1d522113b35c7023c421f988ddae076164bb055',
+                 'original_plan_ref': {'sha256': 'd0a8d7a71c00ab86ca475a1d3e1fd5f4cfef24b13688a4744c45a62bb37437fb'},
+                 'packet_ref': {'sha256': '4b5b4c7663631ba122a65e9b61004b909d9b3a501b7b23191ab9428c7aa17eb6'}}
+    plan = {'runner': 'historical', 'lane': 'trend_following', 'trial_id': execution['comparison_id'],
+            'plan_revision': execution['plan_ref']['sha256'], 'execution': execution}
+    assert historical_store_prefix(plan) == 'qr_bt_eng_'
+    assert historical_store_prefix(plan, settings={'environment': 'engineering', 'store_prefix': 'qr_bt_eng_'}) == 'qr_bt_eng_'
+    assert historical_store_prefix(plan, settings={'environment': 'engineering', 'store_prefix': 'qr_bt_eng_rust_mig_'}) == 'qr_bt_eng_rust_mig_'
+    assert historical_store_prefix(plan, settings={'environment': 'engineering', 'store_prefix': 'qr_bt_eng_fire_salvage_'}) == 'qr_bt_eng_fire_salvage_'
+    for prefix in ('qr_bt_eng_rust_mig_!', 'qr_wrong_', 'qr_bt_eng_rust_' + 'a' * 40 + '_'):
+        assert historical_store_prefix(plan, settings={'environment': 'engineering', 'store_prefix': prefix}) is None
+    assert historical_store_prefix(plan, settings={'environment': 'production', 'store_prefix': 'qr_bt_eng_rust_mig_'}) is None
+    changed = deepcopy(plan)
+    changed['execution']['original_run_id'] = '0' * 32
+    changed['execution']['cohort'] = 'continuous'
+    changed['execution']['comparison_id'] = changed['trial_id'] = 'campaign:' + 'a' * 64 + ':another-strategy'
+    assert historical_store_prefix(changed, settings={'environment': 'engineering', 'store_prefix': 'qr_bt_eng_rust_mig_'}) == 'qr_bt_eng_rust_mig_'
+    changed['execution']['original_run_id'] = 'not-a-run-id'
+    assert historical_store_prefix(changed, settings={'environment': 'engineering', 'store_prefix': 'qr_bt_eng_rust_mig_'}) is None
+    changed = deepcopy(plan)
+    changed['execution']['packet_ref'] = 'malformed'
+    assert historical_store_prefix(changed, settings={'environment': 'engineering', 'store_prefix': 'qr_bt_eng_rust_mig_'}) is None
+    changed = deepcopy(plan)
+    del changed['execution']['comparison_id'], changed['trial_id']
+    assert historical_store_prefix(changed) is None
+    changed = deepcopy(plan)
+    del changed['execution']['plan_ref'], changed['plan_revision']
+    assert historical_store_prefix(changed) is None
+    assert historical_store_prefix({'runner': 'historical', 'execution': {}}) == 'qr_bt_eng_'
 
 
 class FixtureStore:
@@ -61,6 +102,80 @@ class FixtureStore:
     def get(self, kind, key, revision):
         assert canonical_hash(self.head) == revision
         return self.head, revision
+
+
+def test_rust_fire_reads_registered_contract_and_binds_new_formation_proof(tmp_path):
+    store = FixtureStore(tmp_path / 'archive')
+    release_root = tmp_path / 'releases'
+    prior = release_root / 'python'
+    plans = prior / 'plans'
+    plans.mkdir(parents=True)
+    setup = {'environment': 'engineering', 'build_sha256': 'a' * 64}
+    installation = prior / 'installation.json'
+    raw = canonical_bytes(setup)
+    installation.write_bytes(raw)
+    original = {'schema': PLAN_SCHEMA, 'runner': 'historical', 'lane': 'bank_fire_cashflow',
+                'trial_id': 'campaign:fixture:variant', 'task_id': 'task', 'definition_sha256': 'b' * 64,
+                'plan_revision': 'c' * 64, 'build_sha256': setup['build_sha256'], 'disclosure': 'owner',
+                'principals': ['research'],
+                'accounts': [{'role': 'candidate', 'cohort': 'continuous', 'scenario': 'normal'}],
+                'execution': {'schema': 'historical_legacy_campaign_replay_v1', 'cohort': 'continuous',
+                              'comparison_id': 'campaign:fixture:variant', 'run_id': 'task',
+                              'plan_ref': {'sha256': 'c' * 64},
+                              'independent_signal_source_ref': {'sha256': 'd' * 64, 'path': 'old', 'bytes': 1}}}
+    registry = plans / plan_filename(original['trial_id'], original['definition_sha256'])
+    registry.write_bytes(canonical_bytes(original))
+    plan = {**original, 'build_sha256': 'e' * 64, 'execution': {
+        'schema': 'qr-fire-rust-historical-v1', 'cohort': 'continuous', 'original_run_id': '1' * 32,
+        'original_artifact_sha256': 'f' * 64, 'original_plan_ref': store.add(original, 'original.json'),
+        'original_installation_ref': {'path': str(installation), **supersede.identity(raw)},
+        'market_manifest_ref': {'sha256': '3' * 64, 'path': 'market', 'bytes': 1}}}
+    execution = historical_execution(plan, release_root=release_root)
+    assert execution == original['execution']
+    assert historical_store_prefix(plan, settings={**setup, 'store_prefix': 'qr_bt_eng_rust_fire_'}) == 'qr_bt_eng_rust_fire_'
+
+    proof_name = 'independent-signal-proof.json'
+    proof = {'schema': 'qr-rust-fire-historical-source-v1', 'plan_sha256': canonical_hash(plan),
+             'market_manifest_ref': plan['execution']['market_manifest_ref'],
+             'original_signed_source_ref': execution['independent_signal_source_ref'],
+             'old_target_and_receipt_comparison': 'all_formed_rows_exact'}
+
+    def check_proof(payload, name):
+        ref = store.add(payload, name)
+        proof_ref = {**ref, 'path': proof_name}
+        files = {proof_name: {'sha256': ref['sha256'], 'byte_size': ref['bytes']}}
+        verify_historical_signal_proof(plan, execution, {'independent_signal_source_ref': proof_ref}, files, store.registered)
+
+    check_proof(proof, 'new-proof.json')
+    for field, wrong in [('plan_sha256', '6' * 64), ('original_signed_source_ref', proof['market_manifest_ref'])]:
+        with pytest.raises(ServiceError, match='signal_proof_differs'):
+            check_proof({**proof, field: wrong}, field + '.json')
+
+    registry.write_bytes(canonical_bytes({**original, 'execution': {**execution, 'cohort': 'wrong'}}))
+    with pytest.raises(ServiceError, match='original_rust_plan_differs'):
+        historical_execution(plan, release_root=release_root)
+
+
+def test_rust_fire_account_proof_requires_both_computation_id_links(tmp_path):
+    store = FixtureStore(tmp_path / 'archive')
+    frozen = {'account_id': 'a' * 64, 'manifest_sha256': 'b' * 64}
+    identity = {'engine': 'prior'}
+    aid = canonical_hash(identity)
+    passed = {'status': 'passed'}
+    manifest = store.add({'identity': identity, 'audit': passed, 'tables': {'daily_equity': {}}}, 'manifest.json')
+    proof = {'new_account_id': aid, 'original_account_id': frozen['account_id'],
+             'original_manifest_sha256': frozen['manifest_sha256'], 'independent_audit': passed,
+             'exact_table_comparison': {**passed, 'tables': 1}}
+    verified = store.add(proof, 'verified.json')
+    stem = f'accounts/{aid}/'
+    proof_path = stem + f'verification-{frozen["account_id"]}.json'
+    signed = {'computation_id': aid, 'evidence': [{**manifest, 'path': stem + 'manifest.json'},
+                                                 {**verified, 'path': proof_path}]}
+    assert historical_account_predecessor(frozen, (signed, store.registered)) == (aid, manifest['sha256'])
+    invalid = store.add({**proof, 'original_manifest_sha256': 'f' * 64}, 'wrong-proof.json')
+    signed['evidence'][1] = {**invalid, 'path': proof_path}
+    with pytest.raises(ServiceError, match='original_rust_account_differs'):
+        historical_account_predecessor(frozen, (signed, store.registered))
 
 
 @pytest.fixture
