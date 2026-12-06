@@ -362,3 +362,79 @@ def test_stored_ids_nested_mutation_cannot_poison_operation_inventory(task):
     assert len(task.counts['verify']) == len(task.counts['decode']) == 1
     assert not task.counts['cas'] and not task.counts['events']
     assert session._operation_workloads.get() is None
+
+
+@pytest.mark.parametrize('case', [
+    'shared', 'active_reader', 'changed_shared', 'same_digest_wrong_path', 'same_path_wrong_digest',
+])
+def test_signed_delivery_checks_distinct_exposure_bytes_before_finish_and_save(tmp_path, monkeypatch, case):
+    from quant_research.adapters.central import read_evidence_operation
+    from quant_research.continuity import campaign_delivery, delivery, provider_binding
+
+    monkeypatch.setenv('QR_STORAGE_BACKEND', 'offline')
+    shared = tmp_path/'shared.parquet'
+    shared.write_bytes(b'exact original bytes')
+    common = session.reference(shared)
+    different = tmp_path/'different.parquet'
+    different.write_bytes(b'exact original bytes')
+    different_ref = session.reference(different)
+    different.write_bytes(b'a changed path with the same claimed digest')
+    comparisons, deliveries = [], []
+    for item in ('first', 'second'):
+        result = tmp_path/f'{item}.json'
+        write_json(result, {'delivery_comparison_id': item})
+        comparisons.append({'comparison_id': item, 'candidate_id': item, 'kind': 'campaign', 'accounts': {}})
+        deliveries.append({'item_id': item, 'classification': 'variant', 'status': 'completed',
+                           'result_ref': session.reference(result), 'comparison_id': item,
+                           'economic_review_ref': {'tag': item}})
+    body = {'status': 'active', 'lane': 'trend_following', 'deliveries': [], 'comparisons': comparisons}
+    state = {'trials': {}}
+    ledger = SimpleNamespace(workspace=tmp_path, status=lambda: {'state': state},
+                             mandate=lambda _: {'efficiency_policy': {'execution_mode': 'signed_service_batch_v1'}})
+    seen, finishes, saved, events = [], [], [], []
+    real_verify = session.verify_ref
+
+    def verify(r, workspace):
+        if r['path'].endswith('.parquet'):
+            seen.append(r)
+        return real_verify(r, workspace)
+
+    def inspect(spec, staged_body, *_args, **_kwargs):
+        attached = any(row['comparison_id'] == spec['comparison_id'] for row in staged_body['deliveries'])
+        if attached and case == 'changed_shared' and spec['comparison_id'] == 'second':
+            shared.write_bytes(b'changed once the first delivery has been staged')
+        refs = [common]
+        if spec['comparison_id'] == 'second':
+            if case == 'same_digest_wrong_path':
+                refs.append(different_ref)
+            if case == 'same_path_wrong_digest':
+                refs.append({**common, 'sha256': '0' * 64})
+        return {'complete': True, 'account_refs': refs}, attached, None
+
+    monkeypatch.setattr(session, 'verify_workspace_runtime', lambda _: None)
+    monkeypatch.setattr(session, 'load_session', lambda *_args, **_kwargs: (body, tmp_path/'session.json', 'head'))
+    monkeypatch.setattr(session, 'verify_ref', verify)
+    monkeypatch.setattr(session, '_operation_timer',
+                        lambda *_: SimpleNamespace(stage=lambda *_args, **_kwargs: nullcontext()))
+    monkeypatch.setattr(session, '_session_timing_scope', lambda *_: nullcontext(
+        SimpleNamespace(event=lambda kind, **row: events.append((kind, row)))))
+    monkeypatch.setattr(session, '_save', lambda _ledger, value, path, *, expected: saved.append((value, expected)))
+    monkeypatch.setattr(campaign_delivery, 'final_result', lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(delivery, 'verify_review', lambda *_: None)
+    monkeypatch.setattr(delivery, 'inspect_comparison', inspect)
+    monkeypatch.setattr(provider_binding, 'finish_delivery',
+                        lambda *args, **kw: finishes.append((args[3]['comparison_id'], kw['evidence_refs'])))
+
+    if case in ('changed_shared', 'same_digest_wrong_path', 'same_path_wrong_digest'):
+        with pytest.raises(EvidenceError, match='local evidence missing or changed'):
+            session.record_deliveries(ledger, deliveries=deliveries)
+        assert not finishes and not saved and not events
+    else:
+        boundary = read_evidence_operation() if case == 'active_reader' else nullcontext()
+        with boundary:
+            assert session.record_deliveries(ledger, deliveries=deliveries) == deliveries
+        assert seen == [common] * (2 if case == 'active_reader' else 1)
+        assert saved[0][0]['deliveries'] == deliveries and saved[0][1] == 'head'
+        assert finishes == [(entry['comparison_id'], [entry['result_ref'], common]) for entry in deliveries]
+        assert [kind for kind, _ in events] == ['research_delivery', 'evidence_available'] * 2
+    assert body['deliveries'] == []

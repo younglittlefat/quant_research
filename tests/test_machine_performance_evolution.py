@@ -88,7 +88,8 @@ def test_batch_reviews_authenticate_once_and_do_not_reuse_next_operation(tmp_pat
     ledger = SimpleNamespace(workspace=tmp_path,status=status)
     monkeypatch.setattr(session,'readonly_session_reads',__import__('contextlib').nullcontext)
     monkeypatch.setattr(session,'load_session',lambda ledger,**kw: (
-        {'lane':'adaptive_etf_rotation', 'comparisons':[{'comparison_id':str(i)} for i in range(8)]},None,None))
+        {'run_id':'read-only-review-fixture', 'lane':'adaptive_etf_rotation',
+         'comparisons':[{'comparison_id':str(i)} for i in range(8)]}, tmp_path/'session.json', None))
     def inspect(spec,body,state,workspace,**kw):
         calls['inspect'].append(state['revision'])
         return {'revision':state['revision']},None,None

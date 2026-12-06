@@ -1339,6 +1339,17 @@ def _record_deliveries(ledger, deliveries, state, body, path, revision, *, signe
             signed_service = mandate.get('efficiency_policy', {}).get('execution_mode') == 'signed_service_batch_v1'
         return signed_service
 
+    from ..adapters.central import _EVIDENCE_READ
+    # An explicitly scoped reader consumes its original per-delivery reference
+    # order. Otherwise gather signed evidence for one fresh check before saving.
+    batched_evidence = [] if signed and _EVIDENCE_READ.get() is None else None
+
+    def verify_exposure(refs):
+        if batched_evidence is None:
+            _verify_delivery_refs(refs, ledger.workspace, signed=signed)
+        else:
+            batched_evidence.extend(refs)
+
     rows, pending, repairs, repair_events = [], [], [], []
     reviewed_evidence = {}
     allowed = {'item_id', 'classification', 'status', 'result_ref', 'trial_id',
@@ -1417,7 +1428,7 @@ def _record_deliveries(ledger, deliveries, state, body, path, revision, *, signe
                         audit['evidence_sha256'] == canonical_hash(exposure) and
                         audit['evidence_count'] == len(exposure),
                         'previous economic review reference is not a completed saved repair')
-                _verify_delivery_refs(exposure, ledger.workspace, signed=signed)
+                verify_exposure(exposure)
                 repair_events.append((audit, exposure))
         rows.append(row)
         if old is not None and not repairing:
@@ -1447,7 +1458,7 @@ def _record_deliveries(ledger, deliveries, state, body, path, revision, *, signe
                 observed, eligible, _ = inspect(spec)
             if eligible and observed['complete']:
                 refs = [result_ref, *observed['account_refs']]
-                _verify_delivery_refs(refs, ledger.workspace, signed=signed)
+                verify_exposure(refs)
                 exposure = refs
         if repairing:
             require(exposure is not None, 'economic review repair lacks complete eligible account evidence')
@@ -1461,6 +1472,7 @@ def _record_deliveries(ledger, deliveries, state, body, path, revision, *, signe
             repair_events.append((audit, exposure))
         else:
             pending.append((row, timing_identity, exposure))
+    signed_finishes = []
     if pending or repairs:
         terminal = {}
         for row, identity, exposure in [*pending, *repairs]:
@@ -1468,15 +1480,21 @@ def _record_deliveries(ledger, deliveries, state, body, path, revision, *, signe
             if comparison_id and (comparison_id not in terminal or exposure):
                 terminal[comparison_id] = (row, exposure)
         if (terminal or body.get('provider_execution_ref')) and execution_policy():
-            from .provider_binding import finish_delivery
             for comparison_id, (row, exposure) in terminal.items():
                 # A later review of a delivered account has evidence, but no new returns exposure.
                 if exposure is None and row['item_id'] in reviewed_evidence:
                     exposure = reviewed_evidence[row['item_id']]
-                    _verify_delivery_refs(exposure, ledger.workspace, signed=signed)
+                    verify_exposure(exposure)
                 require(exposure is not None and row['status'] == 'completed',
                         'signed service delivery lacks complete eligible account evidence')
                 spec = _comparison(body, comparison_id=comparison_id)
+                signed_finishes.append((spec, exposure))
+    if batched_evidence:
+        _verify_batched_delivery_refs(batched_evidence, ledger.workspace)
+    if pending or repairs:
+        if signed_finishes:
+            from .provider_binding import finish_delivery
+            for spec, exposure in signed_finishes:
                 finish_delivery(body, mandate, ledger.workspace, spec,
                                 correct=True, evidence_refs=exposure)
         _save(ledger, body, path, expected=revision)
@@ -1539,6 +1557,13 @@ def _verify_delivery_refs(evidence_refs, workspace, *, signed):
     else:
         for ref in evidence_refs:
             verify_ref(ref, workspace)
+
+
+def _verify_batched_delivery_refs(evidence_refs, workspace):
+    # Retain distinct path spellings and conflicting digests so the normal
+    # resolver still checks every distinct frozen reference before the task CAS.
+    unique = {canonical_hash(ref): ref for ref in evidence_refs}
+    verify_closeout_refs(unique.values(), workspace)
 
 
 def verify_closeout_refs(evidence_refs, workspace):
