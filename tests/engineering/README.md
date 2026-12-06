@@ -18,6 +18,17 @@
 
 在 Windows 上给全新工单增加 `--profile-output NEW_LOCAL_DIR`，沿用工程性能脚本采样。目录中的 `client-tree.json` 记录客户端进程树峰值 RSS 和客户端自身 CPU 秒数，`cpu-smb-samples.jsonl` 记录整机 CPU 与共享 NAS 的流量、操作数及延迟。常驻服务和 worker 的阶段时长从作业事件单列。生产采用的权限核验沿服务部署入口执行。
 
+### 趋势研究的机器墙钟反例
+
+从中央结案回执的 `wall_breakdown.by_category_seconds.machine` 取得整轮分母，从 `exclusive_machine_stages` 选择要复测的步骤。第 86、87 轮的分母、资金角色数和合格标准见[趋势探索记录](../../docs/research-framework/trend-offensive-30-30.md)。
+
+| 失效场景 | 回归和复测 |
+| --- | --- |
+| 同一行情只需截止日，仍为每个角色读取和解析整个输入 | `tests/test_formed_research_orders.py` 中的 `test_repeated_trend_roles_parse_only_distinct_market_inputs`。运行 `python tests/engineering/trend_formation_cutoff_timing.py STUDY continuous` 可按旧、新、新、旧复测已冻结输入。 |
+| 多个比较在同一次交付中重复逐文件核验共同的 Base 与控制 | `tests/test_session_workload_operation.py` 覆盖共同文件读数和损坏后的整批拒绝。[原账 A/B 及复现命令](../../reports/trend-delivery-evidence-20261207/README.md) |
+| 查看同一周期三个已完成比较时，多次校验同一服务范围及成功作业 | `tests/test_account_projection_signatures.py` 核验操作内复用、完整账表读取和多份复盘冲突。 |
+| 候选同时充当另一候选的直接控制，重复创建资金账目录 | Rust `trend_order_aliases_share_one_audited_book_and_keep_every_role` 检查九个角色格、六个物理账户及逐角色回执，覆盖订单或形成记录不一致的反例。 |
+
 ### 已复现的金融反例
 
 以下用例随默认 Cargo 测试运行。可在仓库根目录用 `ops/backtest_service/cargo.cmd test --offline --locked --manifest-path rust/backtest-service/Cargo.toml --bin qr-backtest --test aer_ledger_audit_check` 集中运行。
