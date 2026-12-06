@@ -189,6 +189,7 @@
     "continuity/process_guard.py",
     "continuity/resource_control.py",
     "continuity/session_io.py",
+    "continuity/signed_service_repair.py",
     "continuity/task_retirement.py"
   ],
   "policy": "Round13 section44: changing what is checked is financial; pipeline adoption requires golden exact and explicit review. Mixed AST checks are a drift detector, not semantic proof."

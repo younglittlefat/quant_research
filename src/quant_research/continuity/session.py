@@ -952,6 +952,40 @@ def register_signed_campaign_batch(ledger, *, plan_refs=None, workloads=None):
     return specs
 
 
+def register_signed_service_repair(ledger, *, transport_ref, original_runs_ref, reason):
+    """Bind admitted retry-service plans to the original active comparisons."""
+    from .provider_binding import _signed_read, _signed_service_scope
+    from .signed_service_repair import validate_registration
+    status = ledger.status()
+    state = status['state']
+    body, path, revision = load_session(ledger, state=state)
+    require(getattr(ledger, 'store', None) is not None
+            and body['status'] == 'active' and body['scope'] == 'research'
+            and body['lane'] == 'trend_following'
+            and body['mandate_sha256'] == state['versions'][state['active_version']]['sha256']
+            and isinstance(reason, str) and reason.strip(),
+            'Rust trend repair requires the active original research task')
+    proposed = {'transport_ref': transport_ref, 'original_runs_ref': original_runs_ref, 'reason': reason}
+    previous = body.get('signed_service_repair')
+    if previous is not None:
+        require(all(previous[name] == value for name, value in proposed.items()),
+                'Rust trend repair is already bound to another successor')
+        return previous
+    mandate = ledger.mandate(state)
+    original = _signed_service_scope(body, mandate, ledger.workspace)
+    require(not state.get('lease') and not state.get('pending') and not body.get('pending'),
+            'resolve lane execution before binding the Rust trend repair')
+    failures, admission_refs = validate_registration(body, ledger.workspace, proposed, original)
+    successor = _signed_read(transport_ref, ledger.workspace)
+    refs = [transport_ref, original_runs_ref, *successor['plan_refs'].values(), *admission_refs]
+    ledger.store.archive_evidence(refs, ledger.workspace)
+    require(ledger.status()['sha256'] == status['sha256'], 'lane changed during Rust trend repair registration')
+    row = {**proposed, 'original_failures': failures, 'admission_refs': admission_refs}
+    body['signed_service_repair'] = row
+    _save(ledger, body, path, expected=revision)
+    return row
+
+
 def link_campaign_repair(ledger, *, old_plan_ref, new_plan_ref, failure_ref, reason,
                          original_batch_ref=None, signed_service_ref=None):
     """Link a failed, wholly unexecuted campaign to its unchanged replacement."""
@@ -1594,6 +1628,8 @@ def _prepare_closeout(ledger, body, path, timer, evidence_refs, log_paths, concl
                                     for r in delivery_progress['candidates'] if not r['comparable'] or not r['economic_review']])
             evidence_refs = [*evidence_refs, *delivery_progress['evidence_refs']]
     evidence_refs = [*evidence_refs, *[r['result_ref'] for r in body['deliveries']]]
+    if (repair := body.get('signed_service_repair')) is not None:
+        evidence_refs.extend(repair[key] for key in ('transport_ref', 'original_runs_ref'))
     with timer.stage('evidence_collect'):
         evidence_refs, documents = collect_documents(body, ledger.workspace, evidence_refs, report_dirs, document_metadata)
     # Central archive_evidence verifies every collected path, including new

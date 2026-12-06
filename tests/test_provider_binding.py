@@ -10,7 +10,8 @@ from quant_research.core.experiment import EvidenceError, canonical_hash
 from quant_research.continuity import provider_binding as binding
 
 
-def test_rust_review_authenticates_original_job_and_computation_once(tmp_path, monkeypatch):
+@pytest.mark.parametrize('repaired', [False, True])
+def test_rust_review_authenticates_original_job_and_computation_once(tmp_path, monkeypatch, repaired):
     from quant_research.adapters import central
     from quant_research.continuity.session import _operation_workloads
     from quant_research_backtest_service import protocol, trend_order_contract, trend_round
@@ -26,6 +27,8 @@ def test_rust_review_authenticates_original_job_and_computation_once(tmp_path, m
     service_plan = {'runner': 'historical', 'trial_id': 'suite', 'task_id': 'research',
                     'plan_revision': 1, 'accounts': [role],
                     'definition_sha256': 'b' * 64, 'build_sha256': 'c' * 64}
+    actual_plan = (dict(service_plan, definition_sha256='d' * 64, build_sha256='e' * 64,
+                        plan_revision=2) if repaired else service_plan)
     candidate = 'candidate:normal'
     identity = {'delay': 1}
     account_id = canonical_hash(identity)
@@ -33,11 +36,11 @@ def test_rust_review_authenticates_original_job_and_computation_once(tmp_path, m
     manifest_sha = 'd' * 64
     bundle = freeze('bundle.json', {'schema': 1, 'files': {member: {'sha256': manifest_sha}}})
     artifact = {key: bundle[key] for key in ('bytes', 'sha256')}
-    envelope = {'manifest': {**{field: service_plan[field] for field in
+    envelope = {'manifest': {**{field: actual_plan[field] for field in
                               ('trial_id', 'task_id', 'plan_revision', 'definition_sha256', 'build_sha256')},
                 'environment': 'engineering', 'lane': 'trend_following', 'schema': protocol.RESULT_SCHEMA,
                 'audit_version': 'rust', 'attested_at': 'frozen', 'evaluation': {'scope': 'trend'},
-                'run_id': run_id, 'plan_sha256': canonical_hash(service_plan), 'artifact_ref': artifact,
+                'run_id': run_id, 'plan_sha256': canonical_hash(actual_plan), 'artifact_ref': artifact,
                 'accounts': [{**role, 'computation_id': account_id,
                               'evidence': [{'path': member, 'sha256': manifest_sha}]}]}}
     proof = freeze('verified.json', {'trial_id': 'suite', 'run_id': run_id, 'scope': 'engineering',
@@ -54,8 +57,18 @@ def test_rust_review_authenticates_original_job_and_computation_once(tmp_path, m
                  'build_sha256': service_plan['build_sha256']}
     plan = {'account_jobs': [(candidate, 'candidate', 1., 1, False)]}
     workload = {'base_equivalences': {}, 'base_accounts': {}, 'native_accounts': {candidate: account}}
-    monkeypatch.setattr(binding, '_signed_service_scope', lambda *args: (transport, None, None, None))
-    monkeypatch.setattr(binding, '_signed_service_spec', lambda *args: ('continuous', service_plan, 'rule', plan, workload))
+    original = (transport, {'continuous': service_plan}, None, None)
+    monkeypatch.setattr(binding, '_signed_service_scope', lambda *args: original)
+
+    def frozen_comparison(spec, mandate, workspace, plans, runtime, definition):
+        assert plans['continuous'] == service_plan
+        return 'continuous', service_plan, 'rule', plan, workload
+
+    monkeypatch.setattr(binding, '_signed_service_spec', frozen_comparison)
+    if repaired:
+        monkeypatch.setattr(binding, '_signed_service_execution_scope', lambda *args, original:
+                            (dict(original[0], build_sha256=actual_plan['build_sha256']),
+                             {'continuous': actual_plan}, None, None))
     monkeypatch.setattr(central, 'CentralStore', lambda **kwargs: SimpleNamespace(batch_connections=nullcontext))
     monkeypatch.setattr(protocol, 'receipt_authority', lambda *_: lambda rid: (
         job_reads.append(rid) or {'state': 'succeeded', 'attestation': envelope}))
@@ -63,8 +76,10 @@ def test_rust_review_authenticates_original_job_and_computation_once(tmp_path, m
     monkeypatch.setattr(trend_round, 'check_cost_attestation', lambda *args: None)
 
     def inspect(result):
-        return binding._signed_service_result({'run_id': 'research', 'lane': 'trend_following'}, {}, tmp_path,
-                                              spec, result, receipt_only=True)
+        body = {'run_id': 'research', 'lane': 'trend_following'}
+        if repaired:
+            body['signed_service_repair'] = {'transport_ref': 'successor'}
+        return binding._signed_service_result(body, {}, tmp_path, spec, result, receipt_only=True)
 
     token = _operation_workloads.set({})
     try:
@@ -79,6 +94,14 @@ def test_rust_review_authenticates_original_job_and_computation_once(tmp_path, m
         changed['signed_service']['envelope_ref'] = freeze('forged.json', forged)
         with pytest.raises(protocol.ServiceError, match='registered_result_differs'):
             inspect(changed)
+        if repaired:
+            original_build = deepcopy(envelope)
+            original_build['manifest'].update({field: service_plan[field] for field in
+                                              ('definition_sha256', 'build_sha256', 'plan_revision')},
+                                             plan_sha256=canonical_hash(service_plan))
+            changed['signed_service']['envelope_ref'] = freeze('old-build.json', original_build)
+            with pytest.raises(protocol.ServiceError, match='registered_result_differs|attestation_scope_differs'):
+                inspect(changed)
     finally:
         _operation_workloads.reset(token)
 

@@ -283,7 +283,7 @@ def _limited_signal_serial(body, mandate, workspace, *, dispatch, order_plan=Non
     if mode == 'signal_role_batch_v1':
         return _role_signal_serial(body, mandate, workspace, dispatch=dispatch)
     if mode == 'signed_service_batch_v1':
-        _, plans, _, _ = _signed_service_scope(body, mandate, workspace)
+        _, plans, _, _ = _signed_service_execution_scope(body, mandate, workspace)
         if order_plan is not None:
             require(any((plan['trial_id'], plan['definition_sha256']) == order_plan for plan in plans.values()),
                     'Rust order plan differs from the frozen signed batch')
@@ -513,6 +513,16 @@ def _signed_service_spec(spec, mandate, workspace, plans, runtime, definition):
     return cohort, service_plan, role, plan, workload
 
 
+def _signed_service_execution_scope(body, mandate, workspace, *, original=None):
+    """Return the actual service binding while leaving frozen comparison plans intact."""
+    original = original if original is not None else _signed_service_scope(body, mandate, workspace)
+    repair = body.get('signed_service_repair')
+    if repair is None:
+        return original
+    from .signed_service_repair import successor_scope
+    return successor_scope(repair, workspace, original)
+
+
 def _signed_service_finish(body, mandate, workspace, spec, *, correct, evidence_refs):
     """Verify one full signed suite, then its exact native campaign projection."""
     require(correct is True and evidence_refs, 'signed service delivery lacks completed account evidence')
@@ -543,6 +553,15 @@ def _signed_service_result(body, mandate, workspace, spec, result, *, receipt_on
     transport, plans, runtime, definition = scope
     cohort, service_plan, candidate_role, plan, workload = _signed_service_spec(
         spec, mandate, workspace, plans, runtime, definition)
+    if body.get('signed_service_repair') is not None:
+        execution_key = ('trend_repaired_service_scope', scope_key)
+        execution = operation.get(execution_key) if operation is not None else None
+        if execution is None:
+            execution = _signed_service_execution_scope(body, mandate, workspace, original=scope)
+            if operation is not None:
+                operation[execution_key] = execution
+        transport, corrected, _, _ = execution
+        service_plan = corrected[cohort]
     if receipt_only:
         require(transport.get('receipt_schema') == RESULT_SCHEMA and service_plan['runner'] == 'historical',
                 'trend review requires the registered Rust order receipt')
