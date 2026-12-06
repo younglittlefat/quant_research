@@ -8,6 +8,26 @@ from quant_research.core.fire_evaluation import VARIANTS
 from quant_research_backtest_service.protocol import ServiceError
 
 
+def test_repeated_trend_roles_parse_only_distinct_market_inputs(tmp_path, monkeypatch):
+    from ops.backtest_service import formed_research_orders as formed
+    refs = []
+    for day in ('2026-12-01', '2026-12-02'):
+        path = tmp_path / day
+        path.write_text(json.dumps({'account': {'sessions': [day]}}))
+        refs.append((path, reference(path)))
+    reads = []
+    parse = formed.parse_json
+    def counting_parse(raw):
+        reads.append(raw)
+        return parse(raw)
+    monkeypatch.setattr(formed, 'parse_json', counting_parse)
+    cache = {}
+    roles = refs * 24
+    dates = [formed._trend_input_cutoff(path, ref, cache) for path, ref in roles]
+    assert dates == ['2026-12-01', '2026-12-02'] * 24
+    assert len(reads) == 2
+
+
 def test_trend_operator_resolves_labels_nested_in_the_frozen_registry_before_formation(tmp_path):
     labels = tmp_path/'labels'
     labels.write_bytes(b'frozen episode labels')

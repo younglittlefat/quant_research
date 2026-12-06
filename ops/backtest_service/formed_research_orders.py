@@ -151,6 +151,13 @@ def external_study(source, target, digest_value, output, binary, *, trial=None, 
         return _form(source, target, study, source_file, output, binary, timer)
 
 
+def _trend_input_cutoff(path, ref, cutoffs):
+    key = ref['sha256'], ref['bytes']
+    if key not in cutoffs:
+        cutoffs[key] = parse_json(path.read_bytes())['account']['sessions'][-1]
+    return cutoffs[key]
+
+
 def _form(source, target, study, source_file, output, binary, timer):
     from .admit_research_orders import immutable, reference
     files = {source_file}
@@ -213,12 +220,16 @@ def _form(source, target, study, source_file, output, binary, timer):
     rows, bindings, cutoffs = [], [], []
     declared_targets = {}
     formed_orders = {}
+    trend_cutoffs = {}
     for i, source_binding in enumerate(study['accounts']):
         binding = dict(source_binding)
         key = binding['input_ref']['sha256']
         input_path = resolve(binding['input_ref'])
-        account = parse_json(input_path.read_bytes())['account']
-        cutoffs.append(account['sessions'][-1])
+        if contract == 'trend_round':
+            cutoffs.append(_trend_input_cutoff(input_path, binding['input_ref'], trend_cutoffs))
+        else:
+            account = parse_json(input_path.read_bytes())['account']
+            cutoffs.append(account['sessions'][-1])
         if contract in ('fire_historical_cost', 'dividend_search'):
             member = 'formation.parquet' if contract == 'dividend_search' else f'fire-{i:03}-frozen_targets.parquet'
             path = resolve(proof_files[member])
