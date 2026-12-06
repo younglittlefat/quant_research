@@ -280,6 +280,15 @@ mod tests {
         other_run["run_id"] = json!("0".repeat(32));
         assert_eq!(queue.new_job_owner(&other_run).unwrap_err().code, "normal_completion_requires_new_job");
         assert_eq!(store.get(wire::text(&job, "run_id")).unwrap(), Some(job.clone()));
+        let ready = prepare(&archive, &source, &plan, &job, &saved_audit, &owner, "fixture-auditor",
+            &auditor.verifying_key(), &proof, "fixture-signer", &signer).unwrap();
+        // The randomized member belongs to this isolated fixture alone.
+        let digest = wire::sha256(data.as_bytes());
+        let member = root.join("quant_research/objects/sha256").join(&digest[..2]).join(&digest[2..4]).join(&digest);
+        fs::write(&member, b"damage after signing").unwrap();
+        assert_eq!(queue.complete_normal(&job, &ready, None).unwrap_err().code, "archive_readback_failed");
+        assert_eq!(store.get(wire::text(&job, "run_id")).unwrap(), Some(job.clone()));
+        fs::write(member, data.as_bytes()).unwrap();
         let completed = issue_normal(&mut queue, &archive, &source, &plan, &job, &saved_audit,
             "fixture-auditor", &auditor.verifying_key(), &proof, "fixture-signer", &signer, Some(Instant::now())).unwrap();
         assert_eq!(completed["state"], "succeeded");

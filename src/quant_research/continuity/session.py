@@ -638,7 +638,7 @@ def _require_selection_history(ledger, state, payload):
 
 
 def require_session(ledger, state, *, payload=None, batch=False, publication=False,
-                    materialize_accounts=True):
+                    materialize_accounts=True, order_plan=None):
     mandate = ledger.mandate(state)
     if mandate['purpose'] != 'research' and not mandate.get('efficiency_policy', {}).get('require_session'):
         return None
@@ -692,7 +692,7 @@ def require_session(ledger, state, *, payload=None, batch=False, publication=Fal
         validate_representative(body['validation_ref'], ledger.workspace)
         if not publication:
             from .provider_binding import require_binding
-            require_binding(body, mandate, ledger.workspace, dispatch=True)
+            require_binding(body, mandate, ledger.workspace, dispatch=True, order_plan=order_plan)
     if payload is not None:
         _require_selection_history(ledger, state, payload)
     return body
@@ -1254,6 +1254,8 @@ def record_deliveries(ledger, *, deliveries):
     body, path, revision = load_session(ledger, state=state)
     require(body['status'] == 'active', 'completed task cannot accept deliveries')
     signed = (body['lane'] == 'trend_following' and
+              any(isinstance(item, dict) and (item.get('comparison_id') or item.get('trial_id'))
+                  for item in deliveries) and
               ledger.mandate(state).get('efficiency_policy', {}).get('execution_mode') ==
               'signed_service_batch_v1')
     if not signed:

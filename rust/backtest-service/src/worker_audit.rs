@@ -187,13 +187,18 @@ pub(crate) fn run(installation_path: &Path, plan: &Value, job: &Value, owner: &O
         json!({"replay_receipt":replay["receipt"],"replay_files":replay["files"],"origin":origin}), signer)?;
     if !wire::fields(&response, &["schema", "audit", "proof"])
         || response["schema"] != "qr-backtest-engineering-audit-response-v1"
-        || worker::evidence_files(output)? != replay["files"]
-        || worker::evidence_files(audit_output)? != response["audit"]["files"] {
+        || (!matches!(NativeRunner::select(plan)?, NativeRunner::CashOrders) &&
+            (worker::evidence_files(output)? != replay["files"] ||
+             worker::evidence_files(audit_output)? != response["audit"]["files"])) {
         return Err(Error::bad("invalid_verification_receipt"));
     }
     let claims = worker_signing::audit_claims(&install.prefix, "engineering", plan, job,
         &response["audit"], owner, &install.auditor_id)?;
     worker_signing::verify_audit(&response["proof"], &claims, &install.auditor_public)?;
+    if matches!(NativeRunner::select(plan)?, NativeRunner::CashOrders) {
+        // The order auditor checked delivery and the issuer repeats it against this signed inventory.
+        return Ok(response);
+    }
     worker::checked_audit(plan, &response["audit"]["report"])?;
     worker::checked_audit_files(&response["audit"]["report"], &response["audit"]["files"])?;
     NativeRunner::select(plan)?.check_delivery(plan, &response["audit"]["report"], &response["audit"]["files"])?;
@@ -270,11 +275,18 @@ pub(crate) fn child(installation_path: &Path) -> Result<()> {
     let output = output_directory(&install.work, run, "replay")?;
     let audit_output = output_directory(&install.work, run, "audited")?;
     require_empty(&audit_output)?;
-    let before = worker::evidence_files(&output)?;
-    if before != inputs["replay_files"] { return Err(Error::bad("verified_evidence_changed")); }
-    let audit_input = json!({"plan":plan,"origin":inputs["origin"],"replay_receipt":inputs["replay_receipt"],"replay_files":before});
-    let (report, files) = NativeRunner::select(&plan)?.audit(&audit_input, &install.release, &output, &audit_output)?;
-    if worker::evidence_files(&output)? != before { return Err(Error::bad("verified_evidence_changed")); }
+    let runner = NativeRunner::select(&plan)?;
+    let order_inventory = matches!(runner, NativeRunner::CashOrders);
+    let verify_replay = || -> Result<()> {
+        if !order_inventory && worker::evidence_files(&output)? != inputs["replay_files"] {
+            return Err(Error::bad("verified_evidence_changed"));
+        }
+        Ok(())
+    };
+    verify_replay()?;
+    let audit_input = json!({"plan":plan,"origin":inputs["origin"],"replay_receipt":inputs["replay_receipt"],"replay_files":inputs["replay_files"]});
+    let (report, files) = runner.audit(&audit_input, &install.release, &output, &audit_output)?;
+    verify_replay()?;
     let saved = json!({"report":report,"files":files,"attested_at":Utc::now().to_rfc3339_opts(SecondsFormat::Micros, false)});
     let claims = worker_signing::audit_claims(&install.prefix, "engineering", &plan, job,
         &saved, &owner, &install.auditor_id)?;

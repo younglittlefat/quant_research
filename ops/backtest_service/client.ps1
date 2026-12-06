@@ -17,6 +17,10 @@ if ($env:QR_BACKTEST_RELEASE_NAME) {
     $release = (Get-Content -Raw -Encoding utf8 -LiteralPath $pointer).Trim()
 } else {
     $env:PYTHONPATH = (Resolve-Path (Join-Path $PSScriptRoot '../../src')).Path
+    if ($Arguments[0] -in @('status','result','verify')) {
+        & D:/miniconda3/envs/backtesting/python.exe -s -B (Join-Path $PSScriptRoot 'routing.py') $serviceRoot @Arguments
+        exit $LASTEXITCODE
+    }
     if ($Arguments[0] -eq 'plans') {
         & D:/miniconda3/envs/backtesting/python.exe -s -B (Join-Path $PSScriptRoot 'routing.py') $serviceRoot list-default @($Arguments | Select-Object -Skip 1)
         exit $LASTEXITCODE

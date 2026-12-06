@@ -107,7 +107,9 @@ def test_duplicate_order_fields_are_rejected_before_upload(tmp_path, monkeypatch
         module.main()
 
 
-def test_long_admitted_preflight_uses_original_key_for_normal_and_combined_submit(tmp_path, monkeypatch):
+@pytest.mark.parametrize('order_payload', [
+    dict(input_file='unused', orders=[]), dict(orders_ref={'sha256': 'c'*64, 'bytes': 2})])
+def test_long_admitted_preflight_uses_original_key_for_normal_and_combined_submit(tmp_path, monkeypatch, order_payload):
     from types import SimpleNamespace
     from quant_research_backtest_service import cli
 
@@ -131,8 +133,11 @@ def test_long_admitted_preflight_uses_original_key_for_normal_and_combined_submi
     spec = tmp_path/'admitted.json'
     spec.write_text(json.dumps(dict(trial_id='trial', task_id='task', lane='trend_following',
         admission_sha256='e'*64, use_admitted_inputs=True, accounts=[dict(role='candidate',
-        cohort='continuous', scenario='normal', input_sha256='b'*64, input_file='unused', orders=[])])))
+        cohort='continuous', scenario='normal', input_sha256='b'*64, **order_payload)])))
     monkeypatch.setattr(module, 'build_opener', lambda *args: SlowService())
     monkeypatch.setattr(sys, 'argv', ['submit_orders', '--spec', str(spec), '--idempotency-key', 'same'])
     module.main()
     assert calls[0] == calls[-1] and calls[1][0].endswith('/order-plans')
+    transmitted = calls[1][1]['accounts'][0]
+    if 'orders_ref' in order_payload:
+        assert transmitted['orders_ref'] == order_payload['orders_ref'] and 'orders' not in transmitted

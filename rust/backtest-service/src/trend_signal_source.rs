@@ -156,7 +156,7 @@ mod tests {
     use super::*;
     #[test]
     fn changed_bytes_do_not_pass_the_same_declared_digest() {
-        let root = if cfg!(windows) { std::path::PathBuf::from("D:/cleanup") } else { std::env::temp_dir() };
+        let root = std::env::temp_dir();
         let name = format!("qr-trend-source-{}",uuid::Uuid::new_v4());
         let path = root.join(&name);
         let expected = wire::sha256(b"ABC");

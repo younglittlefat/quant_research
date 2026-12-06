@@ -64,6 +64,16 @@ def main():
     input_paths = {}
     legacy_paths = {}
     for account in spec['accounts']:
+        if use_admitted_inputs and isinstance(account, dict) and 'orders_ref' in account:
+            fields = {'role', 'cohort', 'scenario', 'input_sha256', 'orders_ref'}
+            ref = account['orders_ref']
+            if (set(account) != fields or not isinstance(ref, dict) or set(ref) != {'bytes', 'sha256'}
+                    or type(ref['bytes']) is not int or ref['bytes'] <= 0
+                    or not re.fullmatch(r'[0-9a-f]{64}', str(ref['sha256']))
+                    or not re.fullmatch(r'[0-9a-f]{64}', str(account['input_sha256']))):
+                raise ValueError('Invalid admitted order reference')
+            bindings.append(account)
+            continue
         required = {'role', 'cohort', 'scenario', 'input_file', 'orders'}
         if not isinstance(account, dict) or not required <= set(account) <= required | {'input_sha256', 'legacy_file', 'legacy_sha256', 'account_identity'}:
             raise ValueError('Each account requires role, cohort, scenario, input_file and orders')

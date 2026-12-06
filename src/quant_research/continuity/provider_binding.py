@@ -271,7 +271,7 @@ def transition_cohort_binding(previous_ref, next_ref, body, state, workspace, tr
         cohort=prepared['cohort'], closed_old_comparisons=len(terminal.intersection(old_jobs['comparisons'])))
 
 
-def _limited_signal_serial(body, mandate, workspace, *, dispatch):
+def _limited_signal_serial(body, mandate, workspace, *, dispatch, order_plan=None):
     """A frozen new-research transport choice, never a legacy-task exemption.
 
     Native campaign admission, full accounts, original audits and delivery still
@@ -283,7 +283,10 @@ def _limited_signal_serial(body, mandate, workspace, *, dispatch):
     if mode == 'signal_role_batch_v1':
         return _role_signal_serial(body, mandate, workspace, dispatch=dispatch)
     if mode == 'signed_service_batch_v1':
-        _signed_service_scope(body, mandate, workspace)
+        _, plans, _, _ = _signed_service_scope(body, mandate, workspace)
+        if order_plan is not None:
+            require(any((plan['trial_id'], plan['definition_sha256']) == order_plan for plan in plans.values()),
+                    'Rust order plan differs from the frozen signed batch')
         return True
     require(mode == 'signal_limited_serial_v1', 'unknown research execution mode')
     require(mandate.get('purpose') == 'research' and body.get('scope') == 'research' and
@@ -626,9 +629,9 @@ def _signed_service_finish(body, mandate, workspace, spec, *, correct, evidence_
                 'signed service actual Base alias differs')
 
 
-def require_binding(body, mandate, workspace, *, dispatch=False):
+def require_binding(body, mandate, workspace, *, dispatch=False, order_plan=None):
     ref = body.get('provider_execution_ref')
-    serial = _limited_signal_serial(body, mandate, workspace, dispatch=dispatch)
+    serial = _limited_signal_serial(body, mandate, workspace, dispatch=dispatch, order_plan=order_plan)
     required = (mandate.get('efficiency_policy', {}).get('require_provider_pool', False) or
                 (mandate.get('purpose') == 'research' and bool(mandate.get('period_coverage_policy')) and not serial))
     require(not required or ref is not None, 'native provider pool binding is required before dispatch')

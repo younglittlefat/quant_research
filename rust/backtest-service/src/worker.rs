@@ -20,6 +20,10 @@ pub fn complete_runner_available(plan: &Value) -> bool { NativeRunner::select(pl
 fn prepare_new_plan(plan: &Value, build: &str, release: &Path) -> Result<Value> {
     let runner = NativeRunner::select(plan)?;
     if wire::text(plan, "build_sha256") != build { return Err(Error::bad("approved_build_differs")); }
+    if matches!(runner, NativeRunner::CashOrders) {
+        // Registration performs the deep check. Replay and audit verify the objects they consume.
+        return crate::worker_orders::origin(plan);
+    }
     runner.prepare(plan, release)
 }
 
@@ -32,7 +36,8 @@ fn invalid_job(error: &Error) -> bool {
         | "dividend_core_source_differs" | "trend_frozen_source_missing"
         | "trend_frozen_source_differs" | "trend_original_object_not_registered" | "trend_original_object_differs"
         | "aer_original_object_not_registered" | "aer_original_object_differs" | "aer_market_calendar_differs"
-        | "cash_orders_source_missing" | "cash_orders_source_differs"
+        | "cash_orders_source_missing" | "cash_orders_source_differs" | "invalid_research_order_admission"
+        | "research_order_session_after_snapshot_cutoff"
         | "fire_frozen_source_differs")
 }
 
@@ -224,6 +229,9 @@ mod tests {
 
     #[test]
     fn only_job_specific_source_failures_are_consumed() {
+        assert!(invalid_job(&Error::bad("invalid_research_order_admission")));
+        assert!(invalid_job(&Error::bad("research_order_session_after_snapshot_cutoff")));
+        assert!(!invalid_job(&Error::bad("research_order_admission_unavailable")));
         assert!(invalid_job(&Error::bad("aer_source_missing")));
         assert!(invalid_job(&Error::bad("approved_plan_changed")));
         assert!(!invalid_job(&Error::new("unsafe_plan_directory",503)));

@@ -2,6 +2,8 @@
 
 日常研究使用[四线默认派发及历史查询](../../ops/backtest_service/README.md#四线日常研究)。本文中的具名工程安装用于重现实验。
 
+Windows 从仓库根运行 `ops\backtest_service\cargo.cmd build --release --locked --offline --manifest-path rust/backtest-service/Cargo.toml`。该入口加载 MSVC 及本机固定安装 `%LOCALAPPDATA%\QuantResearch\Toolchains\rust-1.100.1-msvc`。没有固定安装时使用 PATH 中的 Cargo。编译缓存可通过 `CARGO_TARGET_DIR` 单独指定。本次工具链的离线包、源件映射及取回命令见[恢复记录](../../reports/rust-backtest-migration-20261205/cleanup-recovery.md)。
+
 本地 Cargo 套件、四线普通订单入口、隔离 MySQL 故障测试和 R85 已签账户的重验命令见[工程回归入口](../../tests/engineering/README.md#四条研究线的-rust-通用订单回归)。
 
 这里实现独立回测服务的 Rust 接替。一期迁移趋势、FIRE、AER 和红利四条研究线及共用能力，每条线对照 10 个不同策略的代表账务。其他研究线进入二期。本次禁止开展中断恢复、续作、回切及相关演练。[需求、迁移范围与切换验收](../../docs/research-framework/rust-backtest-service-requirements-20261205.md)

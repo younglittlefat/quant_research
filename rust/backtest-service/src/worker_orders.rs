@@ -280,7 +280,7 @@ fn signed_account_dir(id: &str, trend_round: bool) -> String {
     if trend_round { format!("accounts/{id}") } else { id.to_owned() }
 }
 
-fn account_id(plan: &Value, binding: &Value) -> Result<String> {
+fn account_id(plan: &Value, plan_sha256: &str, binding: &Value) -> Result<String> {
     if binding["account_rule"] == OBSERVED_TREND_RULE && binding.get("account_identity").is_some() {
         let identity = &binding["account_identity"]["identity"];
         let account_id = wire::text(&binding["account_identity"], "account_id");
@@ -293,7 +293,7 @@ fn account_id(plan: &Value, binding: &Value) -> Result<String> {
         return Err(Error::bad("trend_order_account_identity_missing"));
     }
     let row = json!({"role":binding["role"],"cohort":binding["cohort"],"scenario":binding["scenario"]});
-    let mut identity = json!({"schema":"qr-cash-orders-account-v1","plan_sha256":wire::hash(plan)?,
+    let mut identity = json!({"schema":"qr-cash-orders-account-v1","plan_sha256":plan_sha256,
         "build_sha256":plan["build_sha256"],"account":row,"input_ref":binding["input_ref"],"orders_ref":binding["orders_ref"]});
     if let Some(reference) = binding.get("legacy_ref") { identity["legacy_ref"] = reference.clone(); }
     if let Some(rule) = binding.get("account_rule") { identity["account_rule"] = rule.clone(); }
@@ -391,6 +391,11 @@ fn for_each_account(&self, plan: &Value, mut visit: impl FnMut(Account, &Value) 
         .map(|value| value["accounts"].as_object().ok_or_else(invalid)).transpose()?;
     let declared = plan::account_matrix(&plan["accounts"],true)?;
     let bindings = plan["execution"]["accounts"].as_array().filter(|a|a.len()==declared.len()).ok_or_else(invalid)?;
+    if bindings.iter().any(|binding| binding["account_rule"] == FORMED_STOCK_RULE) &&
+        formation.as_ref().is_some_and(|proof| proof["schema"] == "qr-order-stock-formation-v1" &&
+        proof["accounts"] != plan["execution"]["accounts"]) {
+        return Err(Error::bad("stock_order_contract_scenario_differs"));
+    }
     let mut seen = BTreeSet::new();
     let mut orders = BTreeMap::<String,(Arc<Vec<u8>>,Arc<Vec<StrategyOrder>>)>::new();
     let mut input_refs = BTreeSet::new();
@@ -440,29 +445,17 @@ fn for_each_account(&self, plan: &Value, mut visit: impl FnMut(Account, &Value) 
             }
         }
         if let OrderInput::Etf(input, true) = input.as_ref() {
-            let scenario = match (input.cost_bps, input.execution_lag) {
-                (5, 1) => "normal", (20, 1) => "cost", (5, 2) => "delay", _ => return Err(invalid()),
-            };
+            let scenario = crate::aer_evaluation::formed_scenario(input.cost_bps, input.execution_lag)
+                .ok_or_else(invalid)?;
             if formation.as_ref().is_none_or(|proof| proof["schema"] != "qr-order-aer-formation-v1")
                 || tuple[2] != scenario {
                 return Err(Error::bad("etf_order_contract_scenario_differs"));
             }
         }
         if let OrderInput::FormedStock(input) = input.as_ref() {
-            let scenario = match (plan["lane"].as_str(), input.initial_cash, input.cost_multiple, input.delay, input.withdrawal) {
-                (Some("a_share_dividend_income"), 1_000_000.0, 1.0, 1, false) => "normal",
-                (Some("a_share_dividend_income"), 1_000_000.0, 2.0, 1, false) => "high_cost",
-                (Some("a_share_dividend_income"), 1_000_000.0, 1.0, 2, false) => "delayed",
-                (Some("a_share_dividend_income"), 500_000.0, 1.0, 1, false) => "capital_500k",
-                (Some("bank_fire_cashflow"), 1_000_000.0, 1.0, 1, false) => "normal",
-                (Some("bank_fire_cashflow"), 1_000_000.0, 2.0, 1, false) => "cost",
-                (Some("bank_fire_cashflow"), 1_000_000.0, 1.0, 2, false) => "delay",
-                (Some("bank_fire_cashflow"), 1_000_000.0, 1.0, 1, true) => "withdrawal",
-                (Some("bank_fire_cashflow"), 1_000_000.0, 2.0, 1, true) => "withdrawal_cost",
-                _ => return Err(invalid()),
-            };
-            if formation.as_ref().is_none_or(|proof| proof["schema"] != "qr-order-stock-formation-v1"
-                || proof["accounts"] != plan["execution"]["accounts"])
+            let scenario = crate::stock_order_formation::formed_scenario(wire::text(plan, "lane"), input)
+                .ok_or_else(invalid)?;
+            if formation.as_ref().is_none_or(|proof| proof["schema"] != "qr-order-stock-formation-v1")
                 || tuple[2] != scenario { return Err(Error::bad("stock_order_contract_scenario_differs")); }
         }
         let formation = if let Some(reference) = binding.get("legacy_ref") {
@@ -489,16 +482,21 @@ fn for_each_account(&self, plan: &Value, mut visit: impl FnMut(Account, &Value) 
             }
             _ => None,
         };
-        let id = account_id(plan,binding)?;
+        let id = account_id(plan,&self.plan_sha256,binding)?;
         visit(Account { row,input,orders,input_raw,orders_raw:orders_raw.clone(),legacy:formation,formation:trace,id }, binding)?;
     }
     Ok(())
 }
 }
 
-pub(crate) fn preflight(plan: &Value, release: &Path) -> Result<Value> {
-    prepare(plan,release)?.for_each_account(plan, |_, _| Ok(()))?;
+pub(crate) fn origin(plan: &Value) -> Result<Value> {
     Ok(json!({"schema":"qr-cash-orders-origin-v1","plan_sha256":wire::hash(plan)?}))
+}
+
+pub(crate) fn preflight(plan: &Value, release: &Path) -> Result<Value> {
+    let prepared = prepare(plan,release)?;
+    prepared.for_each_account(plan, |_, _| Ok(()))?;
+    Ok(json!({"schema":"qr-cash-orders-origin-v1","plan_sha256":prepared.plan_sha256}))
 }
 
 fn create(path: &Path, bytes: &[u8]) -> Result<Value> {
@@ -713,11 +711,16 @@ pub(crate) fn audit(packet: &Value, release: &Path, source: &Path, destination: 
             if copied_inputs.insert(name.clone()) { create(&destination.join(&name),raw)?; }
             if !evidence.contains(&name) { evidence.push(name); }
         }
+        let mut table_schemas = Map::new();
         for (name, reference) in refs {
             let file = format!("{name}.parquet");
             let raw = fs::read(source.join(&account.id).join(&file)).map_err(|_| invalid())?;
-            if reference["sha256"] != wire::sha256(&raw) || reference["bytes"] != raw.len() { return Err(invalid()); }
-            create(&folder.join(&file),&raw)?;
+            if create(&folder.join(&file),&raw)? != *reference { return Err(invalid()); }
+            if trend_round {
+                let shape = table_schema(&raw)?;
+                table_schemas.insert(name.clone(), json!({"file":file,"sha256":reference["sha256"],
+                    "rows":shape["rows"],"columns":shape["columns"]}));
+            }
             evidence.push(format!("{relative}/{file}"));
         }
         let audit_raw = wire::canonical(&audit)?;
@@ -732,19 +735,6 @@ pub(crate) fn audit(packet: &Value, release: &Path, source: &Path, destination: 
         evidence.push(format!("{relative}/audit.json"));
         if trend_round {
             let identity = &binding["account_identity"]["identity"];
-            let mut table_schemas = Map::new();
-            for name in refs.keys() {
-                let filename = format!("{name}.parquet");
-                let raw = fs::read(folder.join(&filename)).map_err(|_| invalid())?;
-                let shape = table_schema(&raw)?;
-                let reference = &refs[name];
-                if shape["rows"].as_u64().is_none() || reference["sha256"] != wire::sha256(&raw)
-                    || reference["bytes"].as_u64() != Some(raw.len() as u64) {
-                    return Err(invalid());
-                }
-                table_schemas.insert(name.clone(), json!({"file":filename,"sha256":reference["sha256"],
-                    "rows":shape["rows"],"columns":shape["columns"]}));
-            }
             if wire::hash(identity)? != account.id || audit["status"] != "passed" {
                 return Err(Error::bad("trend_order_account_identity_differs"));
             }
@@ -790,8 +780,21 @@ pub(crate) fn audit(packet: &Value, release: &Path, source: &Path, destination: 
         }
     }
     let files = worker::evidence_files(destination)?;
+    check_copied_tables(receipt, &files, trend_round)?;
     check_delivery(plan,&report,&files)?;
     Ok((report,files))
+}
+
+fn check_copied_tables(receipt: &Value, files: &Value, trend: bool) -> Result<()> {
+    for account in receipt["accounts"].as_array().ok_or_else(invalid)? {
+        let directory = signed_account_dir(wire::text(account, "computation_id"), trend);
+        for (table, reference) in account["tables"].as_object().ok_or_else(invalid)? {
+            if files.get(format!("{directory}/{table}.parquet")) != Some(reference) {
+                return Err(Error::bad("verified_evidence_changed"));
+            }
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn check_delivery(plan: &Value, report: &Value, files: &Value) -> Result<()> {
@@ -844,9 +847,10 @@ pub(crate) fn check_delivery(plan: &Value, report: &Value, files: &Value) -> Res
     };
     let trend = plan["execution"]["formation_contract"] == "trend_round";
     let mut names = BTreeSet::new();
+    let plan_sha256 = wire::hash(plan)?;
     for (i, ((row,audit),binding)) in rows.iter().zip(audits).zip(bindings).enumerate() {
         let id = wire::text(row,"computation_id");
-        if id != account_id(plan,binding)? || audit["computation_id"] != id || audit["audit"]["status"] != "passed"
+        if id != account_id(plan,&plan_sha256,binding)? || audit["computation_id"] != id || audit["audit"]["status"] != "passed"
             || ["role","cohort","scenario"].iter().any(|key|audit["account"][*key] != row[*key] || row[*key] != binding[*key]) {
             return Err(invalid());
         }
@@ -1110,7 +1114,33 @@ mod tests {
             create(&admissions.join(format!("{sha}.json")),raw.as_bytes()).unwrap()
         };
         plan["execution"]["admission_ref"] = install(&admission);
+        // Ref-only admission must never upload an order already in the target archive.
+        struct NoUpload;
+        impl crate::dividend_preparation::InputArchive for NoUpload {
+            fn read(&self, _: &Value) -> Result<Vec<u8>> { panic!("unexpected client input read") }
+            fn put_bytes(&self, _: &[u8]) -> Result<Value> { panic!("unexpected order upload") }
+        }
+        let registry = root.join("retry-registry");
+        fs::create_dir(&registry).unwrap();
+        let service = crate::orders_preparation::Service::new(&registry, &release, Arc::new(NoUpload),
+            wire::text(&plan, "build_sha256")).unwrap();
+        let accounts: Vec<_> = bindings.as_array().unwrap().iter().map(|row| json!({
+            "role":row["role"],"cohort":row["cohort"],"scenario":row["scenario"],
+            "input_sha256":row["input_ref"]["sha256"],"orders_ref":row["orders_ref"]})).collect();
+        let mut spec = json!({"trial_id":plan["trial_id"],"task_id":plan["task_id"],"lane":plan["lane"],
+            "admission_sha256":plan["execution"]["admission_ref"]["sha256"],"accounts":accounts});
+        let register = |value: &Value| service.prepare(wire::canonical(value).unwrap().as_bytes(), "research");
+        let registered = register(&spec).unwrap();
+        assert_eq!(registered, register(&spec).unwrap());
+        spec["accounts"][0]["orders_ref"]["bytes"] = json!(1);
+        assert_eq!(register(&spec).unwrap_err().code, "invalid_research_order_admission");
         let origin = preflight(&plan,&release).unwrap();
+        let unavailable = root.join("no-installed-inputs");
+        let build = wire::text(&plan, "build_sha256");
+        worker::validate_new_plan(&plan, build, &unavailable).unwrap();
+        assert!(worker::validate_new_plan(&plan, "wrong-build", &unavailable).is_err());
+        assert!(preflight(&plan, &unavailable).is_err());
+        assert!(replay(&plan, &unavailable, &origin, &source).is_err());
         let mut observed_inputs = Vec::new();
         prepare(&plan,&release).unwrap().for_each_account(&plan,|account,_| {
             observed_inputs.push(account.input);
@@ -1146,6 +1176,10 @@ mod tests {
         let packet = json!({"plan":plan,"origin":origin,"replay_receipt":receipt,"replay_files":worker::evidence_files(&source).unwrap()});
         let (report,files) = audit(&packet,&release,&source,&destination).unwrap();
         assert_eq!(report["accounts"].as_array().unwrap().len(),4);
+        let mut damaged_files = files.clone();
+        let id = wire::text(&receipt["accounts"][0], "computation_id");
+        damaged_files[format!("{id}/orders.parquet")]["sha256"] = json!("0".repeat(64));
+        assert!(check_copied_tables(&receipt, &damaged_files, false).is_err());
         assert!(report["account_audits"].as_array().unwrap().iter().all(|v|v["audit"]["status"] == "passed"));
         let etf_id = report["accounts"][2]["computation_id"].as_str().unwrap();
         let etf_rows = aer_ledger_audit::table(&source.join(etf_id),&packet["replay_receipt"]["accounts"][2]["tables"],"order_ledger").unwrap();

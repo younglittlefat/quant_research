@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import time
 from datetime import datetime, timezone
 from types import SimpleNamespace
@@ -204,6 +205,16 @@ def fresh(case, release, source, digest, output, client, trial, measured, clock)
     return run, reused
 
 
+def frozen_process_env(case, fresh, env):
+    if case == 'aer' and fresh:
+        # C889's admitted batch includes the Python hash probe and numerical thread counts.
+        expected = dict(PYTHONHASHSEED='20261020', OMP_NUM_THREADS='1', OPENBLAS_NUM_THREADS='1',
+                        MKL_NUM_THREADS='1', NUMEXPR_NUM_THREADS='1')
+        if any(env.get(key) != value for key, value in expected.items()):
+            return {**env, **expected}
+    return None
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('case', choices=CASES)
@@ -220,6 +231,9 @@ def main():
         parser.error('A positive wall-clock budget requires --fresh-output and a unique --order-trial')
     if args.profile_output and (os.name != 'nt' or not args.fresh_output or not args.order_trial):
         parser.error('Profiling requires Windows, --fresh-output and a unique --order-trial')
+    child_env = frozen_process_env(args.case, args.fresh_output, os.environ)
+    if child_env is not None:
+        raise SystemExit(subprocess.call([sys.executable, '-B', __file__, *sys.argv[1:]], env=child_env))
     from ops.backtest_service.routing import daily_release
     release = args.release.resolve(strict=True) if args.release else daily_release()
     config = json.loads((release/'installation.json').read_bytes())

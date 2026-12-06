@@ -4,10 +4,9 @@ import os
 from pathlib import Path
 import sys
 
-if __package__:
-    from .routing import RUST_LANES
-else:
-    from routing import RUST_LANES
+# This launcher runs with the original installation's Python packages on sys.path.
+RUST_LANES = frozenset(json.loads((Path(__file__).resolve().parents[2] /
+    'src/quant_research/data/rust_order_lanes.json').read_bytes()))
 
 
 class LegacyPlans:
@@ -33,9 +32,9 @@ def service(release):
     return BacktestAPI(MySQLJobs(store, install['environment']), LegacyPlans(registry), config['tokens'])
 
 
-def historical_read(release, action, run):
+def historical_read(release, action, run, *, token_file=None):
     api = service(release)
-    token = os.environ.get('QR_BACKTEST_TOKEN') or Path(os.environ['QR_BACKTEST_TOKEN_FILE']).read_text('ascii').strip()
+    token = os.environ.get('QR_BACKTEST_TOKEN') or Path(token_file or os.environ['QR_BACKTEST_TOKEN_FILE']).read_text('ascii').strip()
     endpoint = '/runs/' + run + ('/result' if action == 'result' else '')
     _, body = api.dispatch('GET', endpoint, 'Bearer ' + token)
     return body

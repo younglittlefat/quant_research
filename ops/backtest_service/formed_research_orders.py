@@ -229,8 +229,8 @@ def external_study(source, target, digest_value, output, binary):
                 order_file = output / (key + '-orders.json')
                 immutable(order_file, orders)
                 files.add(order_file)
-                formed_orders[key] = (orders, reference(order_file))
-            orders, order_ref = formed_orders[key]
+                formed_orders[key] = reference(order_file)
+            order_ref = formed_orders[key]
             require('orders_ref' not in binding or binding['orders_ref'] == order_ref,
                     'formed_orders_differ_from_registered_requests')
             binding['orders_ref'] = order_ref
@@ -243,7 +243,7 @@ def external_study(source, target, digest_value, output, binary):
                 declared_targets[row['role']] = declared
             check_etf_targets(account, declared_targets[row['role']],
                               event_days=event_days if c889 and row['role'] == 'deployed' else None)
-        rows.append({**row, 'input_file': key + '.json', 'input_sha256': key, 'orders': orders})
+        rows.append({**row, 'input_sha256': key, 'orders_ref': binding['orders_ref']})
         bindings.append(binding)
     if formation.get('schema') == 'qr-order-stock-formation-v1':
         formation['accounts'] = bindings

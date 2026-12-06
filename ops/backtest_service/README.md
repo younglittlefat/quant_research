@@ -10,6 +10,8 @@
 
 ## 研究客户端
 
+默认状态与结果查询直接访问当前 Rust 实例；运行不存在时查询旧默认实例。其他历史实例按原名称显式选取。四线原位升级沿同一日常指针、队列和 NAS 根激活新构建，旧安装继续提供历史计划和公钥。已登记到目标归档的新研究订单可以传 `orders_ref`，首次上传沿用 `orders`。[修复与验收](../../docs/research-framework/rust-order-service-simplification.md)
+
 在主仓库使用下面的命令。客户端自动定位安装版本、端口和本机用户的令牌文件。首个命令列出当前准入的试验和定义摘要。
 
 ```powershell
@@ -63,7 +65,7 @@ $env:PYTHONPATH = (Resolve-Path src).Path
 
 四条线后续工程回测应使用 `cargo build --release --locked` 生成的 `target/release/qr-backtest.exe`。从仓库根设置 `$env:PYTHONPATH = "$(Resolve-Path src);$(Resolve-Path .)"`。隔离工程安装 `rust-complete-research-88f2c2f8cd8a` 提供公共订单输入复用，每次独立审核重新打开冻结输入。研究端按前文设置 `QR_BACKTEST_RELEASE_NAME` 和提交构建摘要。部署新的独立工程安装时同步安装本仓库的提交客户端，连续户的提交准入允许等待 600 秒。
 
-四线验收脚本可在相同条件下重跑已冻结的工程样本。参数 `case` 取 `trend`、`fire`、`aer` 或 `dividend`。传 `--run RUN` 可只读已签结果。传 `--fresh-output 新目录` 时，先为目标安装启动正常服务及单个 worker，脚本用操作员入口冻结，普通客户端排队，验签后对照原签完整账户矩阵。测试 AER 前设置 `PYTHONHASHSEED=20261020`、趋势设置为 `0`，数值线程沿用冻结配置。工程目录和工程前缀以安装登记为准。[可执行验收](../../tests/engineering/four_lane_order_regression.py)
+四线验收脚本可在相同条件下重跑已冻结的工程样本。参数 `case` 取 `trend`、`fire`、`aer` 或 `dividend`。传 `--run RUN` 可只读已签结果。传 `--fresh-output 新目录` 时，先为目标安装启动正常服务及单个 worker，脚本用操作员入口冻结，普通客户端排队，验签后对照原签完整账户矩阵。AER 冻结样例由脚本自动使用原哈希种子和数值线程环境。趋势样例使用 `PYTHONHASHSEED=0`。工程目录和工程前缀以安装登记为准。[可执行验收](../../tests/engineering/four_lane_order_regression.py)
 
 引用结果时同时记录 `verify` 给出的 `scope`、`run_id`、`artifact.sha256` 和 `qualification`。历史结果的 `original_accounts_checked` 是已核对的不同账户数。`limitations` 中每一项给出有冻结证据的账户数和证据摘要，`unknown` 表示尚无相符的证据。早期签名缺此字段时，客户端显示 `qualification_source=absent_from_older_manifest`。本机工程结果不得登记为生产采用。
 

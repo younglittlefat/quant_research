@@ -10,6 +10,8 @@ use std::{collections::BTreeMap, fs::{self, File, OpenOptions}, io::{self, Read,
 pub struct Archive {
     root: PathBuf,
     store: Arc<Store>,
+    #[cfg(test)]
+    readback_count: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl Archive {
@@ -36,7 +38,8 @@ impl Archive {
             || !fs::symlink_metadata(root).is_ok_and(|m| m.file_type().is_dir() && !is_link_or_reparse(&m)) {
             return Err(Error::bad("invalid_worker_archive_root"));
         }
-        Ok(Self { root: root.canonicalize().map_err(|_| Error::bad("invalid_worker_archive_root"))?, store })
+        Ok(Self { root: root.canonicalize().map_err(|_| Error::bad("invalid_worker_archive_root"))?, store,
+            #[cfg(test)] readback_count: Default::default() })
     }
 
     /// Archive exactly these bytes and return the service wire reference.
@@ -65,12 +68,11 @@ impl Archive {
         let reference = self.store_object(digest, size, &mut source)?;
         if &reference != expected { return Err(Error::bad("verified_evidence_changed")); }
         verify_source(path, digest, size)?;
-        self.verify_reference(&reference)?;
         Ok(reference)
     }
 
     /// Archive every member of an audited tree and return the bundle reference
-    /// with the portable bytes read back after validating all CAS members.
+    /// with its canonical bytes. The final queue transaction verifies the stored bundle and members.
     pub fn put_verified_tree(&self, root: &Path, expected: &Value) -> Result<(Value, Vec<u8>)> {
         let bundle = crate::native_sealing::bundle(expected)?;
         let wanted = expected.as_object().ok_or_else(|| Error::bad("invalid_verified_inventory"))?;
@@ -105,8 +107,8 @@ impl Archive {
             verify_source(path, digest, bytes)
         })?;
         let bundle_ref = self.put_bytes(&bundle)?;
-        let verified_bundle = self.read_verified_bundle(expected, &bundle_ref)?;
-        Ok((bundle_ref, verified_bundle))
+        // complete_normal verifies all distinct stored members before publishing.
+        Ok((bundle_ref, bundle))
     }
 
     /// Validate the bundle and all distinct referenced CAS objects against
@@ -191,6 +193,8 @@ impl Archive {
     }
 
     fn verify_reference(&self, reference: &Value) -> Result<()> {
+        #[cfg(test)]
+        self.readback_count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let (digest, size) = self.reference(reference)?;
         let (path, uri) = self.coordinates(digest, false)?;
         self.check_catalog(digest, size, &uri)?;
@@ -385,6 +389,7 @@ mod tests {
         let prefix = env::var("QR_RUST_TEST_ARCHIVE_PREFIX").expect("isolated fixture prefix required");
         assert!(prefix.starts_with("qr_bt_eng_rust_a_"));
         let store = Arc::new(Store::new(&prefix, "engineering").unwrap());
+        store.initialize().unwrap();
         let archive = Archive::checked(&root, store).unwrap();
         let source = crate::worker_fixture::create("qr-archive-tree");
         fs::create_dir(source.join("account")).unwrap();
@@ -401,6 +406,10 @@ mod tests {
         let (reference, verified_bytes) = archive.put_verified_tree(&source, &files).unwrap();
         assert_eq!(verified_bytes, crate::native_sealing::bundle(&files).unwrap());
         assert_eq!(archive.read(&reference).unwrap(), verified_bytes);
+        // Two distinct members and the bundle, independent of the duplicate logical alias.
+        assert_eq!(archive.readback_count.load(std::sync::atomic::Ordering::Relaxed), 3);
+        assert_eq!(archive.read_verified_bundle(&files, &reference).unwrap(), verified_bytes);
+        assert_eq!(archive.readback_count.load(std::sync::atomic::Ordering::Relaxed), 5);
         let mut mismatched = files.clone();
         mismatched["duplicate-nav"]["bytes"] = json!(nav.len() + 1);
         assert_eq!(archive.put_verified_tree(&source, &mismatched).unwrap_err().code,
@@ -438,8 +447,8 @@ mod tests {
             .map(|item| archive.reference(item).unwrap()).collect::<BTreeMap<_,_>>();
         println!("archive_benchmark={}",wire::canonical(&json!({
             "members":members.len(),"archive_seconds":archived,"total_seconds":total,"bundle":bundle,
-            "whole_passes":2,"whole_pass_read_objects":2 * distinct.len(),
-            "whole_pass_read_bytes":2 * distinct.values().sum::<u64>()
+            "whole_passes":1,"whole_pass_read_objects":distinct.len(),
+            "whole_pass_read_bytes":distinct.values().sum::<u64>()
         })).unwrap());
     }
 

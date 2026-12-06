@@ -11,7 +11,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from quant_research.adapters.storage import file_hash, read_json, write_json
 from quant_research.continuity import provider_binding as binding
 from quant_research.continuity import session
-from quant_research.core.experiment import canonical_hash
+from quant_research.core.experiment import EvidenceError, canonical_hash
 from quant_research_backtest_service.protocol import ATTESTATION_SCHEMA, PLAN_SCHEMA, sign_manifest
 from quant_research_backtest_service.trend_round import (
     COHORTS, LIVE_DAILY_COST, LIVE_DAILY_SLIPPAGE, SCENARIOS, execution_identity_fields,
@@ -138,7 +138,11 @@ def case(tmp_path, monkeypatch, request):
 def test_signed_scope_and_native_subset_reject_missing_roles_build_task_and_base_alias(case):
     body, mandate, tmp_path = case['body'], case['mandate'], case['tmp_path']
     binding.start_delivery(body, mandate, tmp_path, case['spec'])
-    assert binding.require_binding(body, mandate, tmp_path, dispatch=True) is None
+    chosen = case['plans']['continuous']
+    assert binding.require_binding(body, mandate, tmp_path, dispatch=True,
+                                   order_plan=(chosen['trial_id'], chosen['definition_sha256'])) is None
+    with pytest.raises(EvidenceError, match='differs from the frozen signed batch'):
+        binding.require_binding(body, mandate, tmp_path, dispatch=True, order_plan=('other', '0'*64))
 
     for change, pattern in (('accounts', 'complete role matrix'), ('build_sha256', 'approved plan'),
                             ('task_id', 'approved plan')):

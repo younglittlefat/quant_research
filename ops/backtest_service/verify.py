@@ -24,8 +24,10 @@ def approved_release(active, claimed_build, claimed_plan, trial, definition, *, 
 
     if not digest(claimed_build) or not digest(claimed_plan):
         raise ValueError("Result has no valid build or plan identity")
-    directories = [active, *(p for p in sorted(active.parent.iterdir()) if p != active)]
-    for release in directories:
+    def retained():
+        yield active
+        yield from (p for p in sorted(active.parent.iterdir()) if p != active)
+    for release in retained():
         metadata = release / "installation.json"
         if not metadata.is_file() or release.resolve().parent != active.parent:
             continue
@@ -56,15 +58,19 @@ def main():
     root = args.release.resolve(strict=True)
     settings = json.loads((root / "installation.json").read_bytes())
     sys.path.insert(0, str(client_source(root, settings.get("client_release"))))
-    from quant_research.adapters.central import CentralStore
-    from quant_research.core.experiment import canonical_hash
     from quant_research_backtest_service.cli import dispatch
-    from quant_research_backtest_service.protocol import verify_attestation
     if args.archived:
         from legacy_service import historical_read
         response = historical_read(root, 'result', args.run_id)
     else:
         response = dispatch(argparse.Namespace(action="result", run_id=args.run_id, url=f"http://127.0.0.1:{settings['port']}"))
+    print(json.dumps(verified_result(root, response, args)))
+
+
+def verified_result(root, response, args):
+    from quant_research.adapters.central import CentralStore
+    from quant_research.core.experiment import canonical_hash
+    from quant_research_backtest_service.protocol import verify_attestation
     claims = response["manifest"]
     settings, plan = approved_release(root, claims["build_sha256"], claims["plan_sha256"], args.trial_id,
                                       args.definition_sha256, claimed_key=claims["key_id"])
@@ -97,7 +103,7 @@ def main():
                         for ref in account["evidence"] if ref["path"].endswith(".parquet")]}
             for account in manifest["accounts"]
         ]
-    print(json.dumps(result))
+    return result
 
 
 if __name__ == "__main__":

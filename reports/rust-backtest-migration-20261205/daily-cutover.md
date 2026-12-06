@@ -4,6 +4,8 @@
 
 ## 默认客户端验收
 
+下表记录首次切换。后续日常安装已升级至 `four-lane-rust-b48893cd80e2`，沿原队列运行。新构建的四线和旧回执验收见[升级实测](simplification-validation.md)。
+
 安装 `four-lane-rust-1aff9757ee35` 复用已验收版本 `rust-complete-research-88f2c2f8cd8a` 的客户端库及原密钥文件。两项安装均须保留。日常服务使用独立的持久队列、计划目录和 NAS 根。
 
 在无实例或版本覆盖的客户端从冻结样例重新形成、登记、提交，验签后与原签账表逐表对照。趋势检查费用与成交合同，FIRE、AER 走原现金流复盘，主动红利复算原评价。用相同试验身份重发均返回同一运行。
@@ -30,6 +32,6 @@
 | dividend-cost | `298d88a2eaa7420a97892f9164f0e52d` | `1bd7e8cd3525efd4841988e981dac6246e36db09c7bb1b3d053f29497441ae2d` | 352 | 3168 |
 | salvage | `08d06926cfc84631a2921daf0969e1ee` | `547b1420b101663b4d14da107633fc51cb71094ed2bbc9b5df96576e30013570` | 24 | 192 |
 
-历史带签回执沿原安装验签；原来只有中央结果的策略按该次交付的 `result_ref` 读取。未适配通用订单的旧策略可以查账，修改定义或期间后重新计算时需要订单适配。[操作说明](../../ops/backtest_service/README.md#四线日常研究)
+历史带签回执沿原安装验签；原来只有中央结果的策略按该次交付的 `result_ref` 读取。表中 `dividend-cost` 是队列名称，本机历史查询显式设置 `QR_BACKTEST_RELEASE_NAME=live-cost-dividend-same-20261204-a46dcd1`。其他三项可用表内实例名。未适配通用订单的旧策略可以查账，修改定义或期间后重新计算时需要订单适配。[操作说明](../../ops/backtest_service/README.md#四线日常研究)
 
 回归入口为 `tests/test_four_lane_cutover.py`、`tests/test_backtest_service.py` 和四线逐表脚本。首次连续性测试发现新调度模块未登记到运行时清单，已登记并核对原金融检查摘要。子进程测试按合同固定 `PYTHONHASHSEED=0` 后通过。仅限 PowerShell 7 和显式 MySQL 夹具的测试按环境跳过；实际切换使用 Windows PowerShell、本机 MySQL 连接与 NAS 归档完成验签。

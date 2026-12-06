@@ -8,6 +8,8 @@
 
 2026-12-06 已部署四线默认 Rust 通用订单服务。冻结样例通过新默认入口逐表核对，四线独占的旧 Python 计算实例已停用，共享实例按 lane 拒收新单。旧回执按原签名验签。[本机切换及验收结果](../../reports/rust-backtest-migration-20261205/daily-cutover.md)
 
+日常构建已合并同次运行中的重复登记检查、账表扫描与 NAS 回读。修改这些路径时可按问题查阅金融影响、保留的检查及对应测试。[重复校验与修复](rust-order-service-simplification.md)
+
 本机日常研究可沿用现有账号和 `engineering` 回执，交付记录保留实际环境。若另行要求证明研究者即使有宿主管理权限也无法改账、自签，按独立服务规格另行部署和验收。全项目退役旧 Python 引擎还涉及二期研究线。以上两项均排在四线默认切换之后。[服务权限要求](independent-backtest-service-requirements.md) · [已验证的工程工作量](../../reports/rust-backtest-migration-20261205/r85-wall.md)
 
 ## 当前开发优先级：四条线的新研究接口

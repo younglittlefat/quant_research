@@ -139,3 +139,18 @@ impl<'a> Frozen<'a> {
         Ok(())
     }
 }
+pub(crate) fn formed_scenario(lane: &str, input: &crate::stock_cash_account::Input) -> Option<&'static str> {
+    Some(match (lane, input.initial_cash, input.cost_multiple, input.delay, input.withdrawal) {
+        ("a_share_dividend_income", 1_000_000.0, 1.0, 1, false) => "normal",
+        ("a_share_dividend_income", 1_000_000.0, 2.0, 1, false) => "high_cost",
+        ("a_share_dividend_income", 1_000_000.0, 1.0, 2, false) => "delayed",
+        ("a_share_dividend_income", 500_000.0, 1.0, 1, false) => "capital_500k",
+        ("bank_fire_cashflow", 1_000_000.0, 1.0, 1, false) => "normal",
+        ("bank_fire_cashflow", 1_000_000.0, 2.0, 1, false) => "cost",
+        ("bank_fire_cashflow", 1_000_000.0, 1.0, 2, false) => "delay",
+        ("bank_fire_cashflow", 1_000_000.0, 1.0, 1, true) => "withdrawal",
+        ("bank_fire_cashflow", 1_000_000.0, 2.0, 1, true) => "withdrawal_cost",
+        _ => return None,
+    })
+}
+

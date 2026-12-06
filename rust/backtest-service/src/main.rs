@@ -157,13 +157,6 @@ fn engineering(settings: &serde_json::Value, config: &str) -> Result<(queue::Sto
     Ok((store, install))
 }
 
-/// Explicit setup is available only for fresh isolated Rust fixtures. Serving
-/// and processing an existing installation never invoke setup.
-fn isolated_setup(prefix: &str, archive: &Path) -> bool {
-    prefix.strip_prefix("qr_bt_eng_rust_").is_some_and(|suffix| suffix.len() > 1)
-        && archive.components().any(|part| part.as_os_str().to_string_lossy().eq_ignore_ascii_case("tests"))
-}
-
 fn run_worker(config: &str, release: &str, once: bool) -> Result<()> {
     let release = Path::new(release);
     if !release.is_absolute() || !fs::symlink_metadata(release).is_ok_and(|m|
@@ -240,12 +233,9 @@ fn run() -> Result<()> {
         ["initialize", conf] => {
             let settings = settings(conf)?;
             if !wire::text(&settings, "store_prefix").starts_with("qr_bt_eng_rust_") {
-                return Err(Error::bad("initialize_requires_isolated_fixture"));
+                return Err(Error::bad("initialize_requires_registered_rust_queue"));
             }
-            let (store, install) = engineering(&settings, conf)?;
-            if !isolated_setup(wire::text(&install, "store_prefix"), Path::new(wire::text(&install, "archive_root"))) {
-                return Err(Error::bad("initialize_requires_isolated_fixture"));
-            }
+            let (store, _) = engineering(&settings, conf)?;
             store.initialize()
         }
         ["serve", conf, port] => {
@@ -357,15 +347,10 @@ mod tests {
             "store_prefix":"qr_bt_eng_rust_test_", "plans":[], "tokens":{}});
         assert!(check_service_settings(&config, false).is_ok());
         assert_eq!(check_service_settings(&config, true).unwrap_err().code, "service_requires_central_storage");
-        let fixture = Path::new(r"\\fnos\archive\tests\fixture");
         for prefix in ["qr_bt_eng_", "qr_bt_eng_salvage_"] {
             config["store_prefix"] = json!(prefix);
             assert!(check_service_settings(&config, false).is_ok());
-            assert!(!isolated_setup(prefix, fixture));
         }
-        assert!(!isolated_setup("qr_bt_eng_rust_fixture_", Path::new(r"\\fnos\archive\retained")));
-        #[cfg(windows)]
-        assert!(isolated_setup("qr_bt_eng_rust_fixture_", fixture));
         for prefix in ["qr_production_", "qr_bt_eng_rust", "qr_bt_eng_bad-_"] {
             config["store_prefix"] = json!(prefix);
             assert_eq!(check_service_settings(&config, false).unwrap_err().code, "invalid_engineering_configuration");

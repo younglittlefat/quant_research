@@ -2,6 +2,8 @@
 
 ## 四条研究线的 Rust 通用订单回归
 
+重复登记、轻量提交、按引用下单、最终 NAS 回读次数、损坏对象拒绝发布及查询回退的测试映射见[服务修复记录](../../docs/research-framework/rust-order-service-simplification.md)。Windows 离线 Cargo 入口见[Rust 构建说明](../../rust/backtest-service/README.md)。AER 冻结样例使用原 C889 数值线程及哈希种子，工程入口会在需要时用原进程配置启动样例。
+
 工作目录为主仓库，将 `PYTHONPATH` 指向本工作树的 `src` 和仓库根。Windows PowerShell 可用 `$env:PYTHONPATH="$(Resolve-Path src);$(Resolve-Path .)"`。趋势使用 `PYTHONHASHSEED=0`，AER 冻结样本使用 `20261020`，在启动 Python 前设置。
 
 | 运行范围 | 命令与验证内容 |

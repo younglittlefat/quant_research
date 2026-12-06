@@ -2,9 +2,6 @@
 use std::{fs, path::{Path, PathBuf}};
 
 fn parent() -> PathBuf {
-    #[cfg(windows)]
-    let path = PathBuf::from("D:/cleanup");
-    #[cfg(not(windows))]
     let path = std::env::temp_dir();
     let metadata = fs::symlink_metadata(&path).expect("fixture parent must exist");
     assert!(metadata.is_dir() && !crate::worker_isolation::is_link_or_reparse(&metadata));

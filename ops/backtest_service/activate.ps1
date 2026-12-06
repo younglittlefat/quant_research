@@ -11,6 +11,10 @@ if ($configuration.store_prefix -ne 'qr_bt_eng_') {
     $taskPrefix += "-$instance"
     $pointer = Join-Path $base "active-release-$instance.txt"
 }
+$dailyPointer = Join-Path $base 'active-release-four-lane.txt'
+if ($configuration.store_prefix -eq 'qr_bt_eng_rust_four_lane_' -and (Test-Path -LiteralPath $dailyPointer)) {
+    $pointer = $dailyPointer
+}
 $old = if (Test-Path -LiteralPath $pointer) { (Get-Content -LiteralPath $pointer -Raw).Trim() }
 if (!$old -and $configuration.store_prefix -ne 'qr_bt_eng_') {
     $running = Get-ScheduledTask -TaskName "$taskPrefix-serve" -ErrorAction SilentlyContinue
@@ -33,18 +37,29 @@ function Confirm-ServiceOnline([string]$Directory) {
     do {
         try {
             # An unauthenticated request must reach the new listener and be rejected.
-            $response = Invoke-WebRequest -Uri $url -SkipHttpErrorCheck -TimeoutSec 2
+            try {
+                $response = Invoke-WebRequest -Uri $url -UseBasicParsing -TimeoutSec 2
+            } catch [System.Net.WebException] {
+                $response = $_.Exception.Response
+            } catch {
+                if ($null -eq $_.Exception.Response) { throw }
+                $response = $_.Exception.Response
+            }
             $hostTasks = @('serve','worker') | ForEach-Object {
                 $task = Get-ScheduledTask -TaskName "$taskPrefix-$_"
                 $task.State -eq 'Running' -and $task.Actions.Arguments.Contains($Directory)
             }
-            if ($response.StatusCode -eq 401 -and $hostTasks -notcontains $false) { return }
+            if ([int]$response.StatusCode -eq 401 -and $hostTasks -notcontains $false) { return }
         } catch { }
         Start-Sleep -Seconds 1
     } while ([DateTime]::UtcNow -lt $deadline)
     throw "Engineering service did not become available at $url"
 }
-& $python -s -B (Join-Path $new 'host.py') $new initialize
+if ($configuration.rust_engineering_root_identity) {
+    & (Join-Path $new 'qr-backtest.exe') initialize (Join-Path $new 'config.json')
+} else {
+    & $python -s -B (Join-Path $new 'host.py') $new initialize
+}
 if ($LASTEXITCODE -ne 0) { throw 'Unable to verify/initialize new engineering release' }
 $oldDefinitions = @{}
 if ($old) {
@@ -56,7 +71,7 @@ if ($old) {
     $apiName = "$taskPrefix-serve"
     Stop-ScheduledTask -TaskName $apiName
     try {
-        $env:PYTHONPATH = Join-Path $old 'src'
+        $env:PYTHONPATH = (Resolve-Path (Join-Path $PSScriptRoot '../../src')).Path
         @'
 import json,sys,time
 from pathlib import Path
@@ -86,7 +101,12 @@ try {
     Confirm-ServiceOnline $new
     $next = "$pointer.$PID.next"
     Set-Content -LiteralPath $next -Value $new -Encoding utf8
-    [IO.File]::Move($next,$pointer,$true)
+    if (Test-Path -LiteralPath $pointer) {
+        [IO.File]::Replace($next,$pointer,"$next.bak")
+        Remove-Item -LiteralPath "$next.bak" -ErrorAction SilentlyContinue
+    } else {
+        [IO.File]::Move($next,$pointer)
+    }
 } catch {
     $failure = $_
     foreach ($kind in @('serve','worker')) {

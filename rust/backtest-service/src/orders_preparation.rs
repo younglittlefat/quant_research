@@ -160,10 +160,17 @@ impl Service {
         if submitted.len() != approved.len() { return Err(invalid()); }
         let mut orders = BTreeMap::new();
         for (account, binding) in submitted.iter().zip(approved) {
-            if !wire::fields(account, &["role", "cohort", "scenario", "input_sha256", "orders"])
-                || ["role", "cohort", "scenario"].iter().any(|key| account[*key] != binding[*key])
-                || account["input_sha256"] != binding["input_ref"]["sha256"]
-                || !account["orders"].is_array() {
+            if ["role", "cohort", "scenario"].iter().any(|key| account[*key] != binding[*key])
+                || account["input_sha256"] != binding["input_ref"]["sha256"] {
+                return Err(invalid());
+            }
+            if wire::fields(account, &["role", "cohort", "scenario", "input_sha256", "orders_ref"]) {
+                if account["orders_ref"] != binding["orders_ref"] || !orders_admission::reference(&account["orders_ref"]) {
+                    return Err(invalid());
+                }
+                continue;
+            }
+            if !wire::fields(account, &["role", "cohort", "scenario", "input_sha256", "orders"]) || !account["orders"].is_array() {
                 return Err(invalid());
             }
             let bytes = wire::canonical(&account["orders"])?;
@@ -189,7 +196,6 @@ impl Service {
     }
 
     fn register(&self, value: &Value) -> Result<Value> {
-        worker_orders::preflight(&value,&self.release)?;
         let file = plan::plan_filename(wire::text(&value,"trial_id"),wire::text(&value,"definition_sha256"))?;
         let target = self.root.join(file);
         let content = wire::canonical(&value)?.into_bytes();
@@ -197,6 +203,7 @@ impl Service {
             let path = crate::checked_file(&target)?;
             if fs::read(path).map_err(|_| invalid())? != content { return Err(Error::new("cash_orders_plan_conflict",409)); }
         } else {
+            worker_orders::preflight(value,&self.release)?;
             let temp = self.root.join(format!(".cash-orders-{}.tmp",uuid::Uuid::new_v4().simple()));
             let mut file = OpenOptions::new().write(true).create_new(true).open(&temp).map_err(|_| Error::unavailable())?;
             let published = (|| -> Result<()> {
@@ -237,6 +244,29 @@ mod tests {
         request["accounts"][0].as_object_mut().unwrap().remove("legacy_ref");
         request["accounts"][0]["orders_ref"]["sha256"] = json!("c".repeat(64));
         assert_ne!(prepared_plan(&request,"research",&"b".repeat(64)).unwrap()["definition_sha256"],plan["definition_sha256"]);
+    }
+
+    #[test]
+    fn registration_retry_checks_the_registered_bytes_without_reopening_market_data() {
+        struct UnusedArchive;
+        impl InputArchive for UnusedArchive {
+            fn read(&self, _: &Value) -> Result<Vec<u8>> { panic!("unexpected archive read") }
+            fn put_bytes(&self, _: &[u8]) -> Result<Value> { panic!("unexpected upload") }
+        }
+        let root = crate::worker_fixture::create("qr-order-registration");
+        let build = "b".repeat(64);
+        let service = Service::new(&root, &root, Arc::new(UnusedArchive), &build).unwrap();
+        let reference = json!({"sha256":"a".repeat(64),"bytes":2});
+        let request = json!({"trial_id":"fixture","task_id":"task","lane":"custom_lane","accounts":[
+            {"role":"candidate","cohort":"continuous","scenario":"normal","input_ref":reference,"orders_ref":reference}]});
+        let plan = prepared_plan(&request, "research", &build).unwrap();
+        assert!(service.register(&plan).is_err());
+        let target = root.join(plan::plan_filename("fixture", wire::text(&plan, "definition_sha256")).unwrap());
+        fs::write(&target, wire::canonical(&plan).unwrap()).unwrap();
+        assert_eq!(service.register(&plan).unwrap()["definition_sha256"], plan["definition_sha256"]);
+        fs::write(&target, b"{}").unwrap();
+        assert_eq!(service.register(&plan).unwrap_err().code, "cash_orders_plan_conflict");
+        crate::worker_fixture::cleanup(&root, "qr-order-registration");
     }
 
     #[test]

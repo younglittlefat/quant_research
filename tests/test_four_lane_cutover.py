@@ -1,3 +1,8 @@
+import os
+from pathlib import Path
+import shutil
+import sys
+import subprocess
 from types import SimpleNamespace
 
 import pytest
@@ -54,9 +59,10 @@ def test_research_submission_binds_installed_plan_to_current_task(tmp_path, monk
                 execution={'formation_contract': 'aer_reconstruction'})
     (tmp_path / 'plans').mkdir()
     (tmp_path / 'installation.json').write_text('{"build_sha256":"' + build + '"}')
-    monkeypatch.setattr(routing, 'daily_release', lambda: tmp_path)
+    from quant_research_backtest_service import daily
+    monkeypatch.setattr(daily, 'daily_release', lambda: tmp_path)
     monkeypatch.setattr(PlanRegistry, 'get', lambda *args: plan)
-    monkeypatch.setattr(routing.subprocess, 'check_output', lambda *args, **kwargs: pytest.fail('unexpected dispatch'))
+    monkeypatch.setattr(daily, 'request', lambda *args, **kwargs: pytest.fail('unexpected dispatch'))
     for lane, task in [('trend_following', 'original-task'), ('adaptive_etf_rotation', 'another-task')]:
         with pytest.raises(ValueError, match='differs from active lane'):
             routing.research_submit(lane, task, 'trial', 'a' * 64, 'key')
@@ -84,3 +90,45 @@ def test_read_retired_queue_keeps_original_principal_and_disclosure(tmp_path, mo
     monkeypatch.setenv('QR_BACKTEST_TOKEN', 'd' * 32)
     with pytest.raises(ServiceError, match='authentication_required'):
         legacy_service.historical_read(tmp_path, 'result', run)
+
+@pytest.mark.parametrize('failure,fallback', [
+    (None, False), (('run_not_available', 404), True), (('result_restricted', 403), False),
+    (('service_unavailable', 503), False), (('service_http_error', 404), False)])
+def test_default_read_only_falls_back_for_unknown_run(tmp_path, monkeypatch, failure, fallback):
+    native, old = tmp_path/'native', tmp_path/'old'
+    (tmp_path/'active-release.txt').write_text(str(old))
+    monkeypatch.setattr(routing, 'daily_release', lambda _: native)
+    calls = []
+    def read(release, action, run_id):
+        calls.append((release, action, run_id))
+        if release == native and failure:
+            raise ServiceError(*failure)
+        return {'run_id': run_id}
+    monkeypatch.setattr(routing, 'request', read)
+    if failure and not fallback:
+        with pytest.raises(ServiceError, match=failure[0]):
+            routing.read_default(tmp_path, 'result', 'run')
+    else:
+        assert routing.read_default(tmp_path, 'result', 'run') == (old if fallback else native, {'run_id':'run'})
+    assert calls == [(native, 'result', 'run')] + ([(old, 'result', 'run')] if fallback else [])
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows toolchain launcher')
+def test_offline_toolchain_launches_from_installed_directory(tmp_path):
+    install = tmp_path/'QuantResearch/Toolchains/rust-1.100.1-msvc'
+    compiler = install/'toolchain/bin/cargo.exe'
+    compiler.parent.mkdir(parents=True)
+    shutil.copyfile(os.environ['COMSPEC'], compiler)
+    launcher = Path(__file__).resolve().parents[1]/'ops/backtest_service/cargo.cmd'
+    env = {k:v for k,v in os.environ.items() if k.upper() != 'CARGO_HOME'}
+    env.update(LOCALAPPDATA=str(tmp_path), VSCMD_VER='fixture')
+    output = subprocess.check_output([str(launcher), '/d', '/c', 'set', 'CARGO_HOME'], cwd=tmp_path, env=env, text=True)
+    assert output.strip() == 'CARGO_HOME=' + str(install/'cargo-home')
+
+
+def test_archived_launcher_loads_without_the_current_python_package(tmp_path):
+    import json
+    script = Path(__file__).resolve().parents[1]/'ops/backtest_service/legacy_service.py'
+    program = "import json,runpy,sys; print(json.dumps(sorted(runpy.run_path(sys.argv[1])['RUST_LANES'])))"
+    actual = subprocess.check_output([sys.executable, '-I', '-S', '-c', program, str(script)], cwd=tmp_path)
+    assert json.loads(actual) == sorted(routing.RUST_LANES)

@@ -110,3 +110,14 @@ def test_empty_signed_parquet_cannot_hide_a_schema_metadata_change(tmp_path):
     assert runner.compare(a, a, 1) == 1
     with pytest.raises(AssertionError, match='cash.parquet'):
         runner.compare(a, b, 1)
+
+
+def test_c889_fresh_fixture_recreates_its_registered_process_once():
+    env = {'PYTHONHASHSEED':'0', 'SCOPE':'keep'}
+    admitted = runner.frozen_process_env('aer', True, env)
+    assert admitted['PYTHONHASHSEED'] == '20261020' and admitted['SCOPE'] == 'keep'
+    assert all(admitted[name] == '1' for name in
+               ('OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS', 'NUMEXPR_NUM_THREADS'))
+    assert runner.frozen_process_env('aer', True, admitted) is None
+    assert runner.frozen_process_env('aer', False, env) is None
+    assert runner.frozen_process_env('trend', True, env) is None

@@ -9,9 +9,6 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-from quant_research.adapters.central import CentralStore
-from .api import BacktestAPI, serve
-from .jobs import MySQLJobs
 from .protocol import (PlanRegistry, ServiceError, canonical_bytes, exact_fields, parse_json, require, run_id_valid,
                        submission, token)
 
@@ -50,7 +47,7 @@ class _NoRedirect(HTTPRedirectHandler):
         return None
 
 
-def _client(args):
+def _client(args, *, token_file=None):
     if args.url is None:
         client = Path(__file__).resolve().parents[2] / 'ops/backtest_service/client.ps1'
         base = Path(os.environ.get('LOCALAPPDATA', '.')) / 'QuantResearch/BacktestEngineering'
@@ -67,9 +64,10 @@ def _client(args):
             return parse_json(subprocess.check_output(['powershell', '-NoProfile', '-File', str(client), *argv]))
         args.url = 'http://127.0.0.1:8765'
     auth = os.environ.get('QR_BACKTEST_TOKEN')
-    if not auth and os.environ.get('QR_BACKTEST_TOKEN_FILE'):
+    token_file = token_file or os.environ.get('QR_BACKTEST_TOKEN_FILE')
+    if not auth and token_file:
         try:
-            auth = Path(os.environ['QR_BACKTEST_TOKEN_FILE']).read_text(encoding='ascii').strip()
+            auth = Path(token_file).read_text(encoding='ascii').strip()
         except (OSError, UnicodeError) as exc:
             raise ServiceError('token_file_unavailable', 401) from exc
     require(isinstance(auth, str) and re.fullmatch(r'[A-Za-z0-9_-]{32,256}', auth) is not None,
@@ -116,6 +114,9 @@ def dispatch(args):
     if args.action == 'build-id':
         from .worker import runtime_build_sha256
         return {'build_sha256': runtime_build_sha256()}
+    from quant_research.adapters.central import CentralStore
+    from .api import BacktestAPI, serve
+    from .jobs import MySQLJobs
     settings = parse_json(args.config.read_bytes())
     keys = ('schema', 'environment', 'store_prefix', 'plans', 'tokens')
     optional = tuple(key for key in ('plan_dir', 'dividend_prepare') if isinstance(settings, dict) and key in settings)
