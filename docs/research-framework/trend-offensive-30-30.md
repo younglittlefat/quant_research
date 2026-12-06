@@ -34,3 +34,5 @@ TS85-09 只在原规则全仓持有正趋势工业期货 ETF 时，才从合格�
 八份 Rust 订单计划已登记，并绑定至中央趋势合同版本 132。恢复入口首次读取周期时误用旧计划字段，在提交首笔作业前退出。修复后沿原计划恢复，19 项编排回归通过，覆盖真实 Rust 计划的周期位置及周期错配。计划摘要为 `525464fa48e353dfa8d82b246a5f5720ecc5f073039d6cb87788f9199efcc2ad`，工程构建为 `350a9553e667`。[八周期计划索引](<//fnos/backtesting_archive/quant_research/research/research-80d52156f0aa4e979a87fd06c469407a/round86/service-transport-v1.json>)
 
 混合 ETF 股票池的来源核验曾将订单计划 SHA 与策略定义 SHA 直接比较，导致 40 份计划登记后，工作量登记被拒绝。现按冻结的计划 SHA 找回原服务计划，并核对其中的策略及行情引用。原 40 份计划和工作量均已沿原件登记，八个作业已提交；连续账户对应运行 `3cf1f2e1baf84c1c9f5b6ca2c84f6eb5`。[八个运行编号](<//fnos/backtesting_archive/quant_research/research/research-80d52156f0aa4e979a87fd06c469407a/round86/service-runs.json>)
+
+连续账户运行已返回全部五项普通结果，TS86-02 把连续净年化提高至 30.3942%、夏普提高至 1.14253，最大回撤扩大至 37.6162%。TS86-01 连续路径与研究对手相同。TS86-03、04、05 的连续净年化依次为 7.7741%、4.3702%、22.4330%，回撤幅度为 49.3104%、52.6893%、34.2775%。五项均越过 30% 回撤上限。已按此前留存的五个后续假设准备第 87 轮信号；第 86 轮的独立年度、经济解释与中央交付仍沿原任务完成。[第 86 轮服务运行索引](<//fnos/backtesting_archive/quant_research/research/research-80d52156f0aa4e979a87fd06c469407a/round86/service-runs.json>)
