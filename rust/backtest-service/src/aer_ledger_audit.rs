@@ -404,7 +404,7 @@ fn audit_book(input: &Input, declared: Option<&[OrderRequest<'_>]>, formed: bool
         let i = *dates.get(text(row,"trade_date")?).ok_or("aer_audit_calendar")?;
         let j = *codes.get(text(row,"ts_code")?).ok_or("aer_audit_schema")?;
         let shares = integer(row,"shares")?;
-        if shares < i64::from(declared.is_none()) || held.insert((i,j),shares).is_some() { return Err("aer_audit_positions"); }
+        if shares <= 0 || held.insert((i,j),shares).is_some() { return Err("aer_audit_positions"); }
         let mark = mark(i,j)?.valuation_close.ok_or("aer_audit_session")?;
         let value = number(row,"market_value_cny")?;
         checks.close(shares as f64 * mark,value,1e-6)?;
@@ -646,7 +646,9 @@ fn audit_book(input: &Input, declared: Option<&[OrderRequest<'_>]>, formed: bool
         let mut open_nav = previous_cash + expected_receivable + recognized[i];
         for (&j, &shares) in &previous {
             let shares = shares.checked_add(*split_deltas.get(&(i,j)).unwrap_or(&0)).ok_or("aer_audit_positions")?;
-            open_nav += shares as f64 * mark(i,j)?.valuation_open.ok_or("aer_audit_session")?;
+            if shares > 0 {
+                open_nav += shares as f64 * mark(i,j)?.valuation_open.ok_or("aer_audit_session")?;
+            }
         }
         if open_nav <= 0.0 { return Err("aer_audit_financial_mismatch"); }
         checks.close(open_nav,number(row,"open_nav_cny")?,1e-6)?;
@@ -657,6 +659,7 @@ fn audit_book(input: &Input, declared: Option<&[OrderRequest<'_>]>, formed: bool
             for (&(_, j), &change) in split_deltas.range((i, 0)..=(i, usize::MAX)) {
                 if let Some(shares) = opening.get_mut(&j) {
                     *shares = shares.checked_add(change).ok_or("aer_audit_positions")?;
+                    if *shares == 0 { opening.remove(&j); }
                 } else if change != 0 {
                     return Err("aer_audit_positions");
                 }

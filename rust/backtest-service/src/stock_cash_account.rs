@@ -2072,14 +2072,11 @@ fn replay_account<'a>(
                     if input.slippage_bps.is_some() {
                         estimate *= 1.0 - costs.slippage;
                     }
-                    let quantity = shares.min(
-                        (Units {
-                            minimum: 100,
-                            step: 100,
-                            maximum: i64::MAX,
-                        })
-                        .floor(((required + 5.0) / estimate / 100.0).ceil() * 100.0)?,
-                    );
+                    let units = Units::for_symbol(&input.codes[code]);
+                    let step = units.step as f64;
+                    let lots = ((required + 5.0) / estimate / step).ceil();
+                    let requested = units.floor(lots * step)?.max(units.minimum);
+                    let quantity = units.sell(requested, shares);
                     let existing = requests.iter().position(|request| request.code == code);
                     let requested_sale =
                         if existing.is_some_and(|pos| requests[pos].weight == Some(0.0)) {
@@ -2609,9 +2606,7 @@ fn replay_account<'a>(
                 }),
             });
             if let Some(security) = security {
-                if current != 0 {
-                    security.mark = Some(close);
-                }
+                security.mark = (current > 0).then_some(close);
             }
         }
         let security_market_value = market_value;

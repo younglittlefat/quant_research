@@ -789,7 +789,7 @@ fn board_lot_quantity(lots: f64) -> Result<i64> {
 fn affordable_quantity(request: i64, cash: f64, price: f64, fees: Fees) -> Result<i64> {
     let mut quantity = request.min(board_lot_quantity((cash - fees.minimum).max(0.0) / price / 100.0)?);
     while quantity > 0 && quantity as f64 * price + fees.commission(quantity, price) > cash + 1e-9 {
-        quantity -= 100;
+        quantity = (quantity - 100).max(0);
     }
     Ok(quantity)
 }
@@ -1073,14 +1073,8 @@ fn replay_account<'a>(
         for (code, split, ratio) in schedule.splits {
             let before = positions.get(code);
             let after = ratio.apply(before)?;
-            if before != 0 {
-                // The historical account retains a zero position after a floor split.
-                positions
-                    .0
-                    .iter_mut()
-                    .find(|position| position.0 == code)
-                    .unwrap()
-                    .1 = after;
+            if before != after {
+                positions.apply_fill(code, after - before)?;
             }
             book.corporate_action_ledger.push(CorporateAction {
                 trade_date: day,

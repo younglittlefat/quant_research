@@ -34,6 +34,12 @@
 | 分红的登记日或除息日在窗口内，却缺少对应交易会话 | 输入被拒绝。单独将付款日设在周末仍可正常结算 | `dividends_require_record_and_ex_sessions_but_allow_weekend_payment` |
 | 拆股生效日在窗口内，却缺少对应交易会话 | 回放前拒绝该事件，避免撤销拆股前订单的同时遗漏份额调整 | `a_split_inside_the_window_requires_an_effective_session` |
 | 红利账户扣税日有正现金，但不足一分钱 | 账户完成回放，当日扣税为零，应付税款 100 元继续结转 | `subcent_cash_carries_deferred_dividend_tax_into_the_next_session` |
+| ETF 拆分后持有 101 份，现金 10,005 元，以每份 100 元申买 99 份，现金不足以支付全款及费用 | 成交和费用均为零，保留原现金及 101 份持仓。空仓申买也不会产生负持仓 | `unaffordable_formed_etf_odd_lot_cannot_become_a_sale` |
+| ETF 的 100 份持仓按 0.001 缩股，向下取整为零，随后缺报价 | 缩股流水保留，持仓数归零，净值等于现金。目标和订单账表均通过独立审核 | `reverse_split_to_zero_removes_holdings_and_their_quote_requirement` |
+| 股票在 100 元时清仓，之后以 10 元重新买入，当日缺收盘价 | 与首次建仓缺价相同，回放报告估值缺口。独立审核拒绝沿用 100 元旧价产生的虚假浮盈 | `closed_stock_position_cannot_supply_a_stale_mark_on_reentry` |
+| FIRE 为月度提款补现金时，优先卖出的科创板持仓为 298 股，目标补款金额不足 200 股市值 | 首单按该板最低数量卖出并成交 200 股，逐月提款缺口为零，备用金无违约 | `fire_reserve_sale_meets_the_board_minimum_and_funds_withdrawals` |
+
+第三轮四项新增用例均在修复前失败、修复后通过。最终运行默认 Cargo 套件，共 471 项通过、0 项失败、92 项按配置跳过。[原始反例与测试日志归档](../../reports/rust-backtest-migration-20261205/cleanup-recovery.md#第三轮金融反例)
 
 2026-11-06基线33文件、5709物理行。当前研究入口为src/quant_research_signal_runtime/workflow.py，经research batch-*公开命令调用。当前回归执行tests/test_*.py。以下历史阶段工具按所属报告的冻结版本与输入恢复，阶段SHA检查对应当次实验。
 

@@ -1924,8 +1924,11 @@ fn reserve_sales(
         .then_with(|| market.input.codes[left.0].cmp(&market.input.codes[right.0])));
     for (code, shares, _) in holdings {
         let Some(open) = market.input.quotes[index][code].open.filter(|price| positive(*price)) else { continue };
-        let price = open * 0.997 * (1.0 - market.slip());
-        let quantity = shares.min(floor_shares(((required + 5.0) / price / 100.0).ceil() * 100.0, 100)?);
+        let mut price = open * 0.997;
+        if market.input.slippage_bps.is_some() { price *= 1.0 - market.slip(); }
+        let (minimum, step, maximum) = normal_lot(&market.input.codes[code]);
+        let lots = ((required + 5.0) / price / step as f64).ceil();
+        let quantity = floor_shares(lots * step as f64, step)?.clamp(minimum, maximum).min(shares);
         sales.insert(code, quantity);
         let proceeds = if market.input.slippage_bps.is_some() {
             quantity as f64 * price
@@ -2568,6 +2571,8 @@ fn reconcile_positions<'a>(
         if held > 0 {
             last_marks.insert(code, mark);
             holding_count += 1;
+        } else {
+            last_marks.remove(&code);
         }
         total += value;
         pnl += expected_pnl;
@@ -3231,6 +3236,74 @@ mod explicit_order_tests {
         let mut tables = stock_cash_tables::encode_book(&book,true).unwrap();
         audit_tables(&input,tables.len(),|name| checked_parquet_rows(name,
             Bytes::from(tables.remove(name).unwrap()),None),&|_,_,_|false,None).unwrap();
+    }
+
+    #[test]
+    fn closed_stock_position_cannot_supply_a_stale_mark_on_reentry() {
+        let mut account: Value = serde_json::from_str(include_str!("../examples/order-input.json")).unwrap();
+        let days = ["2024-01-02","2024-01-03","2024-01-04","2024-01-05","2024-01-08"];
+        let symbol = "600000.SH";
+        let quote = |p: f64| json!({"open":p,"close":p,"pre_close":p,"volume":100000,
+            "adv20":100000000,"up_limit":p*1.1,"down_limit":p*0.9});
+        account["sessions"] = json!(days);
+        account["start"] = json!(days[1]);
+        account["end"] = json!(days[4]);
+        account["initial_cash"] = json!(20000);
+        account["quotes"] = json!([[quote(100.)],[quote(100.)],[quote(100.)],[quote(10.)],[quote(10.)]]);
+        account["pauses"] = json!({(symbol):days[4]});
+        let orders = [(1,"buy"),(2,"sell"),(4,"buy")].map(|(i,side)| serde_json::from_value::<StrategyOrder>(json!({
+            "trade_date":days[i],"ts_code":symbol,"side":side,"quantity":100,"price":{"rule":"market_open"}
+        })).unwrap());
+        account["quotes"][4][0]["close"] = json!(100.0);
+        let quoted: Input = serde_json::from_value(account.clone()).unwrap();
+        let mut overstated = serde_json::to_value(stock_cash_account::replay_orders(&quoted,&orders).unwrap()).unwrap();
+        overstated["positions"].as_array_mut().unwrap().last_mut().unwrap()["stale_valuation"] = json!(true);
+        account["quotes"][4][0]["close"] = Value::Null;
+        let gap: Input = serde_json::from_value(account).unwrap();
+        for sequence in [&orders[..],&orders[2..]] {
+            assert!(stock_cash_account::replay_orders(&gap,sequence).err().unwrap().to_string()
+                .contains("Unexplained held stock cash quote gap"));
+        }
+        let files = stock_cash_tables::encode_book_rows(&overstated,false).unwrap();
+        assert!(audit_fixture(&gap,&orders,files).unwrap_err().detail.contains("unexplained held valuation gap"));
+    }
+
+    #[test]
+    fn fire_reserve_sale_meets_the_board_minimum_and_funds_withdrawals() {
+        let mut account = two_stock_account(100.);
+        let mut days = vec!["2024-01-30".to_owned(),"2024-01-31".to_owned()];
+        for month in 1..32 {
+            days.push(format!("{}-{:02}-01",2024 + month/12,month%12+1));
+        }
+        account["sessions"] = json!(days);
+        account["start"] = json!(days[1]);
+        account["end"] = json!(days.last());
+        account["initial_cash"] = json!(100000);
+        account["withdrawal"] = json!(true);
+        account["codes"] = json!(["688001.SH","600000.SH"]);
+        account["stocks"] = account["codes"].clone();
+        let quote = |p: f64| json!({"open":p,"close":p,"pre_close":p,"volume":100000,
+            "adv20":100000000,"up_limit":p*1.1,"down_limit":p*0.9});
+        account["quotes"] = json!(vec![json!([quote(200.),quote(100.)]);days.len()]);
+        account["targets"] = json!([
+            {"formation_date":days[0],"ts_code":"688001.SH","target_weight":0.65},
+            {"formation_date":days[0],"ts_code":"600000.SH","target_weight":0.35}
+        ]);
+        let input: Input = serde_json::from_value(account).unwrap();
+        let orders = stock_cash_account::form_orders(&input).unwrap();
+        let book = stock_cash_account::replay_formed_orders(&input,&orders).unwrap();
+        let rows = serde_json::to_value(&book).unwrap();
+        let sale = rows["orders"].as_array().unwrap().iter().find(|o| o["reason"]=="reserve_refill").unwrap();
+        assert_eq!(sale["ts_code"],"688001.SH");
+        assert_eq!(sale["requested_quantity"],-200);
+        assert_eq!(sale["fill_quantity"],-200);
+        for equity in rows["daily_equity"].as_array().unwrap() {
+            assert_eq!(equity["unmet_withdrawal_cny"],0.0);
+            assert_eq!(equity["reserve_breach"],false);
+        }
+        let mut files = stock_cash_tables::encode_book(&book,true).unwrap();
+        audit_tables(&input,files.len(),|name| checked_parquet_rows(name,
+            Bytes::from(files.remove(name).unwrap()),None),&|_,_,_|false,None).unwrap();
     }
 
     #[test]

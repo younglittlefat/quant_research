@@ -293,6 +293,76 @@ fn odd_lot_partial_sale_is_blocked_but_a_full_sale_after_a_split_is_allowed() {
 }
 
 #[test]
+fn unaffordable_formed_etf_odd_lot_cannot_become_a_sale() {
+    let days = ["2024-01-02", "2024-01-03", "2024-01-04"];
+    let quote = json!({"open":100,"close":100,"pre_close":100,"volume":10000});
+    let mut input = split_fixture("1.01","floor_integer");
+    input.sessions = days.map(str::to_owned).to_vec();
+    input.quotes = serde_json::from_value(json!([[quote],[quote],[quote]])).unwrap();
+    input.initial_cash = 20207.0;
+    input.cost_bps = 200;
+    input.execution_lag = 1;
+    input.targets = vec![vec![0.5],vec![1.0],vec![1.0]];
+    input.target_event_dates = days[..2].to_vec().into_iter().map(str::to_owned).collect();
+    let orders = [(days[1],100),(days[2],99)].map(|(trade_date,quantity)| etf_account::OrderRequest {
+        trade_date,ts_code:"A",quantity,limit_price:None,
+    });
+    let book = etf_account::replay_formed_orders(&input,&orders).unwrap();
+    let rows = serde_json::to_value(&book).unwrap();
+    let buy = &rows["order_ledger"][1];
+    assert_eq!(buy["filled_shares"],0);
+    assert_eq!(buy["reason"],"cash_or_lot_constraint");
+    assert_eq!(buy["commission_cny"],0.0);
+    assert_eq!(buy["cash_after"],10005.0);
+    assert_eq!(rows["holding_ledger"][1]["shares"],101);
+
+    let directory = std::env::temp_dir().join(format!("qr-etf-odd-buy-{}",uuid::Uuid::new_v4()));
+    fs::create_dir(&directory).unwrap();
+    let mut refs = json!({});
+    for (name, bytes) in etf_account_tables::encode_order_book(&book).unwrap() {
+        refs[name] = json!({"bytes":bytes.len(),"sha256":wire::sha256(&bytes)});
+        fs::write(directory.join(format!("{name}.parquet")),bytes).unwrap();
+    }
+    let audit = aer_ledger_audit::audit_formed_orders(&input,&orders,&directory,&refs);
+    fs::remove_dir_all(directory).unwrap();
+    audit.unwrap();
+
+    input.initial_cash = 10005.0;
+    let empty = serde_json::to_value(etf_account::replay_formed_orders(&input,&orders[1..]).unwrap()).unwrap();
+    assert_eq!(empty["order_ledger"][0]["filled_shares"],0);
+    assert_eq!(empty["order_ledger"][0]["cash_after"],10005.0);
+    assert!(empty["holding_ledger"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn reverse_split_to_zero_removes_holdings_and_their_quote_requirement() {
+    let mut input = split_fixture("0.001","floor_integer");
+    input.sessions.push("2024-01-05".into());
+    input.allow_decimal_share_actions = true;
+    let missing = serde_json::from_value(json!([{"volume":0}])).unwrap();
+    input.quotes[1] = missing;
+    input.quotes.push(input.quotes[1].clone());
+    input.initial_cash = 2100.0;
+    input.targets = vec![vec![0.5];3];
+    input.target_event_dates = vec![SPLIT_DAYS[0].into()];
+    let orders = [etf_account::OrderRequest {trade_date:SPLIT_DAYS[0],ts_code:"A",quantity:100,limit_price:None}];
+    for submitted in [None,Some(&orders[..])] {
+        let book = match submitted {
+            None => etf_account::replay(&input),
+            Some(orders) => etf_account::replay_orders(&input,orders),
+        }.unwrap();
+        let rows = serde_json::to_value(book).unwrap();
+        assert_eq!(rows["corporate_action_ledger"][0]["shares_delta"],-100);
+        assert_eq!(rows["holding_ledger"].as_array().unwrap().len(),1);
+        for equity in &rows["daily_equity"].as_array().unwrap()[1..] {
+            assert_eq!(equity["position_count"],0);
+            assert_eq!(equity["nav_cny"],equity["cash_cny"]);
+        }
+        audit_split_book(&input,submitted,&rows).unwrap();
+    }
+}
+
+#[test]
 fn historical_etf_rebalance_keeps_an_odd_lot_after_a_split() {
     let mut input = split_fixture("1.5", "floor_integer");
     input.initial_cash = 3500.0;
