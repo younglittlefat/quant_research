@@ -59,6 +59,26 @@ def freeze(path, value):
     return {'sha256': sha256(raw).hexdigest(), 'bytes': len(raw)}
 
 
+def market_input(account, scenario, destination, scopes, files):
+    """Project one shared market adapter and scenario per formation operation."""
+    scope = (account, scenario)
+    if scope in scopes:
+        return scopes[scope], True
+    data = market(account, scenario)
+    raw = canonical_bytes({'schema': 'qr-trend-orders-v1',
+                           'account': dict(data, schema='qr-trend-v2-close-targets-v1', targets={})})
+    digest = sha256(raw).hexdigest()
+    if digest not in files:
+        path = destination / f'input-{digest}.json'
+        with path.open('xb') as handle:
+            handle.write(raw)
+        files[digest] = path, {'sha256': digest, 'bytes': len(raw)}
+    path, reference = files[digest]
+    entry = path, reference, data['sessions'], data['delay']
+    scopes[scope] = entry
+    return entry, False
+
+
 def run_live(binary, path, digest, decide, trace=None):
     last_day = None
     with subprocess.Popen([binary, 'replay-trend-days', path, digest], stdin=subprocess.PIPE,
@@ -151,28 +171,25 @@ def form(execution, archive, binary, destination, *, task, trial):
     destination.mkdir()
     formations = trend_round._formations(destination, formed, verify=False)
     traces, accounts, bindings, stress = {}, [], [], {}
-    inputs = {}
+    input_scopes, inputs = {}, {}
     files = trend_round.computation_files()
     for row in trend_round.matrix(execution, definition):
         role, cohort, scenario = (row[name] for name in ('role', 'cohort', 'scenario'))
         account, targets, _ = formed[role]
         identity = trend_round._identity(scenario, *formed[role], files=files, execution=execution)
-        data = market(account, scenario)
-        wrapper = {'schema': 'qr-trend-orders-v1',
-                   'account': dict(data, schema='qr-trend-v2-close-targets-v1', targets={})}
-        raw = canonical_bytes(wrapper)
-        digest = sha256(raw).hexdigest()
-        if digest not in inputs:
-            path = destination / f'input-{digest}.json'
-            inputs[digest] = path, freeze(path, wrapper)
-        path, input_ref = inputs[digest]
+        (path, input_ref, sessions, delay), reused = market_input(
+            account, scenario, destination, input_scopes, inputs)
+        digest = input_ref['sha256']
         trace = {}
-        with timed('order_stateful_decisions'):
+        with timed('order_stateful_decisions') as counters:
+            if counters is not None:
+                counters['market_input_projected'] = int(not reused)
+                counters['market_input_reused'] = int(reused)
             book = run_live(binary, path, digest, account._decision(targets), trace)
         if cohort == 'cash_start_2026' and scenario == 'normal':
             with timed('order_stress_samples'):
                 stress[role] = stress_orders(book, binary, path, digest, account, targets)
-        orders = standard_orders(trace, data['sessions'], data['delay'])
+        orders = standard_orders(trace, sessions, delay)
         traces[f'{role}/{cohort}/{scenario}'] = trace
         account_identity = {'identity': identity, 'account_id': sha256(canonical_bytes(identity)).hexdigest()}
         accounts.append(dict(row, input_file=path.name, input_sha256=digest, orders=orders,
