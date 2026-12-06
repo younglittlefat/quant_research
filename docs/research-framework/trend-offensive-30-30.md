@@ -11,6 +11,8 @@
 
 八个修复作业的 768 个逻辑资金格均通过逐表核验，涵盖 720 个不同账户身份。达标口径是已暴露历史、普通执行情景。TS88-09 的回撤也深于当前部署参照 `family_mix` 的 24.21%，本轮命中不触发实盘切换。[八个周期的账户核验及未舍入门槛](<//fnos/backtesting_archive/quant_research/research/research-af3f761c0f4346edb98aad5b39f22a04/round88/service-repair/verified-gates.json>)
 
+![同本金连续账户净值与回撤，TS88-09、TS85-09 和工业减仓留现金母策略](../../reports/research-af3f761c0f4346edb98aad5b39f22a04/continuous-nav-drawdown.png)
+
 ## 本次要找的策略
 
 2026-12-06 启动。以 TS85-09 为研究对手，寻找在实盘日线成本代理下同时满足下表四项的趋势策略。以未舍入值判定，等于门槛即通过。每轮至少完整比较五个不同候选，逐一复盘。完成首个命中策略所在轮的账表核验、经济复盘、中央交付和归档回读后停止。未命中则保留结果，据此设计下一轮。
