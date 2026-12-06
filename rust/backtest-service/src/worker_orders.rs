@@ -169,6 +169,8 @@ struct Account {
     legacy: Option<(Arc<Vec<u8>>,Arc<FormationOrderRules>)>,
     formation: Option<Value>,
     id: String,
+    is_alias: bool,
+    remaining_aliases: usize,
 }
 
 // Share immutable market inputs within one preflight, replay or independent audit.
@@ -390,6 +392,15 @@ fn for_each_account(&self, plan: &Value, mut visit: impl FnMut(Account, &Value) 
         .map(|value| value["accounts"].as_object().ok_or_else(invalid)).transpose()?;
     let declared = plan::account_matrix(&plan["accounts"],true)?;
     let bindings = plan["execution"]["accounts"].as_array().filter(|a|a.len()==declared.len()).ok_or_else(invalid)?;
+    let trend_round = plan["execution"]["formation_contract"] == "trend_round";
+    let mut remaining = BTreeMap::new();
+    let mut first_accounts = BTreeMap::<String, (&Value, Option<&Value>)>::new();
+    if trend_round {
+        for binding in bindings {
+            let id = wire::text(&binding["account_identity"], "account_id");
+            *remaining.entry(id).or_insert(0) += 1;
+        }
+    }
     if bindings.iter().any(|binding| binding["account_rule"] == FORMED_STOCK_RULE) &&
         formation.as_ref().is_some_and(|proof| proof["schema"] == "qr-order-stock-formation-v1" &&
         proof["accounts"] != plan["execution"]["accounts"]) {
@@ -431,7 +442,7 @@ fn for_each_account(&self, plan: &Value, mut visit: impl FnMut(Account, &Value) 
             if tuple[2] != input.scenario() {
                 return Err(Error::bad("trend_order_contract_scenario_differs"));
             }
-            if plan["execution"]["formation_contract"] == "trend_round" {
+            if trend_round {
                 let identity = &binding["account_identity"]["identity"];
                 let cost = if input.scenario() == "cost" { 2.0 } else { 1.0 };
                 if identity["cost_policy"] != TREND_COST_POLICY || identity["cost"].as_f64() != Some(cost)
@@ -477,12 +488,31 @@ fn for_each_account(&self, plan: &Value, mut visit: impl FnMut(Account, &Value) 
                 let key = tuple.join("/");
                 let trace = traces.and_then(|rows| rows.get(&key)).ok_or_else(invalid)?;
                 input.validate_formation(&orders, trace)?;
-                Some(trace.clone())
+                Some(trace)
             }
             _ => None,
         };
         let id = account_id(plan,&self.plan_sha256,binding)?;
-        visit(Account { row,input,orders,legacy:formation,formation:trace,id }, binding)?;
+        let mut is_alias = false;
+        let mut remaining_aliases = 0;
+        if trend_round {
+            let count = remaining.get_mut(id.as_str()).ok_or_else(invalid)?;
+            *count -= 1;
+            remaining_aliases = *count;
+            if let Some((original, original_trace)) = first_accounts.get(&id) {
+                // The role is a reporting label. Every input consumed by the
+                // ledger and by its independent audit must still agree.
+                if ["cohort", "scenario", "account_rule", "account_identity", "input_ref", "orders_ref"]
+                    .iter().any(|name| binding[*name] != original[*name]) || trace != *original_trace {
+                    return Err(Error::bad("trend_shared_account_inputs_differ"));
+                }
+                is_alias = true;
+            } else if remaining_aliases > 0 {
+                first_accounts.insert(id.clone(), (binding, trace));
+            }
+        }
+        visit(Account { row, input, orders, legacy:formation, formation:trace.cloned(), id,
+                        is_alias, remaining_aliases }, binding)?;
     }
     Ok(())
 }
@@ -529,7 +559,14 @@ pub(crate) fn replay(plan: &Value, release: &Path, origin: &Value, output: &Path
         || !wire::fields(origin,&["schema","plan_sha256"]) { return Err(invalid()); }
     let prepared = prepare(plan,release,false)?;
     let mut rows = Vec::new();
+    let mut shared_tables = BTreeMap::<String, Map<String, Value>>::new();
     prepared.for_each_account(plan, |account, _| {
+        if account.is_alias {
+            let refs = shared_tables.remove(&account.id).ok_or_else(invalid)?;
+            rows.push(json!({"account":account.row,"computation_id":account.id,"tables":refs}));
+            if account.remaining_aliases > 0 { shared_tables.insert(account.id, refs); }
+            return Ok(());
+        }
         let folder = output.join(&account.id);
         fs::create_dir(&folder).map_err(|_| invalid())?;
         let files = match account.input.as_ref() {
@@ -569,6 +606,7 @@ pub(crate) fn replay(plan: &Value, release: &Path, origin: &Value, output: &Path
         let mut refs = Map::new();
         for (name,bytes) in files { refs.insert(name.to_owned(),create(&folder.join(format!("{name}.parquet")),&bytes)?); }
         rows.push(json!({"account":account.row,"computation_id":account.id,"tables":refs}));
+        if account.remaining_aliases > 0 { shared_tables.insert(account.id, refs); }
         Ok(())
     })?;
     Ok(json!({"schema":"qr-cash-orders-replay-v1","plan_sha256":prepared.plan_sha256,"accounts":rows}))
@@ -623,6 +661,7 @@ pub(crate) fn audit(packet: &Value, release: &Path, source: &Path, destination: 
     }
     let mut rows = rows.iter();
     let trend_round = plan["execution"]["formation_contract"] == "trend_round";
+    let mut shared_trend_books = BTreeMap::<String, (&Map<String, Value>, Value, Value)>::new();
     prepared.for_each_account(plan, |account, binding| {
         let row = rows.next().ok_or_else(invalid)?;
         if row["account"] != account.row || row["computation_id"] != account.id { return Err(invalid()); }
@@ -676,16 +715,28 @@ pub(crate) fn audit(packet: &Value, release: &Path, source: &Path, destination: 
                 checked
             }
             OrderInput::ObservedTrend(input) => {
-                let book = crate::trend_base_readback::decode_book_with_contract(|filename| {
-                    let name = filename.strip_suffix(".parquet").ok_or_else(invalid)?;
-                    let raw = fs::read(source.join(&account.id).join(filename)).map_err(|_| invalid())?;
-                    if refs[name]["sha256"] != wire::sha256(&raw) || refs[name]["bytes"] != raw.len() {
-                        return Err(Error::bad("verified_evidence_changed"));
-                    }
-                    Ok(raw)
-                }, true)?;
-                let checked = input.audit_orders(&account.orders, &book, wire::text(&account.row, "cohort"), account.formation.as_ref())?;
+                let (original_refs, book, checked) = if account.is_alias {
+                    shared_trend_books.remove(&account.id).ok_or_else(invalid)?
+                } else {
+                    let book = crate::trend_base_readback::decode_book_with_contract(|filename| {
+                        let name = filename.strip_suffix(".parquet").ok_or_else(invalid)?;
+                        let raw = fs::read(source.join(&account.id).join(filename)).map_err(|_| invalid())?;
+                        if refs[name]["sha256"] != wire::sha256(&raw) || refs[name]["bytes"] != raw.len() {
+                            return Err(Error::bad("verified_evidence_changed"));
+                        }
+                        Ok(raw)
+                    }, true)?;
+                    let checked = input.audit_orders(&account.orders, &book, wire::text(&account.row, "cohort"),
+                                                     account.formation.as_ref())?;
+                    (refs, book, checked)
+                };
+                if original_refs != refs {
+                    return Err(Error::bad("verified_evidence_changed"));
+                }
                 if let Some(round) = &mut trend_evaluation { round.observe(&account.row, &book, input)?; }
+                if account.remaining_aliases > 0 {
+                    shared_trend_books.insert(account.id.clone(), (refs, book, checked.clone()));
+                }
                 checked
             }
         };
@@ -710,22 +761,26 @@ pub(crate) fn audit(packet: &Value, release: &Path, source: &Path, destination: 
         let mut table_schemas = Map::new();
         for (name, reference) in refs {
             let file = format!("{name}.parquet");
-            files.insert(format!("{relative}/{file}"), reference.clone());
-            if trend_round {
-                let shape = table_schema(&folder.join(&file))?;
-                table_schemas.insert(name.clone(), json!({"file":file,"sha256":reference["sha256"],
-                    "rows":shape["rows"],"columns":shape["columns"]}));
+            if !account.is_alias {
+                files.insert(format!("{relative}/{file}"), reference.clone());
+                if trend_round {
+                    let shape = table_schema(&folder.join(&file))?;
+                    table_schemas.insert(name.clone(), json!({"file":file,"sha256":reference["sha256"],
+                        "rows":shape["rows"],"columns":shape["columns"]}));
+                }
             }
             evidence.push(format!("{relative}/{file}"));
         }
-        let audit_raw = wire::canonical(&audit)?;
-        if stock_contract == Some("dividend_search") {
-            files.insert(format!("{relative}/order_audit.json"), create(&folder.join("order_audit.json"),audit_raw.as_bytes())?);
-            evidence.push(format!("{relative}/order_audit.json"));
-            let summary = stock_round.as_ref().ok_or_else(invalid)?.latest_summary()?;
-            files.insert(format!("{relative}/audit.json"), create(&folder.join("audit.json"),wire::canonical(summary)?.as_bytes())?);
-        } else {
-            files.insert(format!("{relative}/audit.json"), create(&folder.join("audit.json"),audit_raw.as_bytes())?);
+        if !account.is_alias {
+            let audit_raw = wire::canonical(&audit)?;
+            if stock_contract == Some("dividend_search") {
+                files.insert(format!("{relative}/order_audit.json"), create(&folder.join("order_audit.json"),audit_raw.as_bytes())?);
+                evidence.push(format!("{relative}/order_audit.json"));
+                let summary = stock_round.as_ref().ok_or_else(invalid)?.latest_summary()?;
+                files.insert(format!("{relative}/audit.json"), create(&folder.join("audit.json"),wire::canonical(summary)?.as_bytes())?);
+            } else {
+                files.insert(format!("{relative}/audit.json"), create(&folder.join("audit.json"),audit_raw.as_bytes())?);
+            }
         }
         evidence.push(format!("{relative}/audit.json"));
         if trend_round {
@@ -733,8 +788,10 @@ pub(crate) fn audit(packet: &Value, release: &Path, source: &Path, destination: 
             if wire::hash(identity)? != account.id || audit["status"] != "passed" {
                 return Err(Error::bad("trend_order_account_identity_differs"));
             }
-            let manifest = json!({"identity":identity,"audit":audit,"tables":table_schemas});
-            files.insert(format!("{relative}/manifest.json"), create(&folder.join("manifest.json"),wire::canonical(&manifest)?.as_bytes())?);
+            if !account.is_alias {
+                let manifest = json!({"identity":identity,"audit":audit,"tables":table_schemas});
+                files.insert(format!("{relative}/manifest.json"), create(&folder.join("manifest.json"),wire::canonical(&manifest)?.as_bytes())?);
+            }
             evidence.push(format!("{relative}/manifest.json"));
         }
         let mut signed_row = account.row.clone();
@@ -960,6 +1017,156 @@ fn trend_rates(report: &Value) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn trend_order_aliases_share_one_audited_book_and_keep_every_role() {
+        let prefix = "trend-order-aliases";
+        let root = crate::worker_fixture::create(prefix);
+        let archive = root.join("archive");
+        let release = root.join("release");
+        let admissions = release.join("order-admissions");
+        fs::create_dir(&archive).unwrap();
+        fs::create_dir_all(&admissions).unwrap();
+        let archive = archive.canonicalize().unwrap();
+        let write_json = |path: &Path, value: &Value| {
+            create(path, wire::canonical(value).unwrap().as_bytes()).unwrap()
+        };
+        write_json(&release.join("installation.json"), &json!({"environment":"engineering","archive_root":archive}));
+        let put_bytes = |raw: &[u8]| {
+            let sha = wire::sha256(raw);
+            let path = archive.join("quant_research/objects/sha256").join(&sha[..2]).join(&sha[2..4]).join(&sha);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, raw).unwrap();
+            json!({"sha256":sha,"bytes":raw.len()})
+        };
+        let put = |value: &Value| put_bytes(wire::canonical(value).unwrap().as_bytes());
+        let days = ["2024-01-02", "2024-01-03", "2024-01-04", "2024-01-05"];
+        let symbol = "510300.SH";
+        let cohort = "continuous";
+        let quote = json!({"open":4.0,"close":4.0,"high":4.0,"low":4.0,"volume":1000.0,
+            "pre_close":4.0,"observed_open":4.0,"up_limit":4.4,"down_limit":3.6,
+            "valuation_only":false,"opening_halt":false,"full_session_halt":false});
+        let quotes: Map<_, _> = days.iter().map(|day| (day.to_string(), json!({(symbol):quote}))).collect();
+        let input = |delay: usize, bps: u64| json!({"schema":"qr-trend-orders-v1","account":{
+            "schema":"qr-trend-v2-close-targets-v1","sessions":days,"initial_cash":100000.0,"delay":delay,
+            "slippage_bps":bps,"quotes":quotes,"targets":{},"opening_policy":OBSERVED_TREND_RULE}});
+        let roles = ["candidate", "family_mix", "direct_control"];
+        let strategy = put(&json!({"candidate_id":"suite","roles":{"candidate":{},"family_mix":{},"direct_control":{}},
+            "candidates":{"case":"candidate"},"controls":{"case":["direct_control"]}}));
+        let market = put(&json!({"fixture":"market"}));
+        let mut bindings = Vec::new();
+        let mut rows = Vec::new();
+        let mut traces = Map::new();
+        let mut members = Map::new();
+        let mut signal_tables = Map::new();
+        let mut assets = Map::new();
+        let market_input = crate::trend_replay::ObservedOrders::decode(input(1, 25)["account"].clone()).unwrap();
+        let cash_book = market_input.replay_orders(&[], None).unwrap();
+        let formation_tables = crate::trend_base_tables::encode_native_book(&cash_book).unwrap();
+        for role in roles {
+            assets.insert(role.to_owned(), json!([symbol]));
+            let mut files = Map::new();
+            for (label, source) in [("targets", "targets.parquet"), ("receipt", "decisions.parquet")] {
+                let name = format!("{role}-{label}.parquet");
+                let reference = put_bytes(&formation_tables[source]);
+                files.insert(label.to_owned(), json!({"path":format!("formations/{name}"),"sha256":reference["sha256"]}));
+                members.insert(name, reference);
+            }
+            signal_tables.insert(role.to_owned(), json!({"files":files}));
+            let funded = role != "family_mix";
+            for (scenario, delay, bps, cost) in [("normal", 1, 25, 1.0), ("cost", 1, 50, 2.0), ("delay", 2, 25, 1.0)] {
+                let row = json!({"role":role,"cohort":cohort,"scenario":scenario});
+                let orders = if funded { json!([{"trade_date":days[delay],"ts_code":symbol,"side":"buy","quantity":100,
+                    "price":{"rule":"market_open"}}]) } else { json!([]) };
+                let mut trace = Map::new();
+                for (i, day) in days[..days.len()-1].iter().enumerate() {
+                    let buy = i == 0 && funded;
+                    let targets = if buy { json!({(symbol):{"target_weight":0.2}}) } else { json!({}) };
+                    let orders = if buy { json!([{"symbol":symbol,"action":"buy","shares":100}]) } else { json!([]) };
+                    trace.insert(day.to_string(), json!({"target_order":if buy {vec![symbol]} else {vec![]},
+                        "decision":{"decision_date":day,"decision_model":"fixture",
+                            "target_portfolio":{"target_positions":targets},"orders":orders}}));
+                }
+                let identity = json!({"funded":funded,"cost_policy":TREND_COST_POLICY,"initial_cash":100000.0,
+                    "withdrawal":false,"delay":delay,"slippage_bps":bps,"cost":cost});
+                traces.insert(format!("{role}/{cohort}/{scenario}"), Value::Object(trace));
+                let mut binding = row.clone();
+                binding["account_rule"] = json!(OBSERVED_TREND_RULE);
+                binding["input_ref"] = put(&input(delay, bps));
+                binding["orders_ref"] = put(&orders);
+                binding["account_identity"] = json!({"identity":identity,"account_id":wire::hash(&identity).unwrap()});
+                rows.push(row);
+                bindings.push(binding);
+            }
+        }
+        let formation = json!({"schema":"qr-order-formation-v1","accounts":traces,
+            "members":members,"signal_tables":signal_tables,"evaluation_inputs":{"assets":assets,
+                "attribution_unavailable":"synthetic fixture","opening_policy":OBSERVED_TREND_RULE}});
+        let make_plan = |bindings: &[Value], formation: &Value| {
+            let admission = json!({"schema":"qr-research-order-admission-v2","trial_id":"shared-orders","task_id":"task",
+                "lane":"trend_following","principal":"research","build_sha256":"c".repeat(64),"accounts":bindings,
+                "strategy_ref":strategy,"market_ref":market,"formation_ref":put(formation),"formation_contract":"trend_round",
+                "clock":{"information_cutoff":days[3],"execution_phase":"open","timezone":"Asia/Shanghai"}});
+            let sha = wire::hash(&admission).unwrap();
+            let path = admissions.join(format!("{sha}.json"));
+            let reference = write_json(&path, &admission);
+            json!({"schema":"qr-backtest-plan-v1","trial_id":"shared-orders","task_id":"task","lane":"trend_following",
+                "definition_sha256":"a".repeat(64),"plan_revision":"b".repeat(64),"build_sha256":"c".repeat(64),
+                "principals":["research"],"runner":"historical","execution":{"schema":SCHEMA,"accounts":bindings,
+                    "formation_contract":"trend_round","admission_ref":reference},"accounts":rows,"disclosure":"owner"})
+        };
+        let plan = make_plan(&bindings, &formation);
+        let origin = preflight(&plan, &release).unwrap();
+        for damage_receipt in [true, false] {
+            let work = root.join(format!("audit-{damage_receipt}"));
+            let source = work.join("accounts");
+            fs::create_dir_all(&source).unwrap();
+            let mut receipt = replay(&plan, &release, &origin, &source).unwrap();
+            assert_eq!(source.read_dir().unwrap().count(), 6);
+            assert_eq!(receipt["accounts"].as_array().unwrap().len(), 9);
+            for i in 0..3 {
+                assert_eq!(receipt["accounts"][i]["computation_id"], receipt["accounts"][i+6]["computation_id"]);
+                assert_eq!(receipt["accounts"][i]["tables"], receipt["accounts"][i+6]["tables"]);
+            }
+            if damage_receipt {
+                receipt["accounts"][6]["tables"]["daily_equity"]["sha256"] = json!("f".repeat(64));
+            }
+            let packet = json!({"plan":plan,"origin":origin,"replay_receipt":receipt});
+            let audited = audit(&packet, &release, &source, &work);
+            if damage_receipt {
+                assert_eq!(audited.unwrap_err().code, "verified_evidence_changed");
+                continue;
+            }
+            let (report, files) = audited.unwrap();
+            check_delivery(&plan, &report, &files).unwrap();
+            assert_eq!(report["accounts"].as_array().unwrap().len(), 9);
+            assert_eq!(report["account_audits"].as_array().unwrap().len(), 9);
+            assert_eq!(report["evaluation"]["activity"].as_object().unwrap().len(), 9);
+            for i in 0..3 {
+                assert_eq!(report["accounts"][i]["evidence"], report["accounts"][i+6]["evidence"]);
+                assert_eq!(report["account_audits"][i]["audit"], report["account_audits"][i+6]["audit"]);
+            }
+            assert_eq!(report["evaluation"]["comparisons"]["case"]["direct_control/normal"]["annual_return_gap"], 0.0);
+        }
+        let mut changed_input = input(1, 25);
+        changed_input["account"]["quotes"][days[1]][symbol]["volume"] = json!(1100.0);
+        let mut changed_bindings = bindings.clone();
+        changed_bindings[6]["input_ref"] = put(&changed_input);
+        let changed = make_plan(&changed_bindings, &formation);
+        assert_eq!(preflight(&changed, &release).unwrap_err().code, "trend_shared_account_inputs_differ");
+        changed_bindings = bindings.clone();
+        changed_bindings[6]["orders_ref"] = put(&json!([{"trade_date":days[1],"ts_code":symbol,"side":"buy",
+            "quantity":200,"price":{"rule":"market_open"}}]));
+        let mut changed_orders = formation.clone();
+        changed_orders["accounts"]["direct_control/continuous/normal"][days[0]]["decision"]["orders"][0]["shares"] = json!(200);
+        let changed = make_plan(&changed_bindings, &changed_orders);
+        assert_eq!(preflight(&changed, &release).unwrap_err().code, "trend_shared_account_inputs_differ");
+        let mut changed_trace = formation.clone();
+        changed_trace["accounts"]["direct_control/continuous/normal"][days[0]]["decision"]["decision_model"] = json!("changed");
+        let changed = make_plan(&bindings, &changed_trace);
+        assert_eq!(preflight(&changed, &release).unwrap_err().code, "trend_shared_account_inputs_differ");
+        crate::worker_fixture::cleanup(&root, prefix);
+    }
 
     #[test]
     fn new_admissions_require_formation_files_even_if_every_reference_is_dropped() {
