@@ -83,6 +83,45 @@ def test_signed_single_etf_roles_bind_both_complete_source_domains(tmp_path, old
     assert len(matched['control:passive8:normal']) == 11
 
 
+@pytest.mark.parametrize('changed', [None, 'definition_ref', 'runtime_ref', 'plan_sha256'])
+def test_rust_suite_reads_the_frozen_financial_source_contract(tmp_path, changed):
+    from quant_research_backtest_service.protocol import canonical_bytes
+
+    spec, conditions = _contract(tmp_path)
+    plan = json.loads(Path(spec['plan_ref']['path']).read_bytes())
+    plan['lane'] = 'trend_following'
+    config = plan['delivery_contract']['base_provider']['config']
+    definition_path = Path(config['definition_ref']['path'])
+    definition = json.loads(definition_path.read_bytes())
+    definition['task_id'] = 'fixture-task'
+    config['definition_ref'] = _ref(definition_path, definition)
+    financial = {key: {name: config[key][name] for name in ('sha256', 'bytes')}
+                 for key in ('definition_ref', 'runtime_ref')}
+    if changed in financial:
+        financial[changed]['sha256'] = 'f' * 64
+    service = {'runner': 'historical', 'trial_id': 'fixture-trial', 'task_id': definition['task_id'],
+               'lane': plan['lane'], 'definition_sha256': 'a' * 64, 'build_sha256': 'b' * 64,
+               'execution': {'schema': 'qr-cash-orders-v1', 'formation_contract': 'trend_round',
+                             'admission_ref': {'sha256': 'c' * 64}, 'source_execution': {
+                                 'schema': 'trend_round_v1', **financial}}}
+    service_path = tmp_path/'rust-plan.json'
+    raw = canonical_bytes(service)
+    service_path.write_bytes(raw)
+    digest = canonical_hash(service)
+    assert sha256(raw).hexdigest() == digest
+    _ref(tmp_path/'service-transport-v1.json', {'plan_refs': {'continuous': {
+        'path': str(service_path), 'sha256': digest, 'bytes': len(raw)}}})
+    plan['signed_suite'].update({key: service[key] for key in ('trial_id', 'definition_sha256', 'build_sha256')},
+                                plan_sha256='d' * 64 if changed == 'plan_sha256' else digest)
+    spec.update(plan_ref=_ref(tmp_path/'rust-campaign.json', plan), campaign_id=canonical_hash(plan))
+
+    if changed:
+        with pytest.raises(EvidenceError, match='single-ETF frozen plan, runtime or definition differs'):
+            execution_sources(spec, conditions, tmp_path)
+    else:
+        assert set(execution_sources(spec, conditions, tmp_path)) == set(conditions)
+
+
 @pytest.mark.parametrize('role,field,change', [
     ('candidate:normal', 'execution_sources', {'quotes': 'wrong'}),
     ('control:cash:normal', 'execution_sources', {'quotes': 'wrong'}),

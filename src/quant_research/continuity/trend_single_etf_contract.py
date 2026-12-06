@@ -1,8 +1,36 @@
 """Frozen source-domain proof for the optional single-ETF trend extension."""
 
+from pathlib import Path
+
 from .contracts import require, verify_ref
 from ..adapters.storage import read_json
 from ..core.experiment import canonical_hash
+
+
+def _strategy_matches(plan, definition, definition_ref, runtime_ref, workspace):
+    suite = plan['signed_suite']
+    if suite['definition_sha256'] == definition_ref['sha256']:
+        return True
+
+    from quant_research_backtest_service.trend_order_contract import financial_execution, strategy_digest
+    from .provider_binding import _signed_read
+
+    # The study's transport locates the receipt plan. The campaign's frozen
+    # digest authenticates the plan independently of that locator.
+    transport = Path(workspace) / Path(definition_ref['path']).with_name('service-transport-v1.json')
+    refs = [ref for ref in read_json(transport)['plan_refs'].values()
+            if ref['sha256'] == suite['plan_sha256']]
+    if len(refs) != 1:
+        return False
+    service = _signed_read(refs[0], workspace)
+    if (service.get('runner') != 'historical' or canonical_hash(service) != suite['plan_sha256'] or
+            service['task_id'] != definition['task_id'] or service['lane'] != plan['lane'] or
+            any(service[key] != suite[key] for key in ('trial_id', 'definition_sha256', 'build_sha256'))):
+        return False
+    execution = financial_execution(service)
+    return (strategy_digest(service) == definition_ref['sha256'] and
+            all(execution[key] == {name: ref[name] for name in ('sha256', 'bytes')}
+                for key, ref in (('definition_ref', definition_ref), ('runtime_ref', runtime_ref))))
 
 
 def execution_sources(spec, conditions, workspace):
@@ -37,7 +65,7 @@ def execution_sources(spec, conditions, workspace):
     growth_refs = trend_growth_sources.source_refs(runtime, definition)
     industry = is_industry_pool(definition, runtime)
     require(canonical_hash(plan) == spec.get('campaign_id') and
-            plan['signed_suite']['definition_sha256'] == definition_ref['sha256'] and
+            _strategy_matches(plan, definition, definition_ref, runtime_ref, workspace or '.') and
             plan['delivery_contract']['mandate_sha256'] == spec.get('mandate_sha256') and
             definition.get('runtime_ref') == {k: runtime_ref[k] for k in ('sha256', 'bytes')} and
             definition.get('source_identity') == canonical_hash(runtime) and
