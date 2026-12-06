@@ -76,16 +76,17 @@ def _metal_equity_handoff(state, day, *, adjust_market):
     history = _window(state, day, (METAL, FUTURE_METAL, CSI300), 83)
     if history is None:
         return incumbent, facts
-    stock, commodity, market = np.diff(np.log(history.to_numpy()), axis=0).T
+    prices = history.to_numpy()
+    stock, commodity, market = np.log(prices[1:] / prices[:-1]).T
     relative = stock - commodity
     train = market[:63]
+    if train.max() == train.min():
+        return incumbent, facts
     centered = train - train.mean()
     sum_squares = float(centered @ centered)
-    if sum_squares <= 0:
-        return incumbent, facts
     beta = float(centered @ (relative[:63] - relative[:63].mean()) / sum_squares)
     recent_relative = float(relative[63:].sum())
-    recent_market = float(market[63:].sum())
+    recent_market = _score(state, day, 20, CSI300)
     handoff = recent_relative - beta * recent_market if adjust_market else recent_relative
     facts = {**facts, 'market_beta': beta, 'recent_relative': recent_relative,
              'recent_market': recent_market, 'handoff_score': handoff}
@@ -283,9 +284,10 @@ def _commodity_jump(state, day, *, allow_gold):
         history = _window(state, day, (code,), 146)
         if history is None:
             continue
-        returns = np.diff(np.log(history[code].to_numpy()))
+        prices = history[code].to_numpy()
+        returns = np.log(prices[1:] / prices[:-1])
         earlier, recent = returns[:126], returns[126:]
-        if recent.sum() > 0. and recent.max() > max(0., earlier.max()):
+        if prices[-1] > prices[-21] and recent.max() > max(0., earlier.max()):
             transfers[code] = float(incumbent[code]) * .5
     if not transfers:
         return incumbent, facts
