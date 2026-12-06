@@ -8,9 +8,9 @@ from types import SimpleNamespace
 import pandas as pd
 import pytest
 
-from quant_research.adapters.storage import RunStore, read_json, write_json
-from quant_research.continuity import delivery
-from quant_research.core.experiment import canonical_hash
+from quant_research.adapters.storage import RunStore, file_hash, read_json, write_json
+from quant_research.continuity import delivery, session
+from quant_research.core.experiment import EvidenceError, canonical_hash
 
 
 def frozen_account(tmp_path):
@@ -24,6 +24,85 @@ def frozen_account(tmp_path):
             'pairs': {}, 'accounts': {'candidate:normal': {'account_id': aid, 'identity': identity}},
             'sessions': dates, 'required_tables': ['daily_equity'], 'account_root': str(tmp_path)}
     return spec, tmp_path / 'accounts' / aid / 'manifest.json'
+
+
+@pytest.mark.parametrize('state', ['completed', 'partial', 'conflicting_reviews'])
+def test_comparison_only_resolves_review_members_for_recovery_or_conflicts(tmp_path, monkeypatch, state):
+    spec, manifest = frozen_account(tmp_path)
+    result_path = tmp_path/'result.json'
+    spec.update(kind='campaign', campaign_id='plan', comparison_id='comparison', item_id='item',
+                candidate_role='candidate:normal', candidate_accounts=['candidate:normal'],
+                result_path=str(result_path), plan_ref={}, workload_ref={})
+    role = 'candidate:normal'
+    account = {**spec['accounts'][role], 'manifest_sha256': file_hash(manifest)}
+    write_json(result_path, dict(plan_id='plan', item_id='item', delivery_comparison_id='comparison',
+                                status='completed', accounts={role: account}, base_accounts={}))
+    table = manifest.with_name('daily_equity.parquet')
+    account_refs = [session.reference(manifest), session.reference(table)]
+    review_path = tmp_path/'review.json'
+    review = {'comparison_sha256': canonical_hash(spec), 'report_ref': {}, 'evidence_refs': [],
+              'account_refs': account_refs}
+    write_json(review_path, review)
+    row = {'comparison_id': 'comparison', 'status': 'blocked' if state == 'partial' else 'completed',
+           'economic_review_ref': session.reference(review_path), 'result_ref': session.reference(result_path)}
+    rows = [row]
+    if state == 'conflicting_reviews':
+        second = tmp_path/'earlier-review.json'
+        write_json(second, {**review, 'account_refs': [{**account_refs[0], 'sha256': 'f' * 64}, account_refs[1]]})
+        rows.append({**row, 'status': 'blocked', 'economic_review_ref': session.reference(second)})
+    original = Path.resolve
+    resolutions = []
+
+    def resolve(path, *args, **kwargs):
+        if path == table:
+            resolutions.append(path)
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, 'resolve', resolve)
+    observed_refs = []
+
+    def inspect_accounts(spec, *, frozen_refs, **kwargs):
+        observed_refs.append(frozen_refs)
+        return {'complete': True}
+
+    monkeypatch.setattr(delivery, 'inspect_accounts', inspect_accounts)
+    body = {'lane': 'trend_following', 'run_id': 'fixture', 'deliveries': rows}
+    if state == 'conflicting_reviews':
+        with pytest.raises(EvidenceError, match='partial account changed across frozen reviews'):
+            delivery.inspect_comparison(spec, body, {'versions': []}, tmp_path)
+        assert len(resolutions) == 2
+        return
+    observed, eligible, evidence = delivery.inspect_comparison(spec, body, {'versions': []}, tmp_path)
+    assert observed == {'complete': True} and eligible is (state == 'completed')
+    assert all(ref in evidence for ref in account_refs)
+    assert observed_refs[0][role]['manifest_sha256'] == account['manifest_sha256']
+    assert len(resolutions) == (0 if state == 'completed' else 1)
+
+
+def test_central_trend_progress_reuses_read_scope_only_within_one_progress(tmp_path, monkeypatch):
+    from quant_research.adapters import central
+    scopes = []
+    proof_reads = []
+
+    def observe(body, state, workspace, *, store):
+        # The existing service proof consumer uses this operation memo for the
+        # cohort's approved plan and immutable original receipt.
+        memo = session._operation_workloads.get()
+        assert memo is not None and 'cohort' not in memo
+        scopes.append(memo)
+        for _ in range(6):
+            if 'cohort' not in memo:
+                proof_reads.append('cohort')
+                memo['cohort'] = True
+        return {'N': 6, 'M': 6, 'R': 6}
+
+    monkeypatch.setattr(central, '_evidence_read_store', lambda: None)
+    monkeypatch.setattr(delivery, '_progress', observe)
+    body = {'lane': 'trend_following', 'scope': 'research', 'comparisons': []}
+    assert delivery.progress(body, {}, tmp_path, store=object()) == {'N': 6, 'M': 6, 'R': 6}
+    assert delivery.progress(body, {}, tmp_path, store=object()) == {'N': 6, 'M': 6, 'R': 6}
+    assert len(scopes) == 2 and scopes[0] is not scopes[1] and scopes == [{}, {}]
+    assert proof_reads == ['cohort', 'cohort']
 
 
 def test_no_projection_key_keeps_full_validation_without_unused_signature(tmp_path, monkeypatch):

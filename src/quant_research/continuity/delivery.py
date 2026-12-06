@@ -3,7 +3,7 @@ from pathlib import Path
 from stat import FILE_ATTRIBUTE_REPARSE_POINT, S_ISREG
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from copy import deepcopy
 import math
@@ -571,13 +571,17 @@ def inspect_comparison(spec, body, state, workspace, *, loaded_period_plan=None)
     # Preserve earlier partial reviews even after a successful completion.
     # Without a final bundle they recover only the books actually observed.
     reviewed_refs = {}
-    for row in body['deliveries']:
-        if row.get('comparison_id') != spec.get('comparison_id') or not row.get('economic_review_ref'):
-            continue
+    saved_reviews = [row for row in body['deliveries'] if row.get('comparison_id') == spec.get('comparison_id')
+                     and row.get('economic_review_ref')]
+    for row in saved_reviews:
         review = read_json(verify_ref(row['economic_review_ref'], workspace))
         require(review['comparison_sha256'] == canonical_hash(spec), 'attempt review identity changed')
         evidence.extend([row['economic_review_ref'], review['report_ref'],
                          *_review_source_refs(review['evidence_refs'], workspace), *review['account_refs']])
+        # A single review cannot conflict with another attempt, and a sealed
+        # inventory already tells inspect_accounts which manifests to check.
+        if final_refs is not None and len(saved_reviews) == 1:
+            continue
         # Each saved role may repeat all nine physical files of its actual Base.
         # Resolve aliases as before, once per distinct spelling in this review.
         from ..adapters.storage import _parallel
@@ -631,7 +635,10 @@ def account_projections(specs, *, single_root=False):
 
 
 def progress(body, state, workspace, *, store=None):
-    with account_projections(body.get('comparisons', [])):
+    from .session import readonly_session_reads
+    reads = (readonly_session_reads() if store is not None and body.get('lane') == 'trend_following'
+             and body.get('scope') == 'research' else nullcontext())
+    with reads, account_projections(body.get('comparisons', [])):
         return _progress(body, state, workspace, store=store)
 
 
