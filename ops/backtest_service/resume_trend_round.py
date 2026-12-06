@@ -29,14 +29,18 @@ from quant_research_backtest_service.trend_order_contract import financial_execu
 COHORTS = publication.COHORT_ORDER
 
 
-def service_runs(task_id, plans, jobs, submit=None):
+def service_runs(task_id, plans, jobs, submit=None, *, repair_sha=None):
     """MySQL's existing principal/key unique constraint survives a lost HTTP response."""
     requests = {}
     for cohort in COHORTS:
         plan = plans[cohort]
         require(plan['task_id'] == task_id and financial_execution(plan)['cohort'] == cohort, 'trend_service_plan_differs')
+        key = task_id + '-' + cohort.replace('_', '-')
+        if repair_sha is not None:
+            require(re.fullmatch('[0-9a-f]{64}', repair_sha), 'invalid_trend_repair_digest')
+            key = 'repair-' + canonical_hash([task_id, cohort, repair_sha])
         requests[cohort] = dict(trial_id=plan['trial_id'], definition_sha256=plan['definition_sha256'],
-                                idempotency_key=task_id + '-' + cohort.replace('_', '-'))
+                                idempotency_key=key)
     saved = jobs.find_submissions('research', (r['idempotency_key'] for r in requests.values()))
 
     def checked(cohort, job):
@@ -65,7 +69,7 @@ def service_runs(task_id, plans, jobs, submit=None):
     return result
 
 
-def wait_for_service(task_id, plans, jobs, states):
+def wait_for_service(task_id, plans, jobs, states, *, repair_sha=None):
     ids = {row['run_id'] for row in states.values()}
     while any(row['state'] in ACTIVE for row in states.values()) and not any(
             row['state'] in FAILED for row in states.values()):
@@ -74,7 +78,7 @@ def wait_for_service(task_id, plans, jobs, states):
         require(set(brief) == ids and set(brief.values()) <= {*ACTIVE, *FAILED, 'succeeded'},
                 'trend_polled_suite_differs')
         if all(state == 'succeeded' for state in brief.values()) or any(state in FAILED for state in brief.values()):
-            states = service_runs(task_id, plans, jobs)
+            states = service_runs(task_id, plans, jobs, repair_sha=repair_sha)
             require(all(row.get('run_id') in ids for row in states.values()), 'trend_polled_run_differs')
     return states
 
@@ -88,6 +92,10 @@ def delivered_suites(ledger, task, folder):
     require(len(versions) == 1, 'trend_delivered_mandate_unavailable')
     mandate = versions[0]['mandate']
     transport, plans, runtime, definition = _signed_service_scope(task, mandate, ledger.workspace)
+    effective = plans
+    if task.get('signed_service_repair'):
+        from quant_research.continuity.provider_binding import _signed_service_execution_scope
+        transport, effective, _, _ = _signed_service_execution_scope(task, mandate, ledger.workspace)
     expected = len(definition['candidates']) * len(COHORTS)
     comparisons = [spec for spec in task['comparisons'] if spec.get('kind') == 'campaign']
     deliveries = {row['comparison_id']: row for row in task['deliveries']
@@ -117,7 +125,7 @@ def delivered_suites(ledger, task, folder):
         signed = group[0][4]['signed_service']
         require(all(row[4]['signed_service'] == signed for row in group),
                 'trend_delivered_suite_differs:' + cohort)
-        manifest, bundle_path = publication._review_attestation(signed, ledger.workspace, transport, plans[cohort])
+        manifest, bundle_path = publication._review_attestation(signed, ledger.workspace, transport, effective[cohort])
         claims = {(a['role'], a['cohort'], a['scenario']): a for a in manifest['accounts']}
         require(run_id_valid(manifest['run_id']) and len(claims) == len(manifest['accounts']) == len(plans[cohort]['accounts'])
                 and set(claims) == {(a['role'], a['cohort'], a['scenario']) for a in plans[cohort]['accounts']},
@@ -274,7 +282,13 @@ def _advance(ledger, args, research_root, task):
     with ledger.store.connection() as connection, connection.cursor() as cursor:
         state, _, _ = ledger._read(cursor)
     mandate = ledger.mandate(state)
-    transport, plans, _, definition = _signed_service_scope(task, mandate, ledger.workspace)
+    repair = task.get('signed_service_repair')
+    repair_sha = repair['transport_ref']['sha256'] if repair else None
+    if repair:
+        from quant_research.continuity.provider_binding import _signed_service_execution_scope
+        transport, plans, _, definition = _signed_service_execution_scope(task, mandate, ledger.workspace)
+    else:
+        transport, plans, _, definition = _signed_service_scope(task, mandate, ledger.workspace)
     config = mandate['benchmarks'][mandate['target']]['config']
     definition_path = verify_ref(config['definition_ref'], ledger.workspace)
     runtime_path = verify_ref(config['runtime_ref'], ledger.workspace)
@@ -307,7 +321,7 @@ def _advance(ledger, args, research_root, task):
         with client_stage(study, 'closeout'):
             receipt = _closeout(ledger, study, task['run_id'], args.closeout)
         return dict(stage='completed', cohorts=suites, result_ref=receipt['result_ref'])
-    states = service_runs(task['run_id'], plans, jobs)
+    states = service_runs(task['run_id'], plans, jobs, repair_sha=repair_sha)
     if len(campaigns) < count:
         require(all(row['state'] == 'unsubmitted' for row in states.values()), 'trend_job_before_freeze')
         if not args.apply:
@@ -338,15 +352,16 @@ def _advance(ledger, args, research_root, task):
     if any(row['state'] == 'unsubmitted' for row in states.values()):
         with client_stage(study, 'submission'):
             states = service_runs(task['run_id'], plans, jobs,
-                                  lambda build, request: _submit(args.instance, build, request))
+                                  lambda build, request: _submit(args.instance, build, request), repair_sha=repair_sha)
     if all(row.get('run_id') for row in states.values()):
         runs = {cohort: row['run_id'] for cohort, row in states.items()}
-        RunStore(study).freeze('service-runs.json', runs)
-        publication._archive_files(ledger.store, [study/'service-runs.json'])
+        index = f'service-runs-{repair_sha}.json' if repair else 'service-runs.json'
+        RunStore(study).freeze(index, runs)
+        publication._archive_files(ledger.store, [study/index])
     if not args.no_wait and all(row['state'] not in FAILED for row in states.values()) and any(
             row['state'] in ACTIVE for row in states.values()):
         with client_stage(study, 'service-wait'):
-            states = wait_for_service(task['run_id'], plans, jobs, states)
+            states = wait_for_service(task['run_id'], plans, jobs, states, repair_sha=repair_sha)
     if any(row['state'] in FAILED for row in states.values()):
         return dict(stage='service_failed', cohorts=states)
     if not all(row['state'] == 'succeeded' for row in states.values()):
@@ -421,9 +436,12 @@ def main():
     parser.add_argument('--review-output', type=Path, help='Optional immutable numeric review JSON inside the study')
     parser.add_argument('--analysis', type=Path, help='Researcher-authored economic analysis by comparison')
     parser.add_argument('--closeout', type=Path, help='Researcher-authored conclusion and evidence references')
+    parser.add_argument('--repair-transport', type=Path,
+                        help='Register the readmitted Rust plans for a failed frozen study before dispatch')
     parser.add_argument('--apply', action='store_true', help='Advance the named active task')
     parser.add_argument('--no-wait', action='store_true', help='Return immediately if service jobs are in progress')
     args = parser.parse_args()
+    require(args.repair_transport is None or args.apply, 'trend_repair_registration_needs_apply')
     require(re.fullmatch(r'research-[0-9a-f]{32}', args.task_id), 'trend_review_invalid_task_id')
     store = CentralStore() if args.apply else ReadCatalog()
     ledger = MySQLResearchLedger(publication.LANE, workspace=publication.WORKSPACE, store=store)
@@ -431,6 +449,14 @@ def main():
     root = (store.archive_root/'quant_research'/'research').resolve()
     if args.apply:
         with _operator(store, args.task_id):
+            if args.repair_transport is not None:
+                from quant_research.continuity.session import register_signed_service_repair
+                _restore_pointer(ledger, args.task_id)
+                task = _current(ledger, args.task_id)
+                study = publication.comparison_folder(task, root).parent
+                register_signed_service_repair(ledger, transport_ref=reference(args.repair_transport.resolve()),
+                    original_runs_ref=reference(study/'service-runs.json'),
+                    reason='Rust replay failed creating the same physical account directory for a second role')
             result = run(ledger, args, root)
     else:
         result = run(ledger, args, root)

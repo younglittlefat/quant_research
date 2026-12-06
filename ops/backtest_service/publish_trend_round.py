@@ -756,15 +756,19 @@ def _registered_rows(ledger, folder, *, task=None, state=None):
             len(rows) == len(inventory) * len(COHORT_ORDER),
             'trend_review_comparison_inventory_incomplete')
     transport, approved, _, _ = _signed_service_scope(task, mandate, ledger.workspace)
+    frozen = approved
+    if task.get('signed_service_repair'):
+        from quant_research.continuity.provider_binding import _signed_service_execution_scope
+        transport, approved, _, _ = _signed_service_execution_scope(task, mandate, ledger.workspace)
     for row in rows:
-        service_plan = approved[row['cohort']]
+        service_plan = frozen[row['cohort']]
         suite = row['plan']['signed_suite']
         require(suite['trial_id'] == service_plan['trial_id'] and
                 suite['plan_sha256'] == canonical_hash(service_plan) and
                 suite['definition_sha256'] == service_plan['definition_sha256'] and
                 suite['build_sha256'] == service_plan['build_sha256'],
                 'trend_review_unapproved_service_plan')
-        row['service_plan'] = service_plan
+        row['service_plan'] = approved[row['cohort']]
     return rows, mandate, transport, approved
 
 
@@ -852,11 +856,13 @@ def _publish_frozen_rows(ledger, archive, release, runtime_path, definition_path
             'trend_publish_candidate_inventory_differs')
     if for_collect:
         from quant_research.continuity.provider_binding import _signed_service_spec
+        frozen = (_signed_service_scope(task, mandate, ledger.workspace)[1]
+                  if task.get('signed_service_repair') else approved)
         require(all(plan['accounts'] == matrix(financial_execution(plan), definition) for plan in approved.values()),
                 'trend_service_plan_matrix_differs')
         for row in rows:
             cohort, *_ = _signed_service_spec(row['spec'], mandate, ledger.workspace,
-                                              approved, runtime, definition)
+                                              frozen, runtime, definition)
             require(cohort == row['cohort'], 'trend_collect_native_cohort_differs')
     for row in rows:
         role = row['plan']['signed_suite']['candidate_role']
@@ -866,8 +872,6 @@ def _publish_frozen_rows(ledger, archive, release, runtime_path, definition_path
                 and row['plan']['experiments'] == [definition['experiments'][role]]
                 and row['plan']['classification'] == definition['classifications'][item_id]
                 and row['plan']['code_files'] == row['workload']['computation_files'] == files
-                and row['plan']['signed_suite']['plan_sha256'] ==
-                    canonical_hash(approved[row['cohort']])
                 and set(controls[item_id]) <= set(definition['roles']),
                 'trend_publish_registered_plan_differs_from_frozen_definition')
         _base_provider_is_frozen(row['plan']['delivery_contract'], files,

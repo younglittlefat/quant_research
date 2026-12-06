@@ -53,6 +53,26 @@ def test_submit_crash_recovers_exact_original_runs_without_local_marker(queue):
     assert runner.service_runs(task, plans, jobs, submit) == resumed
 
 
+def test_repair_uses_separate_stable_keys_after_failed_submissions(queue):
+    task, plans, rows, jobs, submit = queue
+    first = runner.service_runs(task, plans, jobs, submit)
+    for row in rows.values():
+        row.update(state='replay_failed', failure='invalid_cash_orders_contract')
+    repair_sha = 'a' * 64
+    def repaired_submit(build, request):
+        cohort = request['trial_id'][2:]
+        old = rows[task + '-' + cohort.replace('_', '-')]
+        key = request['idempotency_key']
+        assert key not in rows
+        rows[key] = {**old, 'run_id': f'{len(rows) + 1:032x}', 'state': 'queued',
+                     'failure': None, 'request_sha256': canonical_hash(request)}
+        return rows[key]
+    repaired = runner.service_runs(task, plans, jobs, repaired_submit, repair_sha=repair_sha)
+    assert repaired == runner.service_runs(task, plans, jobs, repaired_submit, repair_sha=repair_sha)
+    assert all(first[k]['run_id'] != repaired[k]['run_id'] for k in repaired)
+    assert all(row['state'] == 'replay_failed' for row in runner.service_runs(task, plans, jobs).values())
+
+
 def test_rust_order_submission_uses_its_bound_financial_cohort(queue):
     task, plans, rows, jobs, submit = queue
     for cohort, plan in plans.items():
