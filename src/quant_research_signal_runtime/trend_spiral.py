@@ -37,7 +37,7 @@ from quant_research_signals import trend_eight_universe as eight_universe
 from quant_research_signals import trend_global_rotation, trend_global_breakout, trend_global_equity_budget
 from quant_research_signals import trend_offensive, trend_industry_rotation, trend_leadership, trend_growth, trend_macro_offense, trend_mature_industries, trend_listed_industries, trend_drawdown, trend_market_confirmation, trend_opportunity_followup, trend_industrial_opportunity, trend_held_commodity_protection
 from quant_research_signals.model import AdmittedInput, SignalSpec
-from quant_research_signals import trend_conditional_confirmation, trend_offensive_protection
+from quant_research_signals import trend_conditional_confirmation, trend_industrial_risk_allocation, trend_offensive_protection
 from quant_research_signals.trend_orders import execution_policy
 
 
@@ -50,7 +50,8 @@ LISTED_DOMAIN_RULES = (*trend_listed_industries.LISTED_RULES, *trend_drawdown.DR
                        *trend_industrial_opportunity.INDUSTRIAL_OPPORTUNITY_RULES,
                        *trend_held_commodity_protection.HELD_COMMODITY_PROTECTION_RULES,
                        *trend_offensive_protection.OFFENSIVE_PROTECTION_RULES,
-                       *trend_conditional_confirmation.CLOSE_RULES)
+                       *trend_conditional_confirmation.CLOSE_RULES,
+                       *trend_industrial_risk_allocation.RISK_ALLOCATION_RULES)
 COMMON_ROLES = {'t43', 'trend58', 'family_mix', 'passive', 'cash'}
 
 

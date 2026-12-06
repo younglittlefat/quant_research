@@ -9,6 +9,7 @@ import pandas as pd
 from quant_research.core.experiment import canonical_hash
 from quant_research_signal_runtime import trend_spiral as runtime
 from quant_research_signals import trend_conditional_confirmation as rules
+from quant_research_signals import trend_industrial_risk_allocation as industrial_risk
 from quant_research_signals import trend_listed_industries as listed
 from quant_research_signals.trend_growth import GOLD, GROWTH, SP500
 from quant_research_signals.trend_held_commodity_protection import trend_held_commodity_protection
@@ -236,6 +237,9 @@ def test_native_provider_projects_only_open_roles_and_preserves_legacy_targets(t
             observed_hashes[role] = spec.input_hashes['prepared_values']
             uses_open = spec.mechanism in rules.OPEN_RULES
             assert ('observed_adj_factor' in view.values) == (uses_open or role == 'passive8')
+            if spec.mechanism in industrial_risk.RISK_ALLOCATION_RULES:
+                assert view.values['amount'].loc[day, H] == 1000.
+                assert list(view.values['amount'].columns) == list(listed.SYMBOLS)
             if uses_open:
                 assert list(view.values['observed_open'].columns) == list(listed.SYMBOLS)
                 assert view.values['observed_adj_factor'].loc[day, GROWTH] == 2.
@@ -267,10 +271,11 @@ def test_native_provider_projects_only_open_roles_and_preserves_legacy_targets(t
 
     legacy = prepare(roles)
     legacy_hashes = dict(observed_hashes)
-    expanded = prepare({**roles, **{rule.__name__: rule.__name__ for rule in rules.CLOSE_RULES},
+    listed_rules = (*rules.CLOSE_RULES, *industrial_risk.RISK_ALLOCATION_RULES)
+    expanded = prepare({**roles, **{rule.__name__: rule.__name__ for rule in listed_rules},
                         'followthrough': rules.trend_overseas_open_followthrough.__name__,
                         'positive_open_control': rules.trend_overseas_positive_open_control.__name__})
-    for rule in rules.CLOSE_RULES:
+    for rule in listed_rules:
         assert observed_hashes[rule.__name__] == legacy_hashes['incumbent']
         assert expanded[rule.__name__][2]['decisions'].equals(values['decision_dates'])
     for role in ('candidate', 'incumbent'):

@@ -21,7 +21,7 @@ def _ref(path, value):
     return {'path': str(path), 'sha256': sha256(raw).hexdigest(), 'bytes': len(raw)}
 
 
-def _contract(tmp_path, *, old_mechanism='trend_joint_holding_shortfall', listed_open=False):
+def _contract(tmp_path, *, old_mechanism='trend_joint_holding_shortfall', listed_arm=None):
     original = {name: {'sha256': name[0] * 64} for name in
                 ('quotes', 'events', 'calendar', 'event_proofs')}
     addition = {name: {'sha256': name[-1] * 64} for name in original}
@@ -30,12 +30,12 @@ def _contract(tmp_path, *, old_mechanism='trend_joint_holding_shortfall', listed
                    'manifest_ref': {'sha256': 'a' * 64},
                    'old_prefix_quotes_ref': {'sha256': 'b' * 64},
                    'full_calendar_ref': {'sha256': 'c' * 64}}}
-    item_id = 'TS87-04' if listed_open else 'NEXT-01'
+    item_id = 'NEXT-01'
     definition_market = {'symbols': SYMBOLS}
     market_refs, market_roles = {}, {}
     candidate_mechanism = 'trend_global_class_strength'
     extended_role, extended_mechanism = 'eight_control', 'trend_global_class_equal'
-    if listed_open:
+    if listed_arm:
         from quant_research_signal_runtime import trend_growth_sources, trend_mature_sources
         from quant_research_signals.trend_listed_industries import SYMBOLS as LISTED_SYMBOLS
 
@@ -47,8 +47,11 @@ def _contract(tmp_path, *, old_mechanism='trend_joint_holding_shortfall', listed
                        **{'sector_' + k: v for k, v in sector.items()}}
         definition_market = {'symbols': list(LISTED_SYMBOLS), 'suite_pool': trend_mature_sources.LISTED_POOL}
         market_roles = {**trend_growth_sources.REFERENCES, **trend_mature_sources.references(definition_market)}
-        candidate_mechanism = 'trend_overseas_open_followthrough'
-        extended_role, extended_mechanism = 'open_control', 'trend_overseas_positive_open_control'
+        item_id, candidate_mechanism, extended_mechanism = {
+            'open': ('TS87-04', 'trend_overseas_open_followthrough', 'trend_overseas_positive_open_control'),
+            'amount': ('TS88-05', 'trend_equity_high_amount_repair', 'trend_equity_high_amount_price_control'),
+        }[listed_arm]
+        extended_role = 'listed_control'
     runtime_ref = _ref(tmp_path/'runtime.json', runtime)
     core = {name: ref['sha256'] for name, ref in original.items()}
     extended = {**core, 'eight_manifest': 'a' * 64, 'eight_old_prefix_quotes': 'b' * 64,
@@ -104,16 +107,17 @@ def test_signed_single_etf_roles_bind_both_complete_source_domains(tmp_path, old
     assert len(matched['control:passive8:normal']) == 11
 
 
-@pytest.mark.parametrize('old_domain', [None, 'candidate:normal', 'control:open_control:normal'])
-def test_listed_open_rule_and_control_require_the_complete_market_sources(tmp_path, old_domain):
-    spec, conditions = _contract(tmp_path, listed_open=True)
+@pytest.mark.parametrize('listed_arm', ['open', 'amount'])
+@pytest.mark.parametrize('old_domain', [None, 'candidate:normal', 'control:listed_control:normal'])
+def test_listed_rule_and_control_require_the_complete_market_sources(tmp_path, old_domain, listed_arm):
+    spec, conditions = _contract(tmp_path, listed_arm=listed_arm)
     if old_domain:
         original = conditions['control:old_control:normal']
         conditions[old_domain] = deepcopy(original)
-        if old_domain == 'control:open_control:normal':
+        if old_domain == 'control:listed_control:normal':
             # A coherently altered control plan and account must also fail.
             plan = json.loads(Path(spec['plan_ref']['path']).read_bytes())
-            plan['role_source_identities']['open_control'] = original['sources']
+            plan['role_source_identities']['listed_control'] = original['sources']
             spec.update(plan_ref=_ref(tmp_path/'wrong-listed-plan.json', plan), campaign_id=canonical_hash(plan))
             expected_error = 'single-ETF role sources differ'
         else:
@@ -123,7 +127,7 @@ def test_listed_open_rule_and_control_require_the_complete_market_sources(tmp_pa
         return
 
     matched = execution_sources(spec, conditions, tmp_path)
-    assert matched['candidate:normal'] == matched['control:open_control:normal']
+    assert matched['candidate:normal'] == matched['control:listed_control:normal']
     assert {'eight_quotes', 'growth_quotes', 'growth_sp500_quotes', 'sector_quotes'} <= matched['candidate:normal'].keys()
     assert set(matched['control:old_control:normal']) == {'quotes', 'events', 'calendar', 'event_proofs'}
 
