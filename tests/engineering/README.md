@@ -24,6 +24,7 @@
 
 | 失效场景 | 回归和复测 |
 | --- | --- |
+| 同一周期、同一执行情景共用行情，仍按角色生成整份行情文件 | `tests/test_trend_order_market_input.py` 覆盖本金、周期及情景变化。运行 `python tests/engineering/trend_order_market_input_ab.py STUDY continuous` 可检查每份投影与冻结输入逐字相等，并比较耗时。 |
 | 同一行情只需截止日，仍为每个角色读取和解析整个输入 | `tests/test_formed_research_orders.py` 中的 `test_repeated_trend_roles_parse_only_distinct_market_inputs`。运行 `python tests/engineering/trend_formation_cutoff_timing.py STUDY continuous` 可按旧、新、新、旧复测已冻结输入。 |
 | 多个比较在同一次交付中重复逐文件核验共同的 Base 与控制 | `tests/test_session_workload_operation.py` 覆盖共同文件读数和损坏后的整批拒绝。[原账 A/B 及复现命令](../../reports/trend-delivery-evidence-20261207/README.md) |
 | 查看同一周期三个已完成比较时，多次校验同一服务范围及成功作业 | `tests/test_account_projection_signatures.py` 核验操作内复用、完整账表读取和多份复盘冲突。 |
