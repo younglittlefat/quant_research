@@ -92,20 +92,7 @@ def _hedge(state, day, *, conditional):
     incumbent, winner = _opponent(state, day)
     if winner not in INDUSTRIAL:
         return incumbent, {'trigger': False, 'commodity_parent': winner}
-    candidates = []
-    for code in NONINDUSTRIAL:
-        slow = _score(state, day, 126, code)
-        if slow is None or slow <= 0:
-            continue
-        history = _window(state, day, (winner, code), 63)
-        if history is None:
-            continue
-        returns = np.log(history).diff().iloc[1:]
-        down = returns[winner] < 0
-        if int(down.sum()) < 10:
-            continue
-        conditional_mean = float(returns.loc[down, code].mean())
-        candidates.append((code, conditional_mean, slow))
+    _, candidates = loss_day_hedge_candidates(state, day, winner)
     eligible = [row for row in candidates if row[1] >= 0]
     if not eligible:
         return incumbent, {'trigger': False, 'commodity_parent': winner,
@@ -117,6 +104,36 @@ def _hedge(state, day, *, conditional):
         'trigger': True, 'commodity_parent': winner,
         'common_ready': len(candidates), 'eligible_hedges': len(eligible),
         'selected_hedge': selected}
+
+
+def loss_day_hedge_candidates(state, day, held, *, deepest_half=False):
+    """Return the held asset's loss-day count and each mature partner's scores."""
+    history = _window(state, day, (held,), 63)
+    if history is None:
+        return 0, []
+    held_returns = np.log(history[held]).diff().iloc[1:]
+    losses = held_returns.loc[held_returns.lt(0)]
+    loss_count = len(losses)
+    if loss_count < 10:
+        return loss_count, []
+    # Losses are in market-session order, so stable sorting breaks ties by date.
+    deep_days = (losses.sort_values(kind='stable').index[:(loss_count + 1) // 2]
+                 if deepest_half else None)
+    candidates = []
+    for code in NONINDUSTRIAL:
+        slow = _score(state, day, 126, code)
+        if slow is None or slow <= 0:
+            continue
+        partner = _window(state, day, (code,), 63)
+        if partner is None:
+            continue
+        returns = np.log(partner[code]).diff().iloc[1:]
+        conditional_mean = float(returns.loc[losses.index].mean())
+        scores = (code, conditional_mean, slow)
+        if deep_days is not None:
+            scores += (float(returns.loc[deep_days].mean()),)
+        candidates.append(scores)
+    return loss_count, candidates
 
 
 def trend_commodity_conditional_hedge(values, *, role='candidate', policy_config_sha256='', source_gate_sha256=''):

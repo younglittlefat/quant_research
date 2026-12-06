@@ -9,11 +9,17 @@ from quant_research_signals.trend_market_confirmation import _hedge
 INDUSTRIAL = (FUTURE_METAL, FUTURE_CHEMICAL)
 
 
-def _held_commodity_protection(state, day):
+def held_commodity_parent(state, day):
+    """TS82-05 can enable a commodity hedge only while it targets that Q ETF."""
     incumbent, _, winner, _, _ = metal_equity_decision(state, day)
     positive = _score(state, day, 126, winner) if winner in INDUSTRIAL else None
     actual_q_holding = (winner in INDUSTRIAL and positive is not None and positive > 0
                         and incumbent[winner] == 1.0 and incumbent.sum() == 1.0)
+    return incumbent, winner, actual_q_holding
+
+
+def held_commodity_protection(state, day):
+    incumbent, winner, actual_q_holding = held_commodity_parent(state, day)
     if not actual_q_holding:
         return incumbent, {'actual_q_holding': False, 'hedge_trigger': False,
                            'commodity_parent': winner}
@@ -24,8 +30,12 @@ def _held_commodity_protection(state, day):
                     'selected_hedge': hedge_facts.get('selected_hedge')}
 
 
+def _held_commodity_protection(state, day):
+    return held_commodity_protection(state, day)
+
+
 def trend_held_commodity_protection(values, *, role='candidate', policy_config_sha256='', source_gate_sha256=''):
-    return _run(values, _held_commodity_protection, role=role,
+    return _run(values, held_commodity_protection, role=role,
                 policy_config_sha256=policy_config_sha256,
                 source_gate_sha256=source_gate_sha256)
 

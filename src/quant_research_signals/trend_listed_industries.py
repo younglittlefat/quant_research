@@ -194,11 +194,17 @@ def _cyclical(state, day):
     return winner, parent
 
 
-def _run(values, policy, *, role, policy_config_sha256, source_gate_sha256):
+def calculate_listed_targets(values, policy, *, role, policy_config_sha256, source_gate_sha256):
+    """Calculate targets on the original 29-carrier formation clock."""
     return calculate_prepared_trend_targets(
         values, _prepare, lambda view, state, day: policy(state, day),
         symbols=SYMBOLS, role=role, policy_config_sha256=policy_config_sha256,
         source_gate_sha256=source_gate_sha256)
+
+
+def _run(values, policy, *, role, policy_config_sha256, source_gate_sha256):
+    return calculate_listed_targets(values, policy, role=role, policy_config_sha256=policy_config_sha256,
+                                    source_gate_sha256=source_gate_sha256)
 
 
 def trend_listed_prior_strength(values, *, role='candidate', policy_config_sha256='', source_gate_sha256=''):

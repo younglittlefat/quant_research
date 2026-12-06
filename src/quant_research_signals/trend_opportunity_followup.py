@@ -130,10 +130,11 @@ def trend_held_breakout_cash_control(values, *, role='control', policy_config_sh
                 source_gate_sha256=source_gate_sha256)
 
 
-def _market_participation(state, day, *, require_amount):
+def positive_market_units(state, day):
+    """Mature nine-market and listed-industry units with positive M126 and M20."""
     units = {code: (code,) for code in NINE_SYMBOLS}
     units.update(state['groups'])
-    price_ready, flow_ready = [], []
+    price_ready = []
     for key, group in units.items():
         members = tuple(code for code in group if _score(state, day, 126, code) is not None
                         and _score(state, day, 20, code) is not None)
@@ -143,8 +144,15 @@ def _market_participation(state, day, *, require_amount):
         recent = float(np.mean([_score(state, day, 20, code) for code in members]))
         if slow <= 0 or recent <= 0:
             continue
-        row = (key, members, slow)
-        price_ready.append(row)
+        price_ready.append((key, members, slow))
+    return price_ready
+
+
+def _market_participation(state, day, *, require_amount):
+    price_ready = positive_market_units(state, day)
+    flow_ready = []
+    for row in price_ready:
+        _, members, _ = row
         close = _window(state, day, members, 40)
         amount = state['amount'].loc[:day, list(members)].tail(41)
         if (close is None or len(amount) != 41 or not np.isfinite(amount.to_numpy()).all()
