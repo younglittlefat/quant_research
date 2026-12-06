@@ -16,7 +16,13 @@ if ($env:QR_BACKTEST_RELEASE_NAME) {
     $pointer = Join-Path $serviceRoot "active-release-$env:QR_BACKTEST_INSTANCE.txt"
     $release = (Get-Content -Raw -Encoding utf8 -LiteralPath $pointer).Trim()
 } else {
-    $release = (Get-Content -Raw -Encoding utf8 -LiteralPath (Join-Path $serviceRoot 'active-release.txt')).Trim()
+    $env:PYTHONPATH = (Resolve-Path (Join-Path $PSScriptRoot '../../src')).Path
+    if ($Arguments[0] -eq 'plans') {
+        & D:/miniconda3/envs/backtesting/python.exe -s -B (Join-Path $PSScriptRoot 'routing.py') $serviceRoot list-default @($Arguments | Select-Object -Skip 1)
+        exit $LASTEXITCODE
+    }
+    $release = & D:/miniconda3/envs/backtesting/python.exe -s -B (Join-Path $PSScriptRoot 'routing.py') $serviceRoot @Arguments
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
 $settings = Get-Content -Raw -Encoding utf8 -LiteralPath (Join-Path $release 'installation.json') | ConvertFrom-Json
 if ($Arguments[0] -in @('submit','submit-orders','prepare-orders') -and $env:QR_BACKTEST_EXPECT_SUBMIT_BUILD -and
@@ -55,6 +61,12 @@ if ($null -ne $settings.client_release) {
 $env:PYTHONPATH = $clientSource
 $env:PYTHONUTF8 = '1'
 $python = 'D:/miniconda3/envs/backtesting/python.exe'
+$retiredList = Join-Path $serviceRoot 'retired-python-queues.json'
+$archived = (Test-Path -LiteralPath $retiredList) -and
+    ((Get-Content -Raw -Encoding utf8 -LiteralPath $retiredList | ConvertFrom-Json) -contains $settings.store_prefix)
+if ($archived -and $Arguments[0] -in @('submit','prepare-orders','submit-orders','prepare-dividend')) {
+    throw 'This Python queue is retired. Submit new research via the default Rust order service.'
+}
 if ($Arguments.Count -ge 1 -and $Arguments[0] -eq 'plans') {
     $filters = @($Arguments | Select-Object -Skip 1)
     $native = Join-Path $release 'qr-backtest.exe'
@@ -65,13 +77,18 @@ if ($Arguments.Count -ge 1 -and $Arguments[0] -eq 'plans') {
     }
     exit $LASTEXITCODE
 } elseif (($Arguments.Count -eq 4 -or ($Arguments.Count -eq 5 -and $Arguments[4] -eq '--tables')) -and $Arguments[0] -eq 'verify') {
-    & $python -B (Join-Path $PSScriptRoot 'verify.py') $release @($Arguments | Select-Object -Skip 1)
+    $verifyArgs = @($Arguments | Select-Object -Skip 1)
+    if ($archived) { $verifyArgs += '--archived' }
+    & $python -B (Join-Path $PSScriptRoot 'verify.py') $release @verifyArgs
     exit $LASTEXITCODE
 } elseif ($Arguments.Count -gt 0 -and $Arguments[0] -eq 'prepare-orders') {
     & $python -s -B (Join-Path $PSScriptRoot 'submit_orders.py') --prepare-only @($Arguments | Select-Object -Skip 1)
     exit $LASTEXITCODE
 } elseif ($Arguments.Count -gt 0 -and $Arguments[0] -eq 'submit-orders') {
     & $python -s -B (Join-Path $PSScriptRoot 'submit_orders.py') @($Arguments | Select-Object -Skip 1)
+    exit $LASTEXITCODE
+} elseif ($archived -and $Arguments[0] -in @('status','result')) {
+    & $python -s -B (Join-Path $PSScriptRoot 'legacy_service.py') $release @Arguments
     exit $LASTEXITCODE
 } elseif ($Arguments.Count -gt 0 -and $Arguments[0] -in @('submit','status','result','prepare-dividend')) {
     & $python -s -B -m quant_research.cli backtest @Arguments

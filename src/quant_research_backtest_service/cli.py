@@ -21,7 +21,7 @@ def configure(sub):
     actions = backtest.add_subparsers(dest='action', required=True)
     for action in ('submit', 'status', 'result', 'prepare-dividend'):
         command = actions.add_parser(action)
-        command.add_argument('--url', default=os.environ.get('QR_BACKTEST_URL', 'http://127.0.0.1:8765'))
+        command.add_argument('--url', default=os.environ.get('QR_BACKTEST_URL'))
         if action == 'submit':
             command.add_argument('--trial-id', required=True)
             command.add_argument('--definition-sha256', required=True)
@@ -51,6 +51,21 @@ class _NoRedirect(HTTPRedirectHandler):
 
 
 def _client(args):
+    if args.url is None:
+        client = Path(__file__).resolve().parents[2] / 'ops/backtest_service/client.ps1'
+        base = Path(os.environ.get('LOCALAPPDATA', '.')) / 'QuantResearch/BacktestEngineering'
+        if os.name == 'nt' and client.is_file() and (base / 'active-release-four-lane.txt').is_file():
+            import subprocess
+            argv = [args.action]
+            if args.action == 'submit':
+                argv.extend(['--trial-id', args.trial_id, '--definition-sha256', args.definition_sha256,
+                             '--idempotency-key', args.idempotency_key])
+            elif args.action == 'prepare-dividend':
+                argv.extend(['--definition', str(args.definition)])
+            else:
+                argv.append(args.run_id)
+            return parse_json(subprocess.check_output(['powershell', '-NoProfile', '-File', str(client), *argv]))
+        args.url = 'http://127.0.0.1:8765'
     auth = os.environ.get('QR_BACKTEST_TOKEN')
     if not auth and os.environ.get('QR_BACKTEST_TOKEN_FILE'):
         try:
@@ -118,12 +133,9 @@ def dispatch(args):
         return BacktestAPI._status(jobs.retry(args.run_id))
     if args.action == 'serve':
         require(0 < args.port <= 65535, 'invalid_service_port')
-        prepare = None
-        if 'dividend_prepare' in settings:
-            from .dividend_preparation import DividendPreparation
-            from .worker import runtime_build_sha256
-            prepare = DividendPreparation(settings, registry, archive, runtime_build_sha256())
-        serve(BacktestAPI(jobs, registry, settings['tokens'], prepare_dividend=prepare), args.port)
+        lanes_file = Path(__file__).resolve().parents[1] / 'quant_research/data/rust_order_lanes.json'
+        serve(BacktestAPI(jobs, registry, settings['tokens'], retired_lanes=parse_json(lanes_file.read_bytes())),
+              args.port)
         return None
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
     from quant_research.adapters import placement

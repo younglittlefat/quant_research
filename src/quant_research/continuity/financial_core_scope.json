@@ -183,6 +183,7 @@
     "continuity/models/period_fire_parallel.py",
     "continuity/models/period_fire_pipeline.py",
     "continuity/models/period_fire_reuse.py",
+    "continuity/order_service.py",
     "continuity/owner_lock.py",
     "continuity/process_guard.py",
     "continuity/resource_control.py",

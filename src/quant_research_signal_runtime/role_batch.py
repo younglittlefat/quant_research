@@ -465,6 +465,9 @@ def run(ledger, *, plan_ref, item_ids=None, dry_run=False):
         return {'run_id': body['run_id'], 'status': 'completed', 'dispatched_cohorts': 0,
                 'registered_cohorts': registered, 'candidate_performance': batch_performance.report(perf_timer)}
     require(body['status'] == 'active', 'closed task has incomplete batch')
+    if not dry_run:
+        from quant_research.continuity.order_service import reject_legacy_dispatch
+        reject_legacy_dispatch(ledger)
     state = ledger.status()['state']
     require(ledger.mandate(state) == mandate, 'role batch mandate changed during settlement')
     ledger._preflight(state)

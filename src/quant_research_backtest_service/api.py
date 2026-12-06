@@ -15,7 +15,7 @@ logger = logging.getLogger(__name__)
 
 
 class BacktestAPI:
-    def __init__(self, jobs, registry, token_hashes, *, prepare_dividend=None):
+    def __init__(self, jobs, registry, token_hashes, *, prepare_dividend=None, retired_lanes=()):
         require(isinstance(token_hashes, dict) and token_hashes and all(token(name) and digest(value)
                 for name, value in token_hashes.items()) and len(set(token_hashes.values())) == len(token_hashes),
                 'invalid_authentication_settings')
@@ -23,6 +23,7 @@ class BacktestAPI:
         self.registry = registry
         self.token_hashes = dict(token_hashes)
         self.prepare_dividend = prepare_dividend
+        self.retired_lanes = frozenset(retired_lanes)
 
     def authenticate(self, authorization):
         require(isinstance(authorization, str) and re.fullmatch(r'Bearer [A-Za-z0-9_-]{32,256}', authorization)
@@ -52,6 +53,7 @@ class BacktestAPI:
                 require(existing['request_sha256'] == canonical_hash(body), 'idempotency_conflict', 409)
                 return 200, self._status(existing)
             plan = self.registry.get(body['trial_id'], body['definition_sha256'], principal)
+            require(plan['lane'] not in self.retired_lanes, 'lane_uses_rust_orders', 409)
             job, created = self.jobs.submit(principal, body, canonical_hash(plan), plan['disclosure'])
             return (202 if created else 200), self._status(job)
         parts = endpoint.path.split('/')

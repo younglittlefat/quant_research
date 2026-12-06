@@ -5,6 +5,8 @@ description: Operate the quant-research trend_following lane, including source a
 
 # Trend-following research
 
+New trend accounts use the daily Rust order service. Use the original task and receipt to review an existing round. [Daily submission and historical lookup](../../../ops/backtest_service/README.md#四线日常研究)
+
 For one round or a sustained lane task, first use `../continuous-lane-research/SKILL.md` and its shared task context. Do not start a second independent task clock. A new round uses the user's current scope; dated completed campaigns and their paused state are historical, not a ban on separately authorized new research. This skill supplies only the trend-specific contracts below.
 
 Authorized research subagents use the shared skill’s `gpt-6-sol` / `xhigh` policy; historical model records remain unchanged.

@@ -117,6 +117,11 @@ def dispatch_data(args, ledger, data):
     elif args.action in ['claim','heartbeat','finish','fail']:
         result = getattr(ledger,args.action)(**data)
     elif args.action == 'run':
+        from . import order_service
+        if order_service.uses_orders(ledger):
+            require(set(data) == {'trial_id', 'definition_sha256', 'idempotency_key'},
+                    'Use the admitted Rust order trial_id, definition_sha256 and idempotency_key')
+            return order_service.submit(ledger, **data)
         from .execution import run_trial
         return run_trial(ledger, **data)
     elif args.action == 'learn':

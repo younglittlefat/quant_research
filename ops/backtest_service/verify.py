@@ -51,6 +51,7 @@ def main():
     parser.add_argument("trial_id")
     parser.add_argument("definition_sha256")
     parser.add_argument("--tables", action="store_true", help="Return paths of verified account Parquet tables")
+    parser.add_argument("--archived", action="store_true", help="Read the original queue of a retired Python service")
     args = parser.parse_args()
     root = args.release.resolve(strict=True)
     settings = json.loads((root / "installation.json").read_bytes())
@@ -59,7 +60,11 @@ def main():
     from quant_research.core.experiment import canonical_hash
     from quant_research_backtest_service.cli import dispatch
     from quant_research_backtest_service.protocol import verify_attestation
-    response = dispatch(argparse.Namespace(action="result", run_id=args.run_id, url=f"http://127.0.0.1:{settings['port']}"))
+    if args.archived:
+        from legacy_service import historical_read
+        response = historical_read(root, 'result', args.run_id)
+    else:
+        response = dispatch(argparse.Namespace(action="result", run_id=args.run_id, url=f"http://127.0.0.1:{settings['port']}"))
     claims = response["manifest"]
     settings, plan = approved_release(root, claims["build_sha256"], claims["plan_sha256"], args.trial_id,
                                       args.definition_sha256, claimed_key=claims["key_id"])

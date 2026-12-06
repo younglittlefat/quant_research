@@ -28,6 +28,15 @@ if ($rust) {
     $hostScript = Join-Path $releaseDir 'host.py'
     if (!(Test-Path -LiteralPath $hostScript -PathType Leaf)) { throw 'Installed Python service host is missing.' }
     $arguments = @{ serve = @('-s','-B',$hostScript,$releaseDir,'serve'); worker = @('-s','-B',$hostScript,$releaseDir,'worker') }
+    $serviceBase = Split-Path -Parent (Split-Path -Parent $releaseDir)
+    if (Test-Path -LiteralPath (Join-Path $serviceBase 'active-release-four-lane.txt')) {
+        $retired = Join-Path $serviceBase 'retired-python-queues.json'
+        if ((Test-Path -LiteralPath $retired) -and
+            ((Get-Content -Raw -Encoding utf8 -LiteralPath $retired | ConvertFrom-Json) -contains $settings.store_prefix)) {
+            throw 'This Python queue is retired. Use the daily Rust service for new research.'
+        }
+        $arguments.serve = @('-s','-B',(Join-Path $PSScriptRoot 'legacy_service.py'),$releaseDir,'serve')
+    }
     $runner = Join-Path $releaseDir 'hidden_task_runner.py'
     $hash = (Get-FileHash -LiteralPath $runner -Algorithm SHA256).Hash.ToLowerInvariant()
 }

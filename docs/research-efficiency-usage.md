@@ -1,5 +1,7 @@
 # 研究效率记录与复用操作
 
+趋势、FIRE、AER、红利的新回测使用[四线日常研究入口](../ops/backtest_service/README.md#四线日常研究)。`research run` 提交冻结的 Rust 订单计划，返回运行 ID。历史查询沿原中央交付或旧实例签名读回。
+
 ## 全周期覆盖与历史补证
 
 新研究及获授权历史补证遵守[全 lane 周期规则](research-period-coverage.md)。中央 mandate 绑定 `period_coverage_policy` 后，新 task 收益前用 `research task-period-plan --lane LANE --input plan-ref.json` 冻结官方日历、实际 cutoff、来源、阶段及历史清单。`task-progress` 的 `period_coverage_ready` 另检全期连续和每年独立现金账户，年度切片不能充独立起账。普通新研究仍五候选/全复盘；`task --scope historical_supplement` 只用于授权的旧策略补证，不领取新轮号且必须覆盖全清单。旧任务继续其原合同，缺口不算完成，详见规范。

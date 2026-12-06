@@ -1,6 +1,12 @@
 # 独立回测服务操作入口
 
-这台 Windows 主机提供 **engineering** 环境的回测。HTTP 入口仅监听本机，作业和签名使用独立的 MySQL 表前缀与 NAS 工程归档根。运营方可以把按原合同复核通过的签名结果登记为当前历史结果。新生产研究任务仍按各 lane 的正式合同派发。研究用户有本机管理员权限，本机签名只证明工程来源。
+## 四线日常研究
+
+2026-12-06 起，趋势、FIRE、AER、红利的新账户计算默认由本机 Rust 服务执行，回执保留实际环境 `engineering`。从干净终端调用，无需手选安装。四线旧 Python 服务禁止新计算。其他 lane 沿用各自现役入口。[切换验收](../../reports/rust-backtest-migration-20261205/daily-cutover.md)
+
+1. 沿用所属 lane 的冻结定义、周期、情景、候选和 Base。按下文“冻结研究经通用订单提交”形成并登记矩阵，`prepare-orders` 返回订单计划的 `trial_id` 和 `definition_sha256`。
+2. 活动研究任务用 `python -m quant_research.cli research run --lane LANE --input request.json` 排队。`request.json` 含上述两项以及本次提交的 `idempotency_key`。服务计划须属于当前任务和 lane。已登记计划也可以用下面的 `client.ps1 submit` 提交。提交返回服务运行 ID；成功后验签读表，再沿原评价、经济复盘和中央任务交付流程登记。
+3. 历史查询从中央当前交付的 `result_ref` 开始。旧签结果用原实例或原安装的 `plans`、`status`、`result` 和 `verify RUN TRIAL SHA --tables`。四线独占 Python 端口已关闭，客户端在本机经原身份核对和原 MySQL、NAS 归档读回。旧策略仅在产生新账户时需要订单适配。
 
 ## 研究客户端
 
@@ -23,7 +29,7 @@ Rust 安装的 `plans` 还显示 `rust_route`：`available_for_preflight` 表示
 
 Rust 工程安装另支持 `client.ps1 submit-orders --spec FILE`：研究方一次提交每个角色的订单和行情账户输入，服务冻结内容后沿普通队列核账签发，不要求登记策略名称或 lane。股票策略可先通过 `replay-order-days` 每日取得开盘状态并生成订单，再按输入摘要提交；ETF 目前须提交已形成订单。`verify RUN TRIAL DEFINITION --tables` 在完整验签后按角色返回账表路径。命令、交互及股票和 ETF 示例见 [通用订单入口](../../rust/backtest-service/README.md#构建和检查)。当前范围是日频开盘，提交者提供的行情来源和本地策略时点不由该接口认证；回执不表示正式采用。原有历史计划和旧回执仍使用上面的命令。
 
-本机隔离 Rust 工程服务当前使用 `QR_BACKTEST_RELEASE_NAME=rust-standard-order-research`；新终端按[快速开始](../../rust/backtest-service/README.md#构建和检查)显式选择。现有默认服务与正式研究回执入口保持原样。
+`rust-standard-order-research` 是早期隔离工程安装。日常研究使用 `active-release-four-lane.txt` 选定的安装。显式设置 `QR_BACKTEST_RELEASE_NAME` 或 `QR_BACKTEST_INSTANCE` 会覆盖默认选择。
 
 ### 冻结研究经通用订单提交
 
@@ -33,14 +39,13 @@ Rust 工程安装另支持 `client.ps1 submit-orders --spec FILE`：研究方一
 $env:PYTHONPATH = (Resolve-Path src).Path
 & D:/miniconda3/envs/backtesting/python.exe -s -B -m ops.backtest_service.admit_research_orders `
   --source-release $sourceRelease --trial-id $sourceTrial --definition-sha256 $sourceDefinition `
-  --release $rustRelease --order-trial $orderTrial --output $newOutput
-$env:QR_BACKTEST_RELEASE_NAME = Split-Path -Leaf $rustRelease
+  --order-trial $orderTrial --output $newOutput
 $prepared = & ./ops/backtest_service/client.ps1 prepare-orders --spec (Join-Path $newOutput 'formation/admitted-spec.json') | ConvertFrom-Json
 & ./ops/backtest_service/client.ps1 submit --trial-id $prepared.trial_id --definition-sha256 $prepared.definition_sha256 --idempotency-key $requestKey
 & ./ops/backtest_service/client.ps1 verify $run $prepared.trial_id $prepared.definition_sha256 --tables
 ```
 
-`$sourceRelease` 和 `$rustRelease` 分别为源安装和目标安装的绝对目录。`$newOutput` 是本次形成的新目录，`$run` 取自普通提交的返回值。准备阶段登记不可变计划，随后用返回的订单定义摘要排队。账户身份中的策略定义、历史费用和形成源码仍由原研究合同决定。逐线读回进度见[工程验收](../../reports/rust-backtest-migration-20261205/four-lane-acceptance.md)。
+`$sourceRelease` 是持有冻结输入的安装。`$newOutput` 是本次形成的新目录，`$run` 取自普通提交的返回值。准备阶段登记不可变计划，随后用返回的订单定义摘要排队。账户身份中的策略定义、历史费用和形成源码仍由原研究合同决定。[工程验收](../../reports/rust-backtest-migration-20261205/four-lane-acceptance.md)
 
 新机制的形成程序也可直接将 `qr-formed-research-study-v1` 冻结到源工程安装的 CAS。操作员将上例的 `--trial-id`、`--definition-sha256` 换为 `--formed-study-sha256 $studySha`。该摘要选定整份研究声明，包括以下字段。
 
@@ -71,6 +76,8 @@ $env:PYTHONPATH = (Resolve-Path src).Path
 ```
 
 原生现金账户入口接受已登记的信号定义、历史行情和市场规则快照。首个实现按每次形成时已可见的价格历史对证券排序，生成目标后在后续交易时段下单。准入的公司行动、券商有效期、交易单位和资料边界由账户配置及代码实际验证。历史兼容入口可从已核验的冻结信号重放账户；回执报告实际重算的层级。
+
+以下旧版 Python 模板和实例操作保留用于追溯冻结合同。涉及四线的 Python 提交、准入和启动示例仅供查阅。
 
 ### 用同一市场模板试验一个新信号
 
@@ -223,7 +230,7 @@ python ops/backtest_service/publish_dividend_search.py publish --session $sessio
 
 ### A 股现金分红的双 ETF 核心与卫星试验
 
-**研究 agent 直接使用已有的 `reserves` 共享实例。** 研究方可以从五种已准入机制中选择候选，设定核心权重，按下方示例写入 JSON。普通客户端会在这个实例校验并登记冻结定义。实例使用原端口 18778。[实际验收与逐账户比较](../../reports/dividend-core-satellite-20261201/README.md#后续研究如何运行)
+以下记录保留旧版红利核心卫星模板、计划和回执的来源。共享实例 `reserves` 的红利计算和准备接口已关闭；新订单按文首“四线日常研究”登记。旧模板及字段可用于恢复历史合同。
 
 五个 DCS 候选各有被动和机制对照。每个试验包含八个独立账户窗口及四个情景，共 96 个逻辑账户。运营方使用包含 `dividend_core_satellite` runner 的隔离工程安装，从冻结文件准入。入参 `$release` 指向本次工程安装，源目录和预热文件按下例传入。定义和行情先核摘要，再写入工程归档并回读。[候选、来源和比较口径](../../reports/dividend-core-satellite-20261201/freeze.md)
 
@@ -302,7 +309,7 @@ Rust 工程安装目录包含 `qr-backtest.exe`、`config.json`、`installation.
 
 ## 查询 27 个候补的历史复测
 
-用下列命令列出本机已准入的策略、周期和定义摘要。FIRE 的实例名为 `fire-reserves`，其余四条研究线用 `reserves`。试验的日历、初始本金和角色清单已随服务计划冻结。取得试验 ID 和摘要后，沿本文开头的 `submit`、`status`、`verify` 调用。复用已经发布的结果时，可从[候补验收记录](../../reports/salvage-reserves-20261129/README.md)找到运行 ID 后直接验签，省去重复提交。
+通过原实例的 `plans` 查询历史定义。FIRE 的实例名为 `fire-reserves`，其余候补用 `reserves`。从中央当前交付或[候补验收记录](../../reports/salvage-reserves-20261129/README.md)取得运行 ID，再用 `verify` 验签。
 
 ```powershell
 $env:QR_BACKTEST_INSTANCE = 'reserves'
@@ -315,14 +322,14 @@ $env:QR_BACKTEST_INSTANCE = 'fire-reserves'
 
 ## 查询与复测两项历史 ETF 轮动
 
-两项历史 ETF 轮动使用本机工程版本 `aer-reconstruction-03`，端口 18768。该版本可以直接读取归档中匹配的旧账，版本 02 的签名结果仍按原登记计划验签。API 和串行 worker 已安装为本机登录时启动的计划任务，名称分别以 `aer-study-serve` 和 `aer-study-worker` 结尾。设置当前终端的版本名后，同一客户端可查询获准周期、提交和验签。例如查看低波动规则的连续账户计划：
+两项历史 ETF 轮动使用原安装 `aer-reconstruction-03` 查回执。原 Python API 与 worker 已停用。指定原安装后可查原计划，例如：
 
 ```powershell
 $env:QR_BACKTEST_RELEASE_NAME = 'aer-reconstruction-03'
 ./ops/backtest_service/client.ps1 plans --item AER232-04 --cohort continuous
 ```
 
-按返回的 `trial_id` 和 `definition_sha256` 使用上面的 `submit` 或 `verify` 命令。已有运行 ID 可从[两项 ETF 的回执索引](<//FNOS/backtesting_archive/quant_research/tests/historical-aer-reconstruction-20261128/settlement.json>)查询。移除当前终端的 `Env:QR_BACKTEST_RELEASE_NAME` 即恢复默认版本。
+按返回的试验 ID 和摘要使用 `verify`。运行 ID 可从[两项 ETF 的回执索引](<//FNOS/backtesting_archive/quant_research/tests/historical-aer-reconstruction-20261128/settlement.json>)查询。移除 `Env:QR_BACKTEST_RELEASE_NAME` 即恢复默认选择。
 
 ## 将复测设为当前历史结果
 
@@ -340,7 +347,7 @@ $env:QR_BACKTEST_INSTANCE = 't43-salvage'
 & ./ops/backtest_service/client.ps1 plans --item T43-CROSSASSET
 ```
 
-同一研究终端只设置 `QR_BACKTEST_INSTANCE` 和 `QR_BACKTEST_RELEASE_NAME` 中的一项。后续 agent 可用 `plans --lane trend_following` 查询当前版本实际登记的策略和周期，再使用本页的 `submit`、`status` 和 `verify` 命令。新研究按其策略、来源和资金合同登记。已准入且使用相同部署引擎的策略自动接入内存回调，每日订单由该账户的实际持仓和现金生成。独立工程服务的签名与研究采用资格分别记录。
+历史查询只设置 `QR_BACKTEST_INSTANCE` 或 `QR_BACKTEST_RELEASE_NAME` 中的一项。用 `plans --lane trend_following` 查询实际登记的策略，再用原运行 ID 验签。新计算按文首默认 Rust 入口派发。
 
 原合同试验沿用原比较 ID。`t43:opening:<cohort>` 独立记录开盘修订。它使用留存的首笔成交价代理、开盘状态和方向价格带，首笔成交可得时点及盘口成交量仍待证明。每格重算候选、真实 Base、现金和去趋势对照的 12 个账户，覆盖原三类情景。原合同签发要求回放后逐表 exact 和原配对指标一致。操作员替换仅适用于原合同的已核验回执。
 
@@ -361,7 +368,7 @@ TREND58 的开盘修订作为单独版本保留。FIRE68 的准入计划绑定�
 
 ### 查询 FSTA08 和 FIRE53 的拾遗结果
 
-FSTA08-04 的本机实例是 `fsta-salvage`（18775），FIRE53-04 的是 `fire53-salvage`（18776）。下面的查询返回每个周期的试验 ID 和定义摘要，可直接交给同实例的 `submit`。读取已有结果时使用中央当前交付；要核对签名和全套账表，按本页的 `verify` 命令传入运行 ID。FSTA08 登记的是原复权份额合同，真实整股成交的资料缺口见拾遗报告。
+FSTA08-04 的本机实例是 `fsta-salvage`（18775），FIRE53-04 的是 `fire53-salvage`（18776）。下面的查询返回每个周期的试验 ID 和定义摘要，可交给同实例的 `verify` 并指定原运行 ID。读取已有结果时使用中央当前交付；要核对签名和全套账表，按本页的 `verify` 命令传入运行 ID。FSTA08 登记的是原复权份额合同，真实整股成交的资料缺口见拾遗报告。
 
 ```powershell
 $env:QR_BACKTEST_INSTANCE = 'fsta-salvage'
@@ -389,7 +396,7 @@ $env:QR_BACKTEST_INSTANCE = 'fire53-salvage'
 
 ### 拾遗候补的首次计算
 
-用 `$env:QR_BACKTEST_INSTANCE='reserves'` 选择趋势候补，用 `'fire-reserves'` 选择 FIRE 候补。通过本页的 `plans` 查试验，再用 `submit`、`verify` 提交和验签。实例名会指向已启用的版本，后续研究无需指定安装版本号。新定义仍须先登记。
+趋势候补用 `reserves`、FIRE 候补用 `fire-reserves` 查询原计划和签名。下文保留原首算的合同和性能证据。
 
 趋势的已登记原日线合同在一个回放或核验阶段内共用行情索引。FIRE 的独立年度账户按实际不同的资金账逐本审计，再为每个角色核对目标、形成记录、费用情景及评价。本次首算实验的两组都从合同规定的期初状态开始。[首算 A/B 与适用范围](../../reports/reserve-first-compute-20261130/README.md)
 
@@ -398,7 +405,7 @@ $env:QR_BACKTEST_INSTANCE = 'fire53-salvage'
 
 ## 趋势研究的整轮执行和断点恢复
 
-适用于已绑定 `signed_service_batch_v1` 的趋势任务。操作员先用原准入工具登记构建、研究定义、八个服务计划和同周期 Base，将服务传输引用和固定周期计划绑定到该任务。后续研究 agent 在仓库根目录设置 `PYTHONPATH` 为当前 checkout 的 `src`，使用下列同一入口。任务 ID 唯一决定定义、来源、角色和周期。
+新趋势任务绑定 Rust 订单计划后，`$instance` 取 `four-lane`。已有任务按原传输引用查询和收集。操作员先用原准入工具登记构建、研究定义、八个服务计划和同周期 Base，将服务传输引用和固定周期计划绑定到该任务。后续研究 agent 在仓库根目录设置 `PYTHONPATH` 为当前 checkout 的 `src`，使用下列同一入口。任务 ID 唯一决定定义、来源、角色和周期。
 
 ```powershell
 $env:PYTHONPATH = Join-Path (Get-Location) 'src'

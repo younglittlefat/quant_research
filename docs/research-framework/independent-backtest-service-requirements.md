@@ -1,5 +1,7 @@
 # 独立回测服务开发需求（评审稿）
 
+2026-12-06 起，趋势、FIRE、AER、红利的日常研究在本机使用 Rust 通用订单服务。文中的权限隔离要求适用于独立生产签发。当前研究的实际环境、旧服务下线范围和查询方式见[服务入口](../../ops/backtest_service/README.md#四线日常研究)。
+
 2026-11-28。设计基线已提交，首个本机工程安装可调用。历史验证进度、实测墙钟与适用边界见[工程验收记录](../../reports/independent-service-20261128/README.md)。本文面向信号研究、账户引擎、数据维护与中央发布的开发者。现行的[信号层规格](../research-signal-layer.md)、[多 cohort 执行规格](../cohort-execution-layer.md)和[框架总需求](../research-signal-and-cohort-execution-requirements.md)是迁移基线。
 
 ## 1. 目标与首版范围

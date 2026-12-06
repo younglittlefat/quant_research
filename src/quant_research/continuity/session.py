@@ -706,6 +706,8 @@ def guard_campaign(adapter, feasibility):
     from .central_ledger import MySQLResearchLedger
     from ..adapters.admission import assess_feasibility
     ledger = MySQLResearchLedger(adapter.lane, workspace=Path.cwd())
+    from .order_service import reject_legacy_dispatch
+    reject_legacy_dispatch(ledger)
     state = ledger.status()['state']
     ledger._preflight(state)
     body = require_session(ledger, state, batch=True)

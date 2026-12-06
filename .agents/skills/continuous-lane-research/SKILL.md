@@ -9,6 +9,8 @@ description: Start or continue one round or sustained research in any registered
 
 适用的回测服务与调用方式见[服务入口](../../../ops/backtest_service/README.md)。已切换的 lane/合同由服务接收冻结计划并返回经核验的完整角色×cohort 回执，沿原 trial 和服务运行 ID 查询及恢复。工程回放用于查错和计时，正式交付沿所属生产合同执行。
 
+趋势、FIRE、AER、红利的日常派发走[四线日常研究](../../../ops/backtest_service/README.md#四线日常研究)。活动任务提交已登记的通用订单矩阵，按服务运行 ID 取回账表后沿各线原流程复盘和交付。旧 Python 计算入口已退役；历史查询沿用原任务和签名。
+
 ## Round11：证据推进与经济口径
 
 获用户授权的研究子agent统一使用 `model="gpt-6-sol"`、`reasoning_effort="xhigh"`；不再使用 `gpt-5.6-sol`。设置模型时使用最小必要上下文（`fork_turns="none"`），在任务中给出目标工作区和技能入口。普通研究仍单agent；获授权多lane委托一次最多一个，不嵌套、不与父并行回测。历史报告中的旧模型记录保持原事实。

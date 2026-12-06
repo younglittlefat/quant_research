@@ -207,7 +207,7 @@ def fresh(case, release, source, digest, output, client, trial, measured, clock)
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('case', choices=CASES)
-    parser.add_argument('--release', type=Path, required=True)
+    parser.add_argument('--release', type=Path, help='Override the daily Rust service with an isolated installation')
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument('--run', help='Existing run on this installation (read only)')
     group.add_argument('--fresh-output', type=Path, help='New directory for an operator formation; requires a running service and worker')
@@ -220,14 +220,19 @@ def main():
         parser.error('A positive wall-clock budget requires --fresh-output and a unique --order-trial')
     if args.profile_output and (os.name != 'nt' or not args.fresh_output or not args.order_trial):
         parser.error('Profiling requires Windows, --fresh-output and a unique --order-trial')
-    release = args.release.resolve(strict=True)
+    from ops.backtest_service.routing import daily_release
+    release = args.release.resolve(strict=True) if args.release else daily_release()
     config = json.loads((release/'installation.json').read_bytes())
     assert config['environment'] == 'engineering'
     source, digest, original_run, count = CASES[args.case]
     reference = issued_round(release.parent/REFERENCE, original_run, runner='historical')
     if args.fresh_output:
-        env = dict(os.environ, QR_BACKTEST_RELEASE_NAME=release.name, QR_BACKTEST_EXPECT_SUBMIT_BUILD=config['build_sha256'])
+        env = dict(os.environ, QR_BACKTEST_EXPECT_SUBMIT_BUILD=config['build_sha256'])
         env.pop('QR_BACKTEST_INSTANCE', None)
+        if args.release:
+            env['QR_BACKTEST_RELEASE_NAME'] = release.name
+        else:
+            env.pop('QR_BACKTEST_RELEASE_NAME', None)
         script = Path(__file__).resolve().parents[2]/'ops/backtest_service/client.ps1'
         def client(*arguments):
             command = [shutil.which('pwsh') or 'powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', str(script), *arguments]

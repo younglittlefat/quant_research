@@ -168,15 +168,22 @@ def prepare(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ('source-release','release','output'):
-        parser.add_argument('--'+name, type=Path, required=True)
+    from .routing import daily_release
+    parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--source-release', type=Path, help='Installation holding the frozen input (default: target)')
+    parser.add_argument('--release', type=Path, help='Target installation (default: daily four-lane Rust service)')
     parser.add_argument('--trial-id')
     parser.add_argument('--definition-sha256')
     parser.add_argument('--formed-study-sha256', help='Operator-selected CAS declaration of a new study with preformed orders')
     parser.add_argument('--order-trial', required=True)
     parser.add_argument('--candidate', help='Select a complete candidate/Base/control comparison for engineering acceptance')
     parser.add_argument('--cohort', help='Select one active dividend cohort for engineering acceptance')
-    print(prepare(parser.parse_args()))
+    args = parser.parse_args()
+    if args.release is None:
+        args.release = daily_release()
+    if args.source_release is None:
+        args.source_release = args.release
+    print(prepare(args))
 
 
 if __name__ == '__main__':

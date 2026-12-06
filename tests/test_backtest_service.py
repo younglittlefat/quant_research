@@ -115,6 +115,16 @@ def make_worker(tmp_path, approved, queue):
     return worker, api
 
 
+def test_retired_lane_refused_before_python_queue_insert():
+    legacy = plan() | {'lane': 'trend_following'}
+    queue = QueueFixture()
+    api = BacktestAPI(queue, PlanRegistry([legacy]), {'agent': sha256(TOKEN.encode()).hexdigest()},
+                      retired_lanes={'trend_following'})
+    with pytest.raises(ServiceError, match='lane_uses_rust_orders'):
+        api.dispatch('POST', '/runs', 'Bearer ' + TOKEN, json.dumps(REQUEST).encode())
+    assert queue.job is None
+
+
 def test_trend_round_reuses_only_signed_reference_cells_and_recovers_verification(tmp_path, monkeypatch):
     import pandas as pd
 
