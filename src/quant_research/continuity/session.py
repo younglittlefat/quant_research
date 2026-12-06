@@ -1295,6 +1295,7 @@ def _record_deliveries(ledger, deliveries, state, body, path, revision, *, signe
         return signed_service
 
     rows, pending, repairs, repair_events = [], [], [], []
+    reviewed_evidence = {}
     allowed = {'item_id', 'classification', 'status', 'result_ref', 'trial_id',
                'comparison_id', 'economic_review_ref', 'previous_economic_review_ref'}
     for entry in deliveries:
@@ -1343,6 +1344,8 @@ def _record_deliveries(ledger, deliveries, state, body, path, revision, *, signe
             spec = spec or _comparison(body, trial_id=trial_id)
             observed, eligible, _ = inspect(spec)
             verify_review(economic_review_ref, spec, observed, ledger.workspace)
+            if eligible and observed['complete']:
+                reviewed_evidence[item_id] = [result_ref, *observed['account_refs']]
             row['economic_review_ref'] = economic_review_ref
             row['comparison_id'] = spec['comparison_id']
         old = next((r for r in body['deliveries'] if r['item_id'] == item_id), None)
@@ -1422,6 +1425,10 @@ def _record_deliveries(ledger, deliveries, state, body, path, revision, *, signe
         if (terminal or body.get('provider_execution_ref')) and execution_policy():
             from .provider_binding import finish_delivery
             for comparison_id, (row, exposure) in terminal.items():
+                # A later review of a delivered account has evidence, but no new returns exposure.
+                if exposure is None and row['item_id'] in reviewed_evidence:
+                    exposure = reviewed_evidence[row['item_id']]
+                    _verify_delivery_refs(exposure, ledger.workspace, signed=signed)
                 require(exposure is not None and row['status'] == 'completed',
                         'signed service delivery lacks complete eligible account evidence')
                 spec = _comparison(body, comparison_id=comparison_id)

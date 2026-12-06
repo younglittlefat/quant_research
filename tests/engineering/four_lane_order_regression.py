@@ -273,6 +273,9 @@ def main():
     else:
         run, elapsed = args.run, None
     observed = reference if release.name == REFERENCE and run == original_run else issued_round(release, run, runner='historical')
+    if (args.fresh_output and args.release is None) or config.get('receipt_schema') == 'qr-backtest-result-v2':
+        assert observed[1]['schema'] == config['receipt_schema'] == 'qr-backtest-result-v2' and 'key_id' not in observed[1]
+        assert {'public_key_hex', 'key_file', 'audit_key_file', 'key_id'}.isdisjoint(config)
     cells = observed[1]['accounts']
     tables = compare(reference, observed, count)
     if args.case == 'trend':

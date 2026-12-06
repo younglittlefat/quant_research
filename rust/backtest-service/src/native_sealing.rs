@@ -3,7 +3,6 @@
 //! protect a signing key, read CAS objects, or commit a successful job. A
 //! service must establish all of those boundaries before using these helpers.
 use crate::{error::{Error, Result}, plan, wire};
-use ed25519_dalek::{Signer, SigningKey};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -163,10 +162,9 @@ pub fn bundle(files: &Value) -> Result<Vec<u8>> {
 /// Assemble and sign only the explicitly supplied engineering claims. The
 /// caller is responsible for ensuring `bundle_ref` and every member have
 /// already been registered and read back and for verifying the final envelope.
-pub fn sign(plan: &Value, job: &Value, saved_audit: &Value, bundle_raw: &[u8], bundle_ref: &Value,
-    key_id: &str, key: &SigningKey) -> Result<Value> {
+pub fn receipt(plan: &Value, job: &Value, saved_audit: &Value, bundle_raw: &[u8], bundle_ref: &Value) -> Result<Value> {
     plan::check_plan(plan)?;
-    if !wire::token(key_id) || !wire::run_id(wire::text(job, "run_id"))
+    if !wire::run_id(wire::text(job, "run_id"))
         || job["state"] != "sealing" || job["trial_id"] != plan["trial_id"]
         || job["definition_sha256"] != plan["definition_sha256"]
         || job["disclosure"] != plan["disclosure"]
@@ -235,11 +233,10 @@ pub fn sign(plan: &Value, job: &Value, saved_audit: &Value, bundle_raw: &[u8], b
         signed_account.insert("evidence".into(), Value::Array(references));
         accounts.push(Value::Object(signed_account));
     }
-    let manifest = json!({"schema":"qr-backtest-attestation-v1","environment":"engineering",
-        "key_id":key_id,"run_id":job["run_id"],"trial_id":plan["trial_id"],"task_id":plan["task_id"],
+    let manifest = json!({"schema":"qr-backtest-result-v2","environment":"engineering",
+        "run_id":job["run_id"],"trial_id":plan["trial_id"],"task_id":plan["task_id"],
         "lane":plan["lane"],"definition_sha256":plan["definition_sha256"],"plan_revision":plan["plan_revision"],
         "plan_sha256":job["plan_sha256"],"build_sha256":plan["build_sha256"],"audit_version":report["audit_version"],
         "attested_at":saved_audit["attested_at"],"accounts":accounts,"evaluation":evaluation,"artifact_ref":bundle_ref});
-    let signature = key.sign(wire::canonical(&manifest)?.as_bytes());
-    Ok(json!({"manifest":manifest,"signature":hex::encode(signature.to_bytes())}))
+    Ok(json!({"manifest":manifest}))
 }

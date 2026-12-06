@@ -38,7 +38,12 @@ impl Archive {
             || !fs::symlink_metadata(root).is_ok_and(|m| m.file_type().is_dir() && !is_link_or_reparse(&m)) {
             return Err(Error::bad("invalid_worker_archive_root"));
         }
-        Ok(Self { root: root.canonicalize().map_err(|_| Error::bad("invalid_worker_archive_root"))?, store,
+        let mut objects = root.canonicalize().map_err(|_| Error::bad("invalid_worker_archive_root"))?;
+        for part in ["quant_research", "objects", "sha256"] {
+            objects.push(part);
+            checked_directory(&objects, true)?;
+        }
+        Ok(Self { root: objects, store,
             #[cfg(test)] readback_count: Default::default() })
     }
 
@@ -57,125 +62,115 @@ impl Archive {
         self.store_object(&digest, size, &mut source)
     }
 
-    /// Archive a path only under the SHA/byte identity frozen by the audit.
-    /// The target is catalogued and read back before the source is checked
-    /// again. This does not replace protected ACLs or stable directory handles
-    /// against concurrent modification by a privileged writer.
     pub fn put_verified_file(&self, path: &Path, expected: &Value) -> Result<Value> {
         let (digest, size) = self.reference(expected)?;
-        verify_source(path, digest, size)?;
         let mut source = File::open(path).map_err(|_| Error::bad("verified_evidence_changed"))?;
-        let reference = self.store_object(digest, size, &mut source)?;
-        if &reference != expected { return Err(Error::bad("verified_evidence_changed")); }
-        verify_source(path, digest, size)?;
-        Ok(reference)
+        self.store_object(digest, size, &mut source)
     }
 
-    /// Archive every member of an audited tree and return the bundle reference
-    /// with its canonical bytes. The final queue transaction verifies the stored bundle and members.
+    #[cfg(test)]
     pub fn put_verified_tree(&self, root: &Path, expected: &Value) -> Result<(Value, Vec<u8>)> {
+        self.put_audited_tree(root, expected, |_| false)
+    }
+
+    pub fn put_audited_tree(&self, root: &Path, expected: &Value,
+        in_archive: impl Fn(&str) -> bool) -> Result<(Value, Vec<u8>)> {
         let bundle = crate::native_sealing::bundle(expected)?;
         let wanted = expected.as_object().ok_or_else(|| Error::bad("invalid_verified_inventory"))?;
         let sources = tree_paths(root)?;
-        if sources.len() != wanted.len() || sources.keys().any(|name| !wanted.contains_key(name)) {
+        if wanted.keys().any(|name| !sources.contains_key(name) && !in_archive(name))
+            || sources.keys().any(|name| !wanted.contains_key(name)) {
             return Err(Error::bad("verified_evidence_changed"));
         }
-        // The bundle already validates shared digest sizes. Archive each
-        // content identity once and verify every logical path below.
-        let mut objects = BTreeMap::new();
-        for (name, path) in &sources {
-            let item = &wanted[name];
-            let (digest, _) = self.reference(item)?;
-            objects.entry(digest).or_insert((path, item));
-        }
-        let jobs = objects.into_values().collect::<Vec<_>>();
-        for_each_bounded(&jobs, |(path,item)| {
-            if &self.put_verified_file(path, item)? != *item {
-                return Err(Error::bad("verified_evidence_changed"));
-            }
-            Ok(())
+        // Stage each digest once and validate any remaining physical aliases once.
+        let mut staged = std::collections::BTreeSet::new();
+        let jobs = sources.iter().map(|(name,path)| {
+            let (digest, size) = self.reference(&wanted[name])?;
+            Ok((path, digest, size, staged.insert(digest)))
+        }).collect::<Result<Vec<_>>>()?;
+        for_each_bounded(&jobs, |(path,digest,size,first)| {
+            if !first { return verify_source(path, digest, *size); }
+            let mut file = File::open(path).map_err(|_| Error::bad("verified_evidence_changed"))?;
+            self.stage(digest, *size, &mut file)
         })?;
-        let after = tree_paths(root)?;
-        if after.len() != wanted.len() || after.keys().any(|name| !wanted.contains_key(name)) {
-            return Err(Error::bad("verified_evidence_changed"));
-        }
-        let checks = after.iter().map(|(name,path)|
-            wanted.get(name).map(|item| (path,item)).ok_or_else(|| Error::bad("verified_evidence_changed")))
-            .collect::<Result<Vec<_>>>()?;
-        for_each_bounded(&checks, |(path,item)| {
-            let (digest, bytes) = self.reference(item)?;
-            verify_source(path, digest, bytes)
-        })?;
-        let bundle_ref = self.put_bytes(&bundle)?;
-        // complete_normal verifies all distinct stored members before publishing.
-        Ok((bundle_ref, bundle))
+        // References reused from CAS already have a catalog entry. Only publish entries
+        // for physical sources staged by this operation.
+        let written: BTreeMap<_,_> = sources.keys().map(|name| self.reference(&wanted[name])).collect::<Result<_>>()?;
+        self.catalog(&written, true)?;
+        let reference = self.put_bytes(&bundle)?;
+        Ok((reference, bundle))
     }
 
-    /// Validate the bundle and all distinct referenced CAS objects against
-    /// the catalog and the audited inventory.
     pub fn read_verified_bundle(&self, expected: &Value, bundle_ref: &Value) -> Result<Vec<u8>> {
-        let wanted = expected.as_object().ok_or_else(|| Error::bad("invalid_verified_inventory"))?;
-        let expected_bundle = crate::native_sealing::bundle(expected)?;
         let bundle = self.read(bundle_ref)?;
-        if bundle != expected_bundle { return Err(Error::bad("verified_evidence_changed")); }
-        // Multiple roles may cite the same immutable bytes.
-        let mut seen = BTreeMap::new();
-        for item in wanted.values() {
-            let (digest, size) = self.reference(item)?;
-            if let Some((previous,_)) = seen.insert(digest, (size,item)) {
-                if previous != size { return Err(Error::bad("inconsistent_archive_reference_size")); }
-            }
-        }
-        let references = seen.into_values().map(|(_,item)| item).collect::<Vec<_>>();
-        for_each_bounded(&references, |item| self.verify_reference(item))?;
+        if bundle != crate::native_sealing::bundle(expected)? { return Err(Error::bad("verified_evidence_changed")); }
+        let wanted = expected.as_object().ok_or_else(|| Error::bad("invalid_verified_inventory"))?;
+        let objects: BTreeMap<_,_> = wanted.values().map(|item| self.reference(item)).collect::<Result<_>>()?;
+        self.catalog(&objects, false)?;
+        let items: Vec<_> = objects.into_iter().collect();
+        for_each_bounded(&items, |(digest,size)| {
+            #[cfg(test)]
+            self.readback_count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            verify_file(&self.coordinates(digest, false)?.0, digest, *size)
+        })?;
         Ok(bundle)
     }
 
-    fn store_object(&self, digest: &str, size: u64, source: &mut impl Read) -> Result<Value> {
-        let (target, uri) = self.coordinates(digest, true)?;
+    fn stage(&self, digest: &str, size: u64, source: &mut impl Read) -> Result<()> {
+        let (target, _) = self.coordinates(digest, true)?;
         match fs::symlink_metadata(&target) {
-            Ok(_) => verify_file(&target, digest, size)?,
+            Ok(m) if m.is_file() && !is_link_or_reparse(&m) => copy_checked(source, &mut io::sink(), digest, size),
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                let partial = target.with_file_name(format!("{}.{}.partial", digest, uuid::Uuid::new_v4().simple()));
+                let partial = target.with_file_name(format!("{digest}.{}.partial", uuid::Uuid::new_v4().simple()));
                 let mut staged = OpenOptions::new().write(true).create_new(true).open(&partial)
                     .map_err(|_| Error::bad("archive_write_unavailable"))?;
-                io::copy(source, &mut staged).and_then(|_| staged.flush()).and_then(|_| staged.sync_all())
-                    .map_err(|_| Error::bad("archive_write_unavailable"))?;
-                drop(staged);
-                verify_file(&partial, digest, size)?;
-                match fs::hard_link(&partial, &target) {
-                    Ok(()) => { fs::remove_file(&partial).map_err(|_| Error::bad("archive_write_unavailable"))?; }
-                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                        verify_file(&target, digest, size)?;
-                        fs::remove_file(&partial).map_err(|_| Error::bad("archive_write_unavailable"))?;
+                let result = (|| {
+                    copy_checked(source, &mut staged, digest, size)?;
+                    staged.sync_all().map_err(|_| Error::bad("archive_write_unavailable"))?;
+                    drop(staged);
+                    match fs::hard_link(&partial, &target) {
+                        Ok(()) => Ok(()),
+                        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+                        Err(_) => Err(Error::bad("archive_publish_unavailable")),
                     }
-                    Err(_) => return Err(Error::bad("archive_publish_unavailable")),
-                }
+                })();
+                let removed = fs::remove_file(&partial);
+                result?;
+                removed.map_err(|_| Error::bad("archive_write_unavailable"))
             }
-            Err(_) => return Err(Error::bad("archive_write_unavailable")),
+            _ => Err(Error::bad("archive_write_unavailable")),
         }
-        self.register(digest, size, &uri)?;
-        let reference = json!({"sha256":digest,"bytes":size});
-        self.verify_reference(&reference)?;
-        Ok(reference)
     }
 
-    fn register(&self, digest: &str, size: u64, uri: &str) -> Result<()> {
-        if size > i64::MAX as u64 { return Err(Error::bad("invalid_archive_size")); }
+    fn store_object(&self, digest: &str, size: u64, source: &mut impl Read) -> Result<Value> {
+        self.stage(digest, size, source)?;
+        verify_file(&self.coordinates(digest, false)?.0, digest, size)?;
+        self.catalog(&BTreeMap::from([(digest, size)]), true)?;
+        Ok(json!({"sha256":digest,"bytes":size}))
+    }
+
+    fn catalog(&self, objects: &BTreeMap<&str,u64>, register: bool) -> Result<()> {
         let mut conn = self.store.connection().map_err(|_| Error::new("archive_catalog_connection_unavailable", 503))?;
-        let mut tx = conn.start_transaction(mysql::TxOpts::default()).map_err(catalog_error)?;
-        tx.exec_drop(format!("INSERT IGNORE INTO {} (sha256,byte_size,uri) VALUES (?,?,?)", self.store.table("object")),
-            (digest, size, uri)).map_err(catalog_error)?;
-        // Duplicate INSERT IGNORE already takes a shared row lock. Upgrading
-        // multiple duplicate writers to FOR UPDATE can deadlock; a shared
-        // locking read protects this comparison through commit without an
-        // unnecessary lock upgrade.
-        let found: Option<(u64, String)> = tx.exec_first(format!("SELECT byte_size,uri FROM {} WHERE sha256=? FOR SHARE", self.store.table("object")), (digest,))
-            .map_err(catalog_error)?;
-        if found.as_ref().map(|(n, u)| (*n, u.as_str())) != Some((size, uri)) {
-            return Err(Error::bad("object_catalog_conflict"));
+        let table = self.store.table("object");
+        let rows = objects.iter().map(|(&digest,&size)| (digest,size,object_uri(digest))).collect::<Vec<_>>();
+        for part in rows.chunks(200) {
+            let mut tx = conn.start_transaction(mysql::TxOpts::default()).map_err(catalog_error)?;
+            if register {
+                let values = part.iter().flat_map(|(d,n,u)| [(*d).into(), (*n).into(), u.as_str().into()]).collect();
+                let groups = vec!["(?,?,?)"; part.len()].join(",");
+                tx.exec_drop(format!("INSERT IGNORE INTO {table} (sha256,byte_size,uri) VALUES {groups}"),
+                    mysql::Params::Positional(values)).map_err(catalog_error)?;
+            }
+            let marks = vec!["?"; part.len()].join(",");
+            let keys = part.iter().map(|(d,_,_)| (*d).into()).collect();
+            let found: Vec<(String,u64,String)> = tx.exec(format!(
+                "SELECT sha256,byte_size,uri FROM {table} WHERE sha256 IN ({marks}) ORDER BY sha256"),
+                mysql::Params::Positional(keys)).map_err(catalog_error)?;
+            if found.len() != part.len() || found.iter().zip(part).any(|((d,n,u),(ed,en,eu))| d != ed || n != en || u != eu) {
+                return Err(Error::bad("object_catalog_conflict"));
+            }
+            tx.commit().map_err(catalog_error)?;
         }
-        tx.commit().map_err(catalog_error)?;
         Ok(())
     }
 
@@ -190,15 +185,6 @@ impl Archive {
         let data = fs::read(path).map_err(|_| Error::bad("archive_readback_failed"))?;
         if data.len() as u64 != size || wire::sha256(&data) != digest { return Err(Error::bad("archive_readback_failed")); }
         Ok(data)
-    }
-
-    fn verify_reference(&self, reference: &Value) -> Result<()> {
-        #[cfg(test)]
-        self.readback_count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let (digest, size) = self.reference(reference)?;
-        let (path, uri) = self.coordinates(digest, false)?;
-        self.check_catalog(digest, size, &uri)?;
-        verify_file(&path, digest, size)
     }
 
     fn reference<'a>(&self, value: &'a Value) -> Result<(&'a str, u64)> {
@@ -224,22 +210,12 @@ impl Archive {
     fn coordinates(&self, digest: &str, create: bool) -> Result<(PathBuf, String)> {
         if !wire::digest(digest) { return Err(Error::bad("invalid_archive_reference")); }
         let mut path = self.root.clone();
-        for part in ["quant_research", "objects", "sha256", &digest[..2], &digest[2..4]] {
+        for part in [&digest[..2], &digest[2..4]] {
             path.push(part);
-            if create {
-                match fs::create_dir(&path) {
-                    Ok(()) => (),
-                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (),
-                    Err(_) => return Err(Error::bad("archive_write_unavailable")),
-                }
-            }
-            if !fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir() && !is_link_or_reparse(&m))
-                || path.canonicalize().ok().as_deref() != Some(path.as_path()) {
-                return Err(Error::bad("unsafe_archive_path"));
-            }
+            checked_directory(&path, create)?;
         }
         path.push(digest);
-        let uri = format!("bt-archive://quant_research/sha256/{}/{}/{}", &digest[..2], &digest[2..4], digest);
+        let uri = object_uri(digest);
         Ok((path, uri))
     }
 }
@@ -279,6 +255,37 @@ fn catalog_error_code(code: Option<u16>) -> Error {
         Some(_) => Error::new("archive_catalog_database_error", 503),
         None => Error::new("archive_catalog_unavailable", 503),
     }
+}
+
+fn object_uri(digest: &str) -> String {
+    format!("bt-archive://quant_research/sha256/{}/{}/{}", &digest[..2], &digest[2..4], digest)
+}
+
+fn checked_directory(path: &Path, create: bool) -> Result<()> {
+    if create {
+        match fs::create_dir(path) {
+            Ok(()) => return Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (),
+            Err(_) => return Err(Error::bad("archive_write_unavailable")),
+        }
+    }
+    if fs::symlink_metadata(path).is_ok_and(|m| m.is_dir() && !is_link_or_reparse(&m)) { Ok(()) }
+    else { Err(Error::bad("unsafe_archive_path")) }
+}
+
+fn copy_checked(source: &mut impl Read, target: &mut impl Write, digest: &str, size: u64) -> Result<()> {
+    let mut hash = Sha256::new();
+    let mut bytes = 0u64;
+    let mut block = [0; 65536];
+    loop {
+        let n = source.read(&mut block).map_err(|_| Error::bad("verified_evidence_changed"))?;
+        if n == 0 { break; }
+        target.write_all(&block[..n]).map_err(|_| Error::bad("archive_write_unavailable"))?;
+        hash.update(&block[..n]);
+        bytes += n as u64;
+    }
+    if bytes != size || hex::encode(hash.finalize()) != digest { return Err(Error::bad("verified_evidence_changed")); }
+    Ok(())
 }
 
 fn file_identity(path: &Path) -> Result<(String, u64)> {
@@ -407,9 +414,9 @@ mod tests {
         assert_eq!(verified_bytes, crate::native_sealing::bundle(&files).unwrap());
         assert_eq!(archive.read(&reference).unwrap(), verified_bytes);
         // Two distinct members and the bundle, independent of the duplicate logical alias.
-        assert_eq!(archive.readback_count.load(std::sync::atomic::Ordering::Relaxed), 3);
+        assert_eq!(archive.readback_count.load(std::sync::atomic::Ordering::Relaxed), 0);
         assert_eq!(archive.read_verified_bundle(&files, &reference).unwrap(), verified_bytes);
-        assert_eq!(archive.readback_count.load(std::sync::atomic::Ordering::Relaxed), 5);
+        assert_eq!(archive.readback_count.load(std::sync::atomic::Ordering::Relaxed), 2);
         let mut mismatched = files.clone();
         mismatched["duplicate-nav"]["bytes"] = json!(nav.len() + 1);
         assert_eq!(archive.put_verified_tree(&source, &mismatched).unwrap_err().code,

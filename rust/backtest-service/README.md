@@ -1,6 +1,6 @@
 # Rust 独立回测服务
 
-日常研究使用[四线默认派发及历史查询](../../ops/backtest_service/README.md#四线日常研究)。本文中的具名工程安装用于重现实验。
+日常研究使用[四线默认派发及历史查询](../../ops/backtest_service/README.md#四线日常研究)。本文中的具名工程安装用于重现实验。当前 Rust 可执行文件和两套在用安装均无需公钥或私钥。回放后独立读账，发布 `qr-backtest-result-v2`。[部署验收](../../reports/rust-backtest-migration-20261205/keyless-receipts.md)
 
 Windows 从仓库根运行 `ops\backtest_service\cargo.cmd build --release --locked --offline --manifest-path rust/backtest-service/Cargo.toml`。该入口加载 MSVC 及本机固定安装 `%LOCALAPPDATA%\QuantResearch\Toolchains\rust-1.100.1-msvc`。没有固定安装时使用 PATH 中的 Cargo。编译缓存可通过 `CARGO_TARGET_DIR` 单独指定。本次工具链的离线包、源件映射及取回命令见[恢复记录](../../reports/rust-backtest-migration-20261205/cleanup-recovery.md)。
 
@@ -12,7 +12,7 @@ Windows 从仓库根运行 `ops\backtest_service\cargo.cmd build --release --loc
 
 ## 工程版本的能力
 
-- 通用订单入口不按 lane 或策略名称限制：各角色分别提交订单与账户输入，Rust 日频开盘现金引擎按申报顺序撮合并生成账表，由独立审核子进程核对后归档签发。支持同一标的同日多笔、开盘价与开盘限价、资金竞争、T+1、停牌、价格限制、公司行动和适用的股息税。行情及账户输入由提交者提供，签名回执不认证行情来源。依赖账户状态的策略可先使用本地逐日交互生成订单，再通过普通服务提交和独立核账。
+- 通用订单入口不按 lane 或策略名称限制：各角色分别提交订单与账户输入，Rust 日频开盘现金引擎按申报顺序撮合并生成账表，由 worker 调用独立审核，按落盘账表核对后归档。支持同一标的同日多笔、开盘价与开盘限价、资金竞争、T+1、停牌、价格限制、公司行动和适用的股息税。行情及账户输入由提交者提供，签名回执不认证行情来源。依赖账户状态的策略可先使用本地逐日交互生成订单，再通过普通服务提交和独立核账。
 - 通用订单的隔离工程作业 `ef44b05af35042089db05ce3a61e205b` 覆盖候选及空仓 Base 两个账户和 13 笔合成委托；独立核账、普通客户端取回、新旧验签与签名源文件均通过。归档包 SHA-256 `f43a2eded9a9b72b5e1f775ec80ab1367ae53f4e55da158a163bdc5bf04d0d72`，工程证据摘要 `732a647c449f559a0560abbfc17342ec4280f74d0ac4540616d081840b5053fa`，端到端墙钟 19.13 秒。服务构建为 `8c74dbbba0741958650f63be0679357c5f56a73cf95e99f4ce6a32cc8c6b90d2`；联调后客户端增加同一路径仅一次读取共享输入，由定向测试覆盖。该样本不是 40 个真实策略通过新订单入口的对照。
 - 逐日状态驱动订单也完成一笔隔离工程作业 `4c8ed628e9184308820a6418ec949913`：本地交互生成 3 日、13 笔订单，按输入原字节摘要提交后独立重放、核账、归档，并由旧客户端和 Rust 双方验签。回放与签发账表的委托及每日资金一致，包括分红小数的半分钱边界。签名包 SHA-256 `c75418b023db951d329305633c3b9210c918052083aeee95c25e7c05b6c04ab3`，工程证明 SHA-256 `63106c00385af192bd2ee4cffd38c572f93a7cd76954a8c3ff43d87158f2fa4b`；全部墙钟 18.26 秒，逐日交互 0.043 秒。该样本是合成验证，不证明 40 个历史策略已通过通用入口。
 - 首个真实历史订单账户 `FIRE66-01` 已通过普通客户端提交、独立核账、签发及双端验签，签发账表与旧签对照结果一致。工程运行 `ba205c73ab38431d93ff3be290356680`，签名包 SHA-256 `a1a49fd8ae71ca1b4b7c51d096b10c06188ee814c72784decd1910f08c848e9a`，工程证明 SHA-256 `7afbfb003a71905cd8aea0b6ebf1f4a141ea00d5b53a6210b58f4cb18b0ed472`，墙钟 30.44 秒。此账户使用旧签决策委托和目标，范围与差异见[对照记录](../../reports/rust-backtest-migration-20261205/README.md#fire66-通用订单工程验证)。
@@ -38,7 +38,7 @@ Windows 从仓库根运行 `ops\backtest_service\cargo.cmd build --release --loc
 | `plan.rs`、`orders_preparation.rs` | 读取历史计划；为经认证的通用订单提交冻结输入和计划 |
 | `http.rs` | 仅绑定环回地址、鉴权、受限请求与结果投影 |
 | `queue.rs` | 参数化 MySQL、幂等提交、CAS 和披露事件 |
-| `attestation.rs` | 用安装公钥、运行身份、目录与对象内容校验签名回执 |
+| `attestation.rs` | 按成功作业、登记计划和归档对象验证新旧回执 |
 | `trend_ledger.rs` | 从旧趋势签名账表重建每个交易日的现金、持仓、应收和 NAV |
 | `trend_replay.rs`、`trend_base*.rs`、`trend_signal*.rs` | 实验性趋势行情、账户状态、决策、资金回放及账表审核；覆盖范围见工程证据 |
 | `aer_blas.rs`、`aer_selector.rs`、`aer_formation.rs`、`aer_market.rs`、`aer_core*.rs` | 实验性 AER 信号和冻结市场适配；原生库需按固定摘要配置 |
@@ -115,10 +115,10 @@ qr-backtest replay-order-days INPUT SHA256
 ```
 
 - 写入、服务和 worker 命令目前使用独立工程安装、MySQL 前缀和 NAS 工程根。真实 TREND62 工程计划已通过 `client.ps1` 的 `plans`、`submit`、`status`、`result` 和 `verify`。长驻任务使用[无窗口入口](../../docs/background-no-window.md)。
-- Rust 的 `verify` 读取旧或联调客户端取得的单个原始签名 envelope JSON。传入签发该结果的受信安装目录和显式试验、运行 ID 与定义摘要。命令输出的 `artifact` 对应所有成员都已核读的归档包。
+- Rust 的 `verify` 读取客户端取得的单个原始回执 JSON。传入签发该结果的受信安装目录和显式试验、运行 ID 与定义摘要。命令输出的 `artifact` 对应所有成员都已核读的归档包。
 - `reconcile-trend` 使用相同验签和回读入口，读取已签 `trend_cash_share_v2_decimal` 原始 Parquet，按原成本或现行改价合同核对情景、形成到成交的交易日延迟、订单数量、佣金、滑点和账表。
 - `replay-trend` 是工程回放入口，读取 SHA-256 固定的 UTF-8 JSON。公共字段为 `schema`、`initial_cash`、`delay`、`slippage_bps`、按升序的 `sessions`、按日和证券索引的 `quotes`、`corporate_actions`。选择 `qr-trend-v2-formed-orders-v1` 自带按形成日组织的 `orders`，或选择 `qr-trend-v2-close-targets-v1` 自带按调仓日组织的 `targets`。前者各笔指定证券、方向与份额，后者各日指定证券和目标权重。报表包含 `daily_account`、`fills`、`positions` 和 `corporate_actions`。这些工程输出不进入服务签发。
-- 当前版本仅用于隔离验证。一期实际路径的逐账表对照、独立审核与签发、旧客户端、队列排空和代表性能验证通过后，才按采用验收启用一期正式入口。[采用验收](../../docs/research-framework/rust-backtest-service-requirements-20261205.md#实施顺序与评审门)
+- 早期版本仅用于隔离验证。一期实际路径的逐账表对照、独立审核与签发、旧客户端、队列排空和代表性能验证通过后，才按采用验收启用一期正式入口。[采用验收](../../docs/research-framework/rust-backtest-service-requirements-20261205.md#实施顺序与评审门)
 
 ## 已通过的工程联调
 

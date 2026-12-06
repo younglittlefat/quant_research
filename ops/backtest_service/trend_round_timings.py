@@ -16,7 +16,7 @@ from quant_research.adapters.central import CentralStore
 from quant_research.core.experiment import canonical_hash
 from quant_research_backtest_service.admission import publish_once
 from quant_research_backtest_service.jobs import MySQLJobs
-from quant_research_backtest_service.protocol import canonical_bytes, parse_json, require, verify_attestation
+from quant_research_backtest_service.protocol import canonical_bytes, parse_json, require, verify_attestation, receipt_identity, receipt_authority
 
 
 COHORTS = ('continuous', *(f'cash_start_{year}' for year in range(2020, 2027)))
@@ -108,19 +108,26 @@ def summarize_run(cohort, run_id, job, events, plan, settings, transport, store,
     failures = [e for e in events if e['failure'] is not None]
     retries = [e for e in events[1:] if e['state'] == 'queued']
 
-    root = work_root / settings['environment'] / run_id
-    replay, replay_ref = signed_checkpoint(root/'replay.json', job, 'replay', settings, public)
-    verification, verification_ref = signed_checkpoint(root/'verification.json', job, 'verification', settings, public)
-    require(verification['replay_sha256'] == canonical_hash(replay)
-            and len(replay['receipt']['accounts']) == len(verification['report']['accounts']) == len(plan['accounts'])
-            and verification['report']['evaluation']['cohort'] == cohort,
-            'trend_timing_checkpoint_account_matrix_differs')
-    # A resumed stage can be authenticated by its checkpoint although the event
-    # transition reused that checkpoint and therefore recorded no stage duration.
-    for event, value in ((verify_event, replay['replay_seconds']),
-                         (seal_event, verification['verification_seconds'])):
-        require(event['stage_seconds'] is None or event['stage_seconds'] == value,
-                'trend_timing_stage_seconds_differs_from_checkpoint')
+    checkpoints = []
+    if public is None:
+        replay = {'replay_seconds': verify_event['stage_seconds'], 'receipt': {}}
+        verification = {'verification_seconds': seal_event['stage_seconds'], 'report': {}}
+    else:
+        root = work_root / settings['environment'] / run_id
+        replay, replay_ref = signed_checkpoint(root/'replay.json', job, 'replay', settings, public)
+        verification, verification_ref = signed_checkpoint(root/'verification.json', job, 'verification', settings, public)
+        require(verification['replay_sha256'] == canonical_hash(replay)
+                and len(replay['receipt']['accounts']) == len(verification['report']['accounts']) == len(plan['accounts'])
+                and verification['report']['evaluation']['cohort'] == cohort,
+                'trend_timing_checkpoint_account_matrix_differs')
+        # A resumed stage can be authenticated by its checkpoint although the event
+        # transition reused that checkpoint and therefore recorded no stage duration.
+        for event, value in ((verify_event, replay['replay_seconds']),
+                             (seal_event, verification['verification_seconds'])):
+            require(event['stage_seconds'] is None or event['stage_seconds'] == value,
+                    'trend_timing_stage_seconds_differs_from_checkpoint')
+
+        checkpoints = [replay_ref, verification_ref]
 
     replay_diag = diagnostic(replay['receipt'].get('diagnostic_timing'), 'trend_round_timing_v1', REPLAY_PARTS)
     verify_diag = diagnostic(verification['report'].get('diagnostic_timing'), 'trend_round_timing_v1', VERIFY_PARTS)
@@ -137,21 +144,28 @@ def summarize_run(cohort, run_id, job, events, plan, settings, transport, store,
     require(replay_outer is None or replay_outer >= -1e-5, 'trend_timing_replay_partition_exceeds_stage')
     require(verify_outer is None or verify_outer >= -1e-5, 'trend_timing_verify_partition_exceeds_stage')
 
+    bundle_raw = None if checkpoints else store.resolve(job['attestation']['manifest']['artifact_ref']['sha256']).read_bytes()
     manifest = verify_attestation(
-        job['attestation'], {settings['key_id']: transport['public_key_hex']},
+        job['attestation'], receipt_authority(settings, store, job=job),
         environment=settings['environment'], trial_id=job['trial_id'], task_id=transport['task_id'],
         lane=transport['lane'], definition_sha256=job['definition_sha256'],
         plan_revision=plan['plan_revision'], expected_accounts=plan['accounts'],
         resolve_many=store.resolve_many, build_sha256=settings['build_sha256'], run_id=run_id,
-        plan_sha256=job['plan_sha256'], audit_version=verification['report']['audit_version'],
-        resolve_expected=lambda sizes: store.resolve_many(sizes, expected_sizes=sizes, io_workers=4))
-    require(manifest['evaluation'] == verification['report']['evaluation']
-            and {(a['cohort'], a['role'], a['scenario'], a['computation_id']) for a in manifest['accounts']}
-            == {(a['cohort'], a['role'], a['scenario'], a['computation_id'])
-                for a in verification['report']['accounts']},
-            'trend_timing_attestation_and_checkpoint_differ')
+        plan_sha256=job['plan_sha256'], audit_version=verification['report'].get('audit_version'),
+        resolve_expected=lambda sizes: store.resolve_many(sizes, expected_sizes=sizes, io_workers=4),
+        verified_bundle_bytes=bundle_raw)
+    if checkpoints:
+        require(manifest['evaluation'] == verification['report']['evaluation']
+                and {(a['cohort'], a['role'], a['scenario'], a['computation_id']) for a in manifest['accounts']}
+                == {(a['cohort'], a['role'], a['scenario'], a['computation_id'])
+                    for a in verification['report']['accounts']},
+                'trend_timing_attestation_and_checkpoint_differ')
     evidence_paths = [ref['path'] for a in manifest['accounts'] for ref in a['evidence']]
-    require(set(evidence_paths) <= set(verification['files']), 'trend_timing_signed_files_incomplete')
+    if checkpoints:
+        require(set(evidence_paths) <= set(verification['files']), 'trend_timing_signed_files_incomplete')
+        bundle_file_count = len(verification['files'])
+    else:
+        bundle_file_count = len(parse_json(bundle_raw)['files'])
     for account in manifest['accounts']:
         listed = {Path(ref['path']).name for ref in account['evidence']
                   if ref['path'].startswith('accounts/'+account['computation_id']+'/')}
@@ -184,7 +198,7 @@ def summarize_run(cohort, run_id, job, events, plan, settings, transport, store,
     return {
         'run_id': run_id, 'trial_id': job['trial_id'], 'state': job['state'],
         'account_roles_scenarios': len(manifest['accounts']),
-        'signed_bundle_files': len(verification['files']),
+        'signed_bundle_files': bundle_file_count,
         'signed_account_evidence_paths': len(evidence_paths),
         'submitted_at': events[0]['updated_at'], 'worker_started_at': waits[-1]['started_at'],
         'succeeded_at': success_event['updated_at'],
@@ -197,8 +211,9 @@ def summarize_run(cohort, run_id, job, events, plan, settings, transport, store,
             'verification_seconds': seal_event['stage_seconds'] is None},
         'events': [{k: e[k] for k in ('sequence', 'state', 'updated_at', 'failure', 'stage_seconds')}
                    for e in events],
-        'checkpoint_refs': [replay_ref, verification_ref],
-        'attestation_signature_valid': True,
+        'checkpoint_refs': checkpoints,
+        'receipt_verified': True,
+        **({'attestation_signature_valid': True} if checkpoints else {}),
         'signed_bundle_and_every_cas_member_readback_valid': True,
         'required_native_account_tables_present': True,
         'timing': timing, 'compute_placement': replay.get('compute_placement'),
@@ -307,7 +322,7 @@ def build_report(round_dir, installation=None):
     require(definition.get('task_id', transport['task_id']) == transport['task_id']
             and transport['lane'] == 'trend_following'
             and all(settings[key] == transport[key] for key in
-                    ('environment', 'store_prefix', 'archive_root', 'key_id', 'build_sha256', 'public_key_hex'))
+                    ('environment', 'store_prefix', 'archive_root', 'build_sha256')) and receipt_identity(settings) == receipt_identity(transport)
             and (release is None or release['build_sha256'] == transport['build_sha256']),
             'trend_timing_frozen_release_differs')
     if 'research_plan_ref' in definition:
@@ -315,7 +330,8 @@ def build_report(round_dir, installation=None):
 
     store = CentralStore(prefix=settings['store_prefix'], archive_root=settings['archive_root'])
     jobs = MySQLJobs(store, settings['environment'])
-    public = Ed25519PublicKey.from_public_bytes(bytes.fromhex(transport['public_key_hex']))
+    public = (None if 'receipt_schema' in receipt_identity(settings) else
+              Ed25519PublicKey.from_public_bytes(bytes.fromhex(transport['public_key_hex'])))
     cohorts = {}
     with store.batch_connections():
         records = {cohort: jobs.get(run_id) for cohort, run_id in runs.items()}
@@ -409,7 +425,7 @@ def build_report(round_dir, installation=None):
     publication = client_stages['publish'].get('publish_attempts')
     return {
         'schema': 'trend_signed_service_stage_timings_v1',
-        'source': 'MySQLJobs.get, integrity-checked event sequence, signed worker checkpoints, Ed25519 envelope, full CAS member readback',
+        'source': 'MySQL job, stage events and archived account evidence',
         'task_id': transport['task_id'], 'round_number': definition.get('round_number'),
         'definition_sha256': definition_sha, 'build_sha256': transport['build_sha256'],
         'installation_sha256': sha256(installation.read_bytes()).hexdigest(),

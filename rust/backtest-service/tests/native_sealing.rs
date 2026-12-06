@@ -3,7 +3,6 @@
 #[path = "../src/plan.rs"] mod plan;
 #[path = "../src/native_sealing.rs"] mod native_sealing;
 
-use ed25519_dalek::{Signature, SigningKey, Verifier};
 use serde_json::{json, Value};
 
 fn fixture() -> (Value, Value, Value) {
@@ -33,7 +32,7 @@ fn fixture() -> (Value, Value, Value) {
 fn make(plan: &Value, job: &Value, saved: &Value) -> error::Result<Value> {
     let raw = native_sealing::bundle(&saved["files"])?;
     let reference = json!({"sha256":wire::sha256(&raw),"bytes":raw.len()});
-    native_sealing::sign(plan, job, saved, &raw, &reference, "eng-fixture", &SigningKey::from_bytes(&[9;32]))
+    native_sealing::receipt(plan, job, saved, &raw, &reference)
 }
 
 #[test]
@@ -44,11 +43,8 @@ fn python_golden_bundle_and_attestation_match() {
     assert_eq!(raw.len(), 251);
     assert_eq!(wire::sha256(&raw), "5cf8a4c5fcaa79b120fdc8c37d0e5c15774b90599bb5a2e4e3e5a401d937cf0a");
     let envelope = make(&plan, &job, &saved).unwrap();
-    assert_eq!(envelope["signature"], "3c498e923f423f332e9b2370ca62733b039bd4ae5e9242d74fd3ba7d2795fb1e9a0aa4061303f132f69f60548204c3c786933e2eaf68bbbee81a894598432306");
-    let mut bytes = [0u8;64];
-    hex::decode_to_slice(envelope["signature"].as_str().unwrap(), &mut bytes).unwrap();
-    SigningKey::from_bytes(&[9;32]).verifying_key().verify(
-        wire::canonical(&envelope["manifest"]).unwrap().as_bytes(), &Signature::from_bytes(&bytes)).unwrap();
+    assert!(wire::fields(&envelope, &["manifest"]));
+    assert!(envelope["manifest"].get("key_id").is_none());
     assert_eq!(envelope["manifest"]["accounts"][0]["evidence"][0]["sha256"], wire::sha256(b"abcde"));
     if let Some(path) = std::env::var_os("QR_SEAL_FIXTURE_OUT") {
         use std::io::Write;
@@ -63,9 +59,8 @@ fn rejects_changes_to_audit_scope_inventory_and_bundle() {
     let (plan, job, saved) = fixture();
     let raw = native_sealing::bundle(&saved["files"]).unwrap();
     let reference = json!({"sha256":wire::sha256(&raw),"bytes":raw.len()});
-    let key = SigningKey::from_bytes(&[9;32]);
     let mut changed = reference.clone(); changed["bytes"] = json!(raw.len()+1);
-    assert_eq!(native_sealing::sign(&plan,&job,&saved,&raw,&changed,"eng-fixture",&key).unwrap_err().code,
+    assert_eq!(native_sealing::receipt(&plan,&job,&saved,&raw,&changed).unwrap_err().code,
                "verified_evidence_changed");
     let mut changed = job.clone(); changed["plan_sha256"] = json!("0".repeat(64));
     assert_eq!(make(&plan,&changed,&saved).unwrap_err().code,"sealing_scope_differs");

@@ -1,5 +1,7 @@
 # Rust 独立回测服务需求与迁移方案
 
+**四线 Rust 现行合同（2026-12-06）。** 默认服务使用已完成作业、冻结计划、构建和 NAS 账表摘要核对结果。部署及调用无需签名密钥。本文有关密钥的早期方案留供追溯。[现行方案与回归](rust-order-service-simplification.md)
+
 2026-12-05，评审稿。功能盘点基于 `quant-research` 主干 `40d3e8468`。实施前还需冻结实际安装的构建、计划和受信签名范围，核对活动实例与仓库版本的差异。[现行服务需求](independent-backtest-service-requirements.md) · [操作与采用范围](../../ops/backtest_service/README.md)
 
 一期迁移趋势 `trend_following`、FIRE `bank_fire_cashflow`、AER `adaptive_etf_rotation` 和红利 `a_share_dividend_income` 四条研究线及其必需的共用服务能力，每条线对照 10 个不同策略的代表账务。金融行业 `financial_sector_tactical_allocation`、市场中性 `equity_market_neutral` 及其余路径进入二期。本次明确禁止中断恢复、续作、失败重试恢复、回切及相关实现和演练。已完成的历史验证留作记录。若交接已有队列的写入权，只对受影响的队列核对排空和唯一 owner。

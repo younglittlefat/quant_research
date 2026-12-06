@@ -16,6 +16,13 @@ else:
     from verify import client_source
 
 
+def original_authority(settings, job):
+    if settings.get('rust_engineering_root_identity'):
+        from quant_research_backtest_service.protocol import receipt_authority
+        return receipt_authority(settings, job=job)
+    return {settings['key_id']: settings['public_key_hex']}
+
+
 @lru_cache(maxsize=None)
 def admission_helper(name):
     try:
@@ -86,10 +93,10 @@ def _prior_trend_plan(release, run_id, cohort, settings, store):
 
     release = release.resolve(strict=True)
     previous = parse_json((release / 'installation.json').read_bytes())
-    trust = ('environment', 'store_prefix', 'key_id', 'public_key_hex')
+    trust = ('environment', 'store_prefix')
     if (any(previous[key] != settings[key] for key in trust)
             or Path(previous['archive_root']).resolve() != Path(settings['archive_root']).resolve()):
-        raise ValueError('Trend reference release must share the protected queue, archive and signing authority')
+        raise ValueError('Trend reference release must share the protected queue, archive namespace')
     jobs = MySQLJobs(store, settings['environment'])
     source = jobs.get(run_id)
     if source is None or source['state'] != 'succeeded' or source['principal'] != 'research':
@@ -101,7 +108,7 @@ def _prior_trend_plan(release, run_id, cohort, settings, store):
             or plan['execution']['cohort'] != cohort or canonical_hash(plan) != source['plan_sha256']
             or plan['build_sha256'] != previous['build_sha256'] or plan['disclosure'] != 'owner'):
         raise ValueError('Trend reference plan differs from the approved source cohort and release')
-    verify_attestation_manifest(source['attestation'], {previous['key_id']: previous['public_key_hex']},
+    verify_attestation_manifest(source['attestation'], original_authority(previous, source),
         environment=previous['environment'], trial_id=plan['trial_id'], task_id=plan['task_id'],
         lane=plan['lane'], definition_sha256=plan['definition_sha256'], plan_revision=plan['plan_revision'],
         expected_accounts=plan['accounts'], build_sha256=plan['build_sha256'], run_id=run_id,
@@ -453,7 +460,9 @@ def main():
     args = parser.parse_args()
     root = args.release.resolve(strict=True)
     settings = json.loads((root / "installation.json").read_bytes())
-    sys.path.insert(0, str(client_source(root, settings.get("client_release"))))
+    source = (Path(__file__).resolve().parents[2] / "src" if settings.get("rust_engineering_root_identity")
+              else client_source(root, settings.get("client_release")))
+    sys.path.insert(0, str(source))
     from quant_research.adapters.central import CentralStore
     from quant_research.adapters.storage import file_hash
     from quant_research.core.experiment import canonical_hash
@@ -550,7 +559,7 @@ def main():
         if not eligible or 'cost_policy' in old_plan['execution'] or canonical_hash(old_plan) != job['plan_sha256']:
             raise ValueError('Cost baseline is outside the selected historical contract')
         baseline = verify_attestation_manifest(
-            job['attestation'], {prior['key_id']: prior['public_key_hex']},
+            job['attestation'], original_authority(prior, job),
             environment=prior['environment'], trial_id=job['trial_id'], task_id=old_plan['task_id'],
             lane=old_plan['lane'], definition_sha256=old_plan['definition_sha256'],
             plan_revision=old_plan['plan_revision'], expected_accounts=old_plan['accounts'],

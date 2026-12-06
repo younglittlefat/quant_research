@@ -276,7 +276,7 @@ mod tests {
         assert_eq!(child_scope.physical_accounts(), scope.physical_accounts());
         assert_eq!(child_scope.logical_accounts(), scope.logical_accounts());
         let mut bad_origin = origin.clone();
-        bad_origin["envelope"]["signature"] = json!("0".repeat(128));
+        bad_origin["envelope"]["manifest"]["artifact_ref"]["sha256"] = json!("0".repeat(64));
         assert!(worker_trend62::prepare_replay(&plan, &release, &bad_origin).is_err());
         let audit = worker_trend62::audit(&plan, &release, &origin, &source, &input_files, &receipt).unwrap();
         let output = path("QR_HISTORICAL_REPACK");

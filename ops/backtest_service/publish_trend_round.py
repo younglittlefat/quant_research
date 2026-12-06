@@ -20,9 +20,8 @@ from tempfile import NamedTemporaryFile, TemporaryDirectory
 
 import numpy as np
 import pandas as pd
-from cryptography.exceptions import InvalidSignature
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
+from quant_research_backtest_service.protocol import receipt_identity, receipt_authority, verify_attestation_manifest
 from quant_research.adapters.central import CentralStore, artifact_file_identity
 from quant_research.adapters.research_efficiency import workload_rows
 from quant_research.adapters.storage import RunStore, file_hash, read_json, write_json
@@ -424,7 +423,7 @@ def checked_service_receipt(service_plan, run_id, archive, trust, verify_raw, en
     bundle_raw = archive.resolve(bundle_ref['sha256']).read_bytes()
     require(sha256(bundle_raw).hexdigest() == bundle_ref['sha256'] and
             len(bundle_raw) == bundle_ref['bytes'], 'trend_signed_bundle_changed')
-    verify_attestation(envelope, {trust['key_id']: trust['public_key_hex']},
+    verify_attestation(envelope, receipt_authority(trust, archive),
                        environment='engineering', trial_id=trial, task_id=service_plan['task_id'],
                        lane=LANE, definition_sha256=definition_sha,
                        plan_revision=service_plan['plan_revision'],
@@ -802,7 +801,7 @@ def _publish_frozen_rows(ledger, archive, release, runtime_path, definition_path
     files = computation_files()
     _release_source_check(release, files, approved)
     require(all(settings[key] == transport[key] for key in
-                ('environment', 'store_prefix', 'archive_root', 'build_sha256', 'key_id', 'public_key_hex'))
+                ('environment', 'store_prefix', 'archive_root', 'build_sha256')) and receipt_identity(settings) == receipt_identity(transport)
             and transport['task_id'] == task['run_id'], 'trend_publish_release_or_task_differs')
     runtime_raw, definition_raw = runtime_path.read_bytes(), definition_path.read_bytes()
     runtime, definition = parse_json(runtime_raw), parse_json(definition_raw)
@@ -939,26 +938,17 @@ def _review_attestation(signed, workspace, transport, service_plan):
     verify_ref(signed['verification_ref'], workspace)
     bundle_path = verify_ref(signed['artifact_bundle_ref'], workspace)
     envelope = read_json(envelope_path)
-    manifest = envelope['manifest']
-    require(manifest['key_id'] == transport['key_id'] and
-            manifest['environment'] == transport['environment'] == 'engineering' and
-            manifest['task_id'] == transport['task_id'] and manifest['lane'] == transport['lane'] == LANE and
-            manifest['trial_id'] == service_plan['trial_id'] and
-            manifest['plan_revision'] == service_plan['plan_revision'] and
-            manifest['plan_sha256'] == canonical_hash(service_plan) and
-            manifest['definition_sha256'] == service_plan['definition_sha256'] and
-            manifest['build_sha256'] == service_plan['build_sha256'] == transport['build_sha256'] and
-            isinstance(envelope.get('signature'), str) and len(envelope['signature']) == 128,
-            'trend_review_signed_scope_differs')
+    require(transport['environment'] == 'engineering' and transport['lane'] == LANE
+            and service_plan['build_sha256'] == transport['build_sha256'], 'trend_review_signed_scope_differs')
+    manifest = verify_attestation_manifest(envelope, receipt_authority(transport),
+        environment=transport['environment'], trial_id=service_plan['trial_id'], task_id=transport['task_id'],
+        lane=LANE, definition_sha256=service_plan['definition_sha256'], plan_revision=service_plan['plan_revision'],
+        expected_accounts=service_plan['accounts'], build_sha256=transport['build_sha256'],
+        plan_sha256=canonical_hash(service_plan))
     require(signed['artifact_bundle_ref']['sha256'] == manifest['artifact_ref']['sha256'] and
             bundle_path.stat().st_size == manifest['artifact_ref']['bytes'] and
             signed['service_artifact_ref'] == manifest['artifact_ref'],
             'trend_review_signed_artifact_differs')
-    try:
-        Ed25519PublicKey.from_public_bytes(bytes.fromhex(transport['public_key_hex'])).verify(
-            bytes.fromhex(envelope['signature']), canonical_bytes(manifest))
-    except (InvalidSignature, ValueError) as exc:
-        raise ValueError('trend_review_signature_invalid') from exc
     return manifest, bundle_path
 
 

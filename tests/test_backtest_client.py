@@ -60,14 +60,17 @@ def test_native_plans_distinguish_unmigrated_routes(tmp_path):
         'not-migrated': 'not_migrated'}
 
 
-def signed_fixture(release, server_port, database, identity):
+def receipt_fixture(release, server_port, database, identity, *, legacy=True):
     release.mkdir()
     archive = release / 'archive'
-    signing = Ed25519PrivateKey.generate()
     settings = dict(schema=1, environment='engineering', port=server_port, archive_root=str(archive),
-                    store_prefix=f'qr_bt_eng_client_{identity}_', key_id=f'eng-client-{identity}',
-                    key_file=str(release / 'private/signing.hex'), build_sha256=identity * 64,
-                    public_key_hex=signing.public_key().public_bytes_raw().hex())
+                    store_prefix=f'qr_bt_eng_client_{identity}_', build_sha256=identity * 64)
+    if legacy:
+        signing = Ed25519PrivateKey.generate()
+        settings.update(key_id=f'eng-client-{identity}', key_file=str(release / 'private/signing.hex'),
+                        public_key_hex=signing.public_key().public_bytes_raw().hex())
+    else:
+        settings.update(rust_engineering_root_identity=True, receipt_schema='qr-backtest-result-v2')
     store = CentralStore(prefix=settings['store_prefix'], archive_root=archive)
     table = store.prefix + 'object'
     database.execute(f'CREATE TABLE {table}(sha256 TEXT PRIMARY KEY, byte_size INTEGER, uri TEXT)')
@@ -96,13 +99,18 @@ def signed_fixture(release, server_port, database, identity):
     }}))
     manifest = {key: plan[key] for key in ('trial_id', 'task_id', 'lane', 'definition_sha256', 'plan_revision',
                                             'build_sha256')}
-    manifest.update(schema='qr-backtest-attestation-v1', environment='engineering', key_id=settings['key_id'],
+    manifest.update(schema=settings.get('receipt_schema', 'qr-backtest-attestation-v1'), environment='engineering',
                     run_id=identity * 32, audit_version='audit-fixture', attested_at='2026-12-05T00:00:00+00:00',
                     plan_sha256=sha256(canonical_bytes(plan)).hexdigest(),
                     accounts=[dict(role, computation_id='f' * 64, evidence=[dict(ledger, path='ledger.json')])
                               for role in accounts],
                     evaluation={'fixture': True}, artifact_ref=bundle)
-    return settings, sign_manifest(manifest, signing), store.object_path(metadata['sha256'])
+    if legacy:
+        manifest['key_id'] = settings['key_id']
+        envelope = sign_manifest(manifest, signing)
+    else:
+        envelope = {'manifest': manifest}
+    return settings, envelope, store.object_path(metadata['sha256'])
 
 
 def test_old_attestation_uses_retained_key_when_build_and_plan_match(tmp_path):
@@ -113,7 +121,7 @@ def test_old_attestation_uses_retained_key_when_build_and_plan_match(tmp_path):
     releases.mkdir()
     old, active = releases / 'old', releases / 'active'
     with sqlite3.connect(':memory:') as database:
-        old_settings, envelope, _ = signed_fixture(old, 1, database, 'a')
+        old_settings, envelope, _ = receipt_fixture(old, 1, database, 'a')
     (old / 'installation.json').write_bytes(canonical_bytes(old_settings))
     active.mkdir()
     shutil.copytree(old / 'plans', active / 'plans')
@@ -179,8 +187,8 @@ def test_rust_only_release_preserves_installed_client_and_original_trust(tmp_pat
         rust = releases / 'native-service'
         database_path = tmp_path / 'catalog.sqlite'
         with sqlite3.connect(database_path) as database:
-            old_install, old_result, extra = signed_fixture(legacy, server.server_port, database, 'a')
-            rust_install, new_result, _ = signed_fixture(rust, server.server_port, database, 'b')
+            old_install, old_result, extra = receipt_fixture(legacy, server.server_port, database, 'a')
+            rust_install, new_result, _ = receipt_fixture(rust, server.server_port, database, 'b', legacy=False)
         for result in (old_result, new_result):
             envelopes[result['manifest']['run_id']] = result
         shutil.copytree(REPO / 'src', legacy / 'src', ignore=shutil.ignore_patterns('__pycache__', '*.egg-info'))
@@ -293,3 +301,32 @@ def connect(**settings):
         finally:
             server.shutdown()
             thread.join(timeout=5)
+
+
+@pytest.mark.parametrize("schema", ["qr-backtest-attestation-v1", "qr-backtest-result-v2"])
+def test_rust_receipts_use_completed_job_without_key_material(schema):
+    from copy import deepcopy
+    from quant_research_backtest_service.protocol import receipt_authority, verify_attestation_manifest
+
+    run = 'a' * 32
+    role = {'role': 'candidate', 'scenario': 'normal', 'cohort': 'continuous'}
+    scope = dict(environment='engineering', trial_id='trial', task_id='task', lane='trend_following',
+                 definition_sha256='b'*64, plan_revision='c'*64, build_sha256='d'*64, plan_sha256='e'*64, run_id=run)
+    receipt = {'manifest': dict(schema=schema, **scope, audit_version='cash_orders_v1',
+                   attested_at='2026-12-06', accounts=[dict(role, computation_id='f'*64)],
+                   evaluation={'account_days': 1}, artifact_ref={'sha256': '0'*64, 'bytes': 20})}
+    if schema.endswith('v1'):
+        receipt['manifest']['key_id'] = 'historical'
+        receipt['signature'] = '1'*128
+    job = {'run_id': run, 'state': 'succeeded', 'attestation': deepcopy(receipt)}
+    authority = receipt_authority({'rust_engineering_root_identity': True}, job=job)
+    def verify():
+        return verify_attestation_manifest(receipt, authority, **scope, expected_accounts=[role])
+    assert verify() == receipt['manifest']
+    job['state'] = 'sealing'
+    with pytest.raises(ValueError, match='registered_result_differs'):
+        verify()
+    job['state'] = 'succeeded'
+    receipt['manifest']['evaluation']['account_days'] = True
+    with pytest.raises(ValueError, match='registered_result_differs'):
+        verify()

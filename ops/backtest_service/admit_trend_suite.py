@@ -18,7 +18,7 @@ from zipfile import ZipFile
 from quant_research.adapters.storage import file_hash, read_json, write_json
 from quant_research.continuity.provider_binding import reference
 from quant_research.core.experiment import canonical_hash
-from quant_research_backtest_service.protocol import plan_filename
+from quant_research_backtest_service.protocol import plan_filename, receipt_identity
 from quant_research_backtest_service.trend_round import COHORTS, LIVE_DAILY_COST, execution_identity_fields, suite_roles
 
 
@@ -90,9 +90,8 @@ def _install(release, previous):
             command += ['--worker-numeric-threads', threads.pop()]
         _run(command, previous)
     settings = read_json(release / 'installation.json')
-    trust = ('environment', 'store_prefix', 'archive_root', 'port', 'key_id',
-             'public_key_hex', 'worker_environment')
-    if (any(settings.get(key) != old.get(key) for key in trust) or
+    trust = ('environment', 'store_prefix', 'archive_root', 'port', 'worker_environment')
+    if (receipt_identity(settings) != receipt_identity(old) or any(settings.get(key) != old.get(key) for key in trust) or
             settings['parent_commit'] != subprocess.check_output(
                 ['git', 'rev-parse', 'HEAD'], cwd=WORKSPACE, text=True).strip()):
         raise ValueError('New release does not retain the prior protected service identity or source commit')
@@ -139,12 +138,12 @@ def transport_manifest(task_id, settings, provider, plans, prior=None):
     if set(plans) != set(COHORT_ORDER) or set(COHORT_ORDER) != set(COHORTS):
         raise ValueError('Trend cohort plan set differs')
     if prior is not None and (prior['schema'] != 'signed_service_batch_v1' or
-            any(prior[key] != settings[key] for key in ('store_prefix', 'archive_root',
-                                                       'key_id', 'public_key_hex'))):
+            receipt_identity(prior) != receipt_identity(settings) or
+            any(prior[key] != settings[key] for key in ('store_prefix', 'archive_root'))):
         raise ValueError('Reference transport uses another queue or signing authority')
     return dict(schema='signed_service_batch_v1', task_id=task_id, lane='trend_following',
                 environment='engineering', build_sha256=settings['build_sha256'],
-                key_id=settings['key_id'], public_key_hex=settings['public_key_hex'],
+                **receipt_identity(settings),
                 plan_refs=plans, base_provider_sha256=canonical_hash(provider),
                 store_prefix=settings['store_prefix'], archive_root=settings['archive_root'],
                 concurrency=1, process_tree_rss_bytes=(prior['process_tree_rss_bytes']
@@ -202,8 +201,8 @@ def main(argv=None):
     if prior is not None:
         old_settings = read_json(previous_release / 'installation.json')
         if (prior['schema'] != 'signed_service_batch_v1' or
-                any(prior[key] != old_settings[key] for key in
-                    ('store_prefix', 'archive_root', 'key_id', 'public_key_hex'))):
+                receipt_identity(prior) != receipt_identity(old_settings) or
+                any(prior[key] != old_settings[key] for key in ('store_prefix', 'archive_root'))):
             raise ValueError('Prior transport differs from its installed service identity')
     if not args.apply:
         print(json.dumps({'task_id': args.task_id, 'candidate': definition['candidate_id'],

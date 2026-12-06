@@ -364,7 +364,7 @@ def _role_signal_serial(body, mandate, workspace, *, dispatch):
 
 def _signed_service_scope(body, mandate, workspace):
     """Check the frozen engineering transport, independent of financial versions."""
-    from quant_research_backtest_service.protocol import PlanRegistry
+    from quant_research_backtest_service.protocol import PlanRegistry, receipt_identity
     from quant_research_backtest_service.trend_round import COHORTS, SCENARIOS, execution_identity_fields, suite_roles
     from quant_research_backtest_service.trend_order_contract import financial_execution, strategy_digest
     from quant_research_backtest_service.trend_opening_policy import POLICY
@@ -377,8 +377,9 @@ def _signed_service_scope(body, mandate, workspace):
             'signed service mode conflicts with the task or native pool')
     ref = policy.get('service_execution_ref')
     transport = _signed_read(ref, workspace)
-    require(set(transport) == {'schema', 'task_id', 'lane', 'environment', 'build_sha256',
-                               'key_id', 'public_key_hex', 'plan_refs', 'base_provider_sha256',
+    authority = receipt_identity(transport)
+    require(set(transport) == {*authority, 'schema', 'task_id', 'lane', 'environment', 'build_sha256',
+                               'plan_refs', 'base_provider_sha256',
                                'store_prefix', 'archive_root', 'concurrency', 'process_tree_rss_bytes'} and
             transport['schema'] == 'signed_service_batch_v1' and
             transport['task_id'] == body['run_id'] and transport['lane'] == body['lane'] and
@@ -386,10 +387,9 @@ def _signed_service_scope(body, mandate, workspace):
             transport['concurrency'] == 1 and
             type(transport['process_tree_rss_bytes']) is int and
             0 < transport['process_tree_rss_bytes'] <= 8 << 30 and
-            isinstance(transport['key_id'], str) and transport['key_id'] and
-            isinstance(transport['public_key_hex'], str) and
-            len(transport['public_key_hex']) == 64 and
-            all(char in '0123456789abcdef' for char in transport['public_key_hex']) and
+            ('receipt_schema' in authority or
+             (isinstance(authority['key_id'], str) and authority['key_id']
+              and isinstance(authority['public_key_hex'], str) and re.fullmatch('[0-9a-f]{64}', authority['public_key_hex']))) and
             isinstance(transport['build_sha256'], str) and
             len(transport['build_sha256']) == 64 and
             all(char in '0123456789abcdef' for char in transport['build_sha256']) and
@@ -517,7 +517,7 @@ def _signed_service_finish(body, mandate, workspace, spec, *, correct, evidence_
     """Verify one full signed suite, then its exact native campaign projection."""
     from ..adapters.central import CentralStore
     from .session import _operation_workloads
-    from quant_research_backtest_service.protocol import verify_attestation
+    from quant_research_backtest_service.protocol import receipt_authority, verify_attestation
     from quant_research_backtest_service.trend_round import check_cost_attestation
     from quant_research_backtest_service.trend_order_contract import financial_execution
 
@@ -556,14 +556,14 @@ def _signed_service_finish(body, mandate, workspace, spec, *, correct, evidence_
             'signed service receipt or artifact differs')
     key = ('signed_service_batch_v1', canonical_hash(service_plan),
            signed['envelope_ref']['sha256'], artifact['sha256'],
-           transport['key_id'], transport['public_key_hex'], transport['build_sha256'])
+           canonical_hash(transport))
     operation = _operation_workloads.get()
     cached = operation.get(key) if operation is not None else None
     if cached is None:
         archive = CentralStore(prefix=transport['store_prefix'], archive_root=transport['archive_root'])
         with archive.batch_connections():
             manifest = verify_attestation(
-                envelope, {transport['key_id']: transport['public_key_hex']},
+                envelope, receipt_authority(transport, archive),
                 environment=transport['environment'], trial_id=service_plan['trial_id'],
                 task_id=body['run_id'], lane=body['lane'],
                 definition_sha256=service_plan['definition_sha256'],

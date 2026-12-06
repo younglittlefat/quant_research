@@ -6,7 +6,7 @@ from zipfile import ZipFile
 from quant_research.adapters.central import CentralStore
 from quant_research.core.experiment import canonical_hash
 from quant_research_backtest_service.dividend_first_round import PACKET, TRIAL, matrix
-from quant_research_backtest_service.protocol import parse_json, plan_filename, require, verify_attestation
+from quant_research_backtest_service.protocol import parse_json, plan_filename, require, verify_attestation, receipt_authority
 
 
 STUDY = "dividend-income-20261201"
@@ -29,7 +29,7 @@ class SignedFirstRound:
             return store.resolve_many(sizes, expected_sizes=sizes)
 
         self.manifest = verify_attestation(
-            envelope, {release["key_id"]: release["public_key_hex"]}, environment="engineering",
+            envelope, receipt_authority(release, store), environment="engineering",
             trial_id=TRIAL, definition_sha256=DEFINITION, task_id=STUDY, lane=plan["lane"],
             plan_revision=plan["plan_revision"], expected_accounts=plan["accounts"], resolve_many=store.resolve_many,
             resolve_expected=resolve_expected,

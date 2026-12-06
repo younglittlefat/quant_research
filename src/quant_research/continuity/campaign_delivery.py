@@ -326,15 +326,16 @@ def _signed_service_repair_scope(signed_ref, old_ref, new_ref, body, workspace):
         require(len(approved) == 1 and admission.get('release_evidence', {}).get('build_sha256') == service['build_sha256']
                 and Path(plan_ref['path']).parent.parent == Path(admission['release']),
                 'signed service repair lacks exact operator-approved plan')
+        from quant_research_backtest_service.protocol import receipt_identity
+        authority = receipt_identity(descriptor)
         descriptor_fields = {'schema', 'environment', 'store_prefix', 'archive_root', 'work_root',
-                             'build_sha256', 'key_id', 'public_key_hex', 'port'}
+                             'build_sha256', *authority, 'port'}
         require(set(descriptor) == descriptor_fields and descriptor['schema'] == 'signed_service_public_descriptor_v1'
                 and descriptor['environment'] == 'engineering' and
                 descriptor['build_sha256'] == service['build_sha256'] and
                 resolved_nas_unc(descriptor['archive_root']) is not None and
                 resolved_nas_unc(descriptor['work_root']) is not None and
-                isinstance(descriptor['key_id'], str) and descriptor['key_id'] and
-                isinstance(descriptor['public_key_hex'], str) and descriptor['public_key_hex'],
+                all(isinstance(value, str) and value for value in authority.values()),
                 'signed service descriptor is not the public engineering scope')
         # The public projection must identify the installed release's real queue.
         # Never archive or return installation.json, which names private key material.

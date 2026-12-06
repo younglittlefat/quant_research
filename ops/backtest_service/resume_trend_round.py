@@ -10,6 +10,7 @@ import time
 
 from ops.backtest_service import publish_trend_round as publication
 from ops.backtest_service.trend_round_timings import client_stage
+from quant_research_backtest_service.protocol import receipt_identity
 from quant_research.adapters.central import CentralStore
 from quant_research.adapters.storage import RunStore, read_json
 from quant_research.continuity.central_ledger import MySQLResearchLedger
@@ -191,7 +192,7 @@ def _installed(instance, transport):
     release = Path(pointer.read_text('utf-8-sig').strip()).resolve()
     settings = read_json(release/'installation.json')
     require(all(settings[k] == transport[k] for k in
-                ('environment', 'store_prefix', 'archive_root', 'build_sha256', 'key_id', 'public_key_hex')),
+                ('environment', 'store_prefix', 'archive_root', 'build_sha256')) and receipt_identity(settings) == receipt_identity(transport),
             'trend_resume_instance_differs_from_mandate')
     return release, settings
 

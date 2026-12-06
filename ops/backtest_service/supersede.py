@@ -18,7 +18,7 @@ from quant_research_backtest_service.historical_replacement import (
 )
 from quant_research_backtest_service.historical_replay import logical_account
 from quant_research_backtest_service.jobs import MySQLJobs
-from quant_research_backtest_service.protocol import canonical_bytes, digest, parse_json, token, verify_attestation
+from quant_research_backtest_service.protocol import canonical_bytes, digest, parse_json, token, verify_attestation, receipt_authority
 from quant_research_backtest_service.qualification import SCHEMA as QUALIFICATION, historical_qualification
 
 if __package__:
@@ -125,7 +125,7 @@ def read_signed_result(release, receipt):
     envelope = receipt['envelope']
     claims = envelope['manifest']
     settings, plan = approved_release(release, claims['build_sha256'], claims['plan_sha256'],
-                                      claims['trial_id'], claims['definition_sha256'], claimed_key=claims['key_id'])
+                                      claims['trial_id'], claims['definition_sha256'], claimed_key=claims.get('key_id'))
     build = settings['build_sha256']
     check(settings['environment'] == 'engineering' and settings['store_prefix'] == historical_store_prefix(plan, settings=settings)
           and plan['build_sha256'] == build and is_exact_historical_plan(plan)
@@ -146,7 +146,7 @@ def read_signed_result(release, receipt):
         paths.update(archive.resolve_many(sizes, expected_sizes=sizes))
         return paths
 
-    manifest = verify_attestation(envelope, {settings['key_id']: settings['public_key_hex']},
+    manifest = verify_attestation(envelope, receipt_authority(settings, archive, job=job),
                                   environment=settings['environment'], trial_id=plan['trial_id'],
                                   task_id=plan['task_id'], lane=plan['lane'],
                                   definition_sha256=plan['definition_sha256'], plan_revision=plan['plan_revision'],

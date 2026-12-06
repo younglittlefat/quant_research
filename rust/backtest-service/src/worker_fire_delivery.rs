@@ -349,7 +349,7 @@ mod tests {
         let origin = json!({"schema":"qr-fire-original-evidence-v1","envelope":envelope.clone()});
         assert_eq!(prepare_replay(&plan, &release, &origin).unwrap().physical.len(), physical.len());
         let mut changed_origin = origin.clone();
-        changed_origin["envelope"]["signature"] = json!("0".repeat(128));
+        changed_origin["envelope"]["manifest"]["artifact_ref"]["sha256"] = json!("0".repeat(64));
         assert!(prepare_replay(&plan, &release, &changed_origin).is_err());
         let archive = Path::new(wire::text(&contract.installation, "archive_root"));
         let market = contract.market(&plan).unwrap();

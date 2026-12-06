@@ -148,7 +148,11 @@ impl Service {
                 return Err(invalid());
             }
         }
-        self.register(&value)
+        // Basic stock/ETF requests were validated above on the bytes just archived.
+        // Formed and externally identified accounts also bind scenario/formation evidence.
+        let needs_formation = value["execution"].get("admission_ref").is_some() || accounts.iter().any(|a| a.get("account_identity").is_some()) || decoded.values().any(|input| !matches!(
+            input, worker_orders::OrderInput::Stock(_) | worker_orders::OrderInput::Etf(_, false)));
+        self.register(&value, needs_formation)
     }
 
     fn prepare_admitted(&self, request: &Value, principal: &str) -> Result<Value> {
@@ -192,10 +196,10 @@ impl Service {
                 return Err(invalid());
             }
         }
-        self.register(&value)
+        self.register(&value, true)
     }
 
-    fn register(&self, value: &Value) -> Result<Value> {
+    fn register(&self, value: &Value, references_need_preflight: bool) -> Result<Value> {
         let file = plan::plan_filename(wire::text(&value,"trial_id"),wire::text(&value,"definition_sha256"))?;
         let target = self.root.join(file);
         let content = wire::canonical(&value)?.into_bytes();
@@ -203,7 +207,7 @@ impl Service {
             let path = crate::checked_file(&target)?;
             if fs::read(path).map_err(|_| invalid())? != content { return Err(Error::new("cash_orders_plan_conflict",409)); }
         } else {
-            worker_orders::preflight(value,&self.release)?;
+            if references_need_preflight { worker_orders::preflight(value,&self.release)?; }
             let temp = self.root.join(format!(".cash-orders-{}.tmp",uuid::Uuid::new_v4().simple()));
             let mut file = OpenOptions::new().write(true).create_new(true).open(&temp).map_err(|_| Error::unavailable())?;
             let published = (|| -> Result<()> {
@@ -260,12 +264,12 @@ mod tests {
         let request = json!({"trial_id":"fixture","task_id":"task","lane":"custom_lane","accounts":[
             {"role":"candidate","cohort":"continuous","scenario":"normal","input_ref":reference,"orders_ref":reference}]});
         let plan = prepared_plan(&request, "research", &build).unwrap();
-        assert!(service.register(&plan).is_err());
+        assert!(service.register(&plan, true).is_err());
         let target = root.join(plan::plan_filename("fixture", wire::text(&plan, "definition_sha256")).unwrap());
         fs::write(&target, wire::canonical(&plan).unwrap()).unwrap();
-        assert_eq!(service.register(&plan).unwrap()["definition_sha256"], plan["definition_sha256"]);
+        assert_eq!(service.register(&plan, true).unwrap()["definition_sha256"], plan["definition_sha256"]);
         fs::write(&target, b"{}").unwrap();
-        assert_eq!(service.register(&plan).unwrap_err().code, "cash_orders_plan_conflict");
+        assert_eq!(service.register(&plan, true).unwrap_err().code, "cash_orders_plan_conflict");
         crate::worker_fixture::cleanup(&root, "qr-order-registration");
     }
 

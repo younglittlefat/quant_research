@@ -16,7 +16,7 @@ from quant_research.adapters.storage import file_hash, read_json
 from quant_research.core.experiment import canonical_hash
 from quant_research_backtest_service.jobs import ACTIVE, MySQLJobs
 from quant_research_backtest_service.protocol import (
-    PlanRegistry, canonical_bytes, parse_json, plan_filename, require, verify_attestation_manifest,
+    PlanRegistry, canonical_bytes, parse_json, plan_filename, receipt_authority, require, verify_attestation_manifest,
 )
 
 from .admit import publish
@@ -76,7 +76,7 @@ def baseline(row, central):
     require(plan['runner'] == row['runner'] and plan['lane'] == LANE and plan['trial_id'] == row['trial']
             and plan['build_sha256'] == release['build_sha256'] and release['environment'] == 'engineering',
             'dividend_replay_plan_scope_differs')
-    manifest = verify_attestation_manifest(envelope, {release['key_id']: release['public_key_hex']},
+    manifest = verify_attestation_manifest(envelope, receipt_authority(release, old),
         environment='engineering', trial_id=plan['trial_id'], task_id=plan['task_id'], lane=plan['lane'],
         definition_sha256=plan['definition_sha256'], plan_revision=plan['plan_revision'],
         expected_accounts=plan['accounts'], build_sha256=release['build_sha256'], run_id=row['old_run'],

@@ -23,7 +23,7 @@ from quant_research.core.experiment import canonical_hash
 from quant_research.markets.trading_units import BOARD
 from quant_research_backtest_service.dividend_first_round import COHORTS, SCENARIOS, TABLES
 from quant_research_backtest_service.parquet_ledger import read_ledger, read_verified_tables
-from quant_research_backtest_service.protocol import parse_json, plan_filename, require, verify_attestation
+from quant_research_backtest_service.protocol import parse_json, plan_filename, require, verify_attestation, receipt_authority
 from .dividend_service_results import current_signed
 from .dividend_features import sector_at
 from .dividend_market_lineage import PARENT_PACKET, PARENT_ZIP, review_market_lineage
@@ -234,7 +234,7 @@ def signed_evidence(store, envelope, release_sha, trial, definition_sha, run):
     require(plan["accounts"] == accounts and plan["build_sha256"] == release["build_sha256"]
             and release["environment"] == "engineering", "dividend_review_scope_differs")
     manifest = verify_attestation(
-        envelope, {release["key_id"]: release["public_key_hex"]}, environment="engineering",
+        envelope, receipt_authority(release, store), environment="engineering",
         trial_id=trial, definition_sha256=plan["definition_sha256"], task_id=plan["task_id"], lane=plan["lane"],
         plan_revision=plan["plan_revision"], expected_accounts=accounts, build_sha256=release["build_sha256"],
         audit_version=("cash_orders_v1" if plan["runner"] == "historical" else "dividend_search_account_v1"),

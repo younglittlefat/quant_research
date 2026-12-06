@@ -150,8 +150,11 @@ def signed_service_case(tmp_path, monkeypatch):
         descriptor = {'schema': 'signed_service_public_descriptor_v1', 'environment': 'engineering',
                       'store_prefix': 'qr_bt_fixture_', 'archive_root': str(tmp_path/'service-archive'),
                       'work_root': str(tmp_path/'service-archive'/'runs'),
-                      'build_sha256': service['build_sha256'], 'key_id': 'fixture',
-                      'public_key_hex': 'ab'*32, 'port': 12345}
+                      'build_sha256': service['build_sha256'], 'port': 12345}
+        if number == 0:
+            descriptor.update(key_id='fixture', public_key_hex='ab'*32)
+        else:
+            descriptor['receipt_schema'] = 'qr-backtest-result-v2'
         descriptor_path = tmp_path/('descriptor-'+str(number)+'.json'); write_json(descriptor_path, descriptor)
         descriptors.append(session.reference(descriptor_path))
         write_json(release/'installation.json', {key: descriptor[key] for key in
@@ -263,7 +266,7 @@ def test_signed_service_delivery_calls_finish_without_pool_binding(tmp_path, mon
                         observed.append((spec['comparison_id'], kwargs['correct'], kwargs['evidence_refs'])))
     review_all(ledger)
     assert len(observed) == 1
-    assert observed[0][0].startswith('campaign:') and observed[0][1] is None and observed[0][2]
+    assert observed[0][0].startswith('campaign:') and observed[0][1] is True and len(observed[0][2]) > 1
 
 
 def test_planned_zero_account_repair_retains_exact_physical_identities(tmp_path):

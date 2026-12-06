@@ -69,7 +69,8 @@ if __name__ == '__main__':
         from verify import verified_result
         release, response = read_default(base, 'result', args[1])
         print(json.dumps(verified_result(release, response, Namespace(run_id=args[1], trial_id=args[2],
-                                                                     definition_sha256=args[3], tables=len(args)==5))))
+                                                                     definition_sha256=args[3], tables=len(args)==5),
+                                         live_settings=json.loads((release / "installation.json").read_bytes()))))
     elif args[0] in ('status', 'result', 'verify'):
         raise ValueError('Invalid read command arguments')
     elif args[0] == 'list-default':

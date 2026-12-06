@@ -218,27 +218,63 @@ def _readback(manifest, resolve_many, resolve_expected=None, verified_bundle_byt
             and all(path.stat().st_size == expected_sizes[sha] for sha, path in resolved.items()), 'bundle_member_readback_failed')
 
 
+RESULT_SCHEMA = 'qr-backtest-result-v2'
+
+
+def receipt_identity(settings):
+    """Fields a frozen transport needs to locate its result authority."""
+    if 'rust_engineering_root_identity' in settings or settings.get('receipt_schema') == RESULT_SCHEMA:
+        return {'receipt_schema': RESULT_SCHEMA}
+    return {key: settings.get(key) for key in ('key_id', 'public_key_hex')}
+
+
+def receipt_authority(settings, store=None, *, job=None):
+    """Select the source of a receipt from the local installation or frozen transport."""
+    if 'rust_engineering_root_identity' not in settings and settings.get('receipt_schema') != RESULT_SCHEMA:
+        return {settings['key_id']: settings['public_key_hex']}
+    if job is not None:
+        return lambda run: job if job['run_id'] == run else None
+    from quant_research.adapters.central import CentralStore
+    from .jobs import MySQLJobs
+    if store is None:
+        store = CentralStore(prefix=settings['store_prefix'], archive_root=settings['archive_root'])
+    return MySQLJobs(store, settings['environment']).get
+
+
 def verify_attestation_manifest(envelope, trusted_keys, *, environment, trial_id, task_id, lane, definition_sha256,
                                 plan_revision, expected_accounts, build_sha256=None, run_id=None,
                                 plan_sha256=None, audit_version=None):
-    """Authenticate signed claims. Callers must verify the archived members they consume."""
-    from cryptography.exceptions import InvalidSignature
-    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
-
-    exact_fields(envelope, ('manifest', 'signature'), 'invalid_attestation_fields')
-    manifest = envelope['manifest']
-    exact_fields(manifest, ('schema', 'environment', 'key_id', 'run_id', 'trial_id', 'task_id', 'lane',
-                            'definition_sha256', 'plan_revision', 'plan_sha256', 'build_sha256', 'audit_version',
-                            'attested_at', 'accounts', 'evaluation', 'artifact_ref'), 'invalid_manifest_fields')
-    require(token(manifest['key_id']) and manifest['key_id'] in trusted_keys, 'untrusted_signing_key')
-    signature = envelope['signature']
-    require(isinstance(signature, str) and re.fullmatch(r'[a-f0-9]{128}', signature) is not None, 'invalid_attestation_signature')
-    public_key = Ed25519PublicKey.from_public_bytes(bytes.fromhex(trusted_keys[manifest['key_id']]))
-    try:
-        public_key.verify(bytes.fromhex(signature), canonical_bytes(manifest))
-    except InvalidSignature as exc:
-        raise ServiceError('invalid_attestation_signature') from exc
-    require(manifest['schema'] == ATTESTATION_SCHEMA and manifest['environment'] == environment
+    """Check the registered result or a historical signature. Callers must verify the archived members they consume."""
+    manifest = envelope.get('manifest') if isinstance(envelope, dict) else None
+    require(isinstance(manifest, dict), 'invalid_attestation_fields')
+    fields = ('schema', 'environment', 'run_id', 'trial_id', 'task_id', 'lane', 'definition_sha256',
+              'plan_revision', 'plan_sha256', 'build_sha256', 'audit_version', 'attested_at',
+              'accounts', 'evaluation', 'artifact_ref')
+    if manifest.get('schema') == RESULT_SCHEMA:
+        require(callable(trusted_keys), 'registered_result_required')
+        exact_fields(envelope, ('manifest',), 'invalid_attestation_fields')
+        exact_fields(manifest, fields, 'invalid_manifest_fields')
+    else:
+        require(manifest.get('schema') == ATTESTATION_SCHEMA, 'attestation_scope_differs')
+        exact_fields(envelope, ('manifest', 'signature'), 'invalid_attestation_fields')
+        exact_fields(manifest, (*fields, 'key_id'), 'invalid_manifest_fields')
+    if callable(trusted_keys):
+        require(run_id_valid(manifest['run_id']), 'attestation_scope_differs')
+        job = trusted_keys(manifest['run_id'])
+        require(job and job.get('state') == 'succeeded' and
+                canonical_bytes(job.get('attestation')) == canonical_bytes(envelope), 'registered_result_differs')
+    else:
+        from cryptography.exceptions import InvalidSignature
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+        require(token(manifest['key_id']) and manifest['key_id'] in trusted_keys, 'untrusted_signing_key')
+        signature = envelope['signature']
+        require(isinstance(signature, str) and re.fullmatch(r'[a-f0-9]{128}', signature), 'invalid_attestation_signature')
+        public_key = Ed25519PublicKey.from_public_bytes(bytes.fromhex(trusted_keys[manifest['key_id']]))
+        try:
+            public_key.verify(bytes.fromhex(signature), canonical_bytes(manifest))
+        except InvalidSignature as exc:
+            raise ServiceError('invalid_attestation_signature') from exc
+    require(manifest['environment'] == environment
             and manifest['trial_id'] == trial_id and manifest['task_id'] == task_id and manifest['lane'] == lane
             and manifest['definition_sha256'] == definition_sha256 and manifest['plan_revision'] == plan_revision
             and (build_sha256 is None or manifest['build_sha256'] == build_sha256)
@@ -257,7 +293,7 @@ def verify_attestation_manifest(envelope, trusted_keys, *, environment, trial_id
 def verify_attestation(envelope, trusted_keys, *, environment, trial_id, task_id, lane, definition_sha256,
                        plan_revision, expected_accounts, resolve_many, build_sha256=None, run_id=None,
                        plan_sha256=None, audit_version=None, resolve_expected=None, verified_bundle_bytes=None):
-    """Verify trusted Ed25519 public keys and every byte via the central archive resolver."""
+    """Verify the receipt and read every referenced object through the central archive resolver."""
     manifest = verify_attestation_manifest(
         envelope, trusted_keys, environment=environment, trial_id=trial_id, task_id=task_id, lane=lane,
         definition_sha256=definition_sha256, plan_revision=plan_revision, expected_accounts=expected_accounts,

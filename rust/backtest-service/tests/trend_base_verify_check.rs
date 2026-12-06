@@ -35,6 +35,7 @@ mod queue {
     pub struct Store;
     impl Store {
         pub fn new(_: &str, _: &str) -> Result<Self> { Err(Error::bad("queue_unavailable_in_read_only_harness")) }
+        pub fn get(&self, _: &str) -> Result<Option<serde_json::Value>> { Err(Error::bad("queue_unavailable_in_read_only_harness")) }
         pub fn connection(&self) -> Result<mysql::PooledConn> { Err(Error::bad("queue_unavailable_in_read_only_harness")) }
         pub fn table(&self, _: &str) -> String { unreachable!("queue is unavailable in this harness") }
     }

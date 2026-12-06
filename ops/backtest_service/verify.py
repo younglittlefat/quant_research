@@ -1,4 +1,4 @@
-"""Consume a result against the locally installed public trust anchor and approved trial."""
+"""Read a completed result against its registered trial and archived accounts."""
 import argparse
 import json
 from pathlib import Path
@@ -33,7 +33,7 @@ def approved_release(active, claimed_build, claimed_plan, trial, definition, *, 
             continue
         settings = json.loads(metadata.read_bytes())
         if (settings["environment"] != "engineering" or settings["build_sha256"] != claimed_build
-                or (claimed_key is not None and settings["key_id"] != claimed_key)):
+                or ('rust_engineering_root_identity' not in settings and claimed_key is not None and settings.get("key_id") != claimed_key)):
             continue
         try:
             plan = PlanRegistry([], plan_dir=release / "plans").get(trial, definition, "research")
@@ -57,23 +57,25 @@ def main():
     args = parser.parse_args()
     root = args.release.resolve(strict=True)
     settings = json.loads((root / "installation.json").read_bytes())
-    sys.path.insert(0, str(client_source(root, settings.get("client_release"))))
+    source = (Path(__file__).resolve().parents[2] / "src" if (root / "qr-backtest.exe").is_file()
+              else client_source(root, settings.get("client_release")))
+    sys.path.insert(0, str(source))
     from quant_research_backtest_service.cli import dispatch
     if args.archived:
         from legacy_service import historical_read
         response = historical_read(root, 'result', args.run_id)
     else:
         response = dispatch(argparse.Namespace(action="result", run_id=args.run_id, url=f"http://127.0.0.1:{settings['port']}"))
-    print(json.dumps(verified_result(root, response, args)))
+    print(json.dumps(verified_result(root, response, args, live_settings=settings)))
 
 
-def verified_result(root, response, args):
+def verified_result(root, response, args, *, live_settings=None):
     from quant_research.adapters.central import CentralStore
     from quant_research.core.experiment import canonical_hash
     from quant_research_backtest_service.protocol import verify_attestation
     claims = response["manifest"]
     settings, plan = approved_release(root, claims["build_sha256"], claims["plan_sha256"], args.trial_id,
-                                      args.definition_sha256, claimed_key=claims["key_id"])
+                                      args.definition_sha256, claimed_key=claims.get("key_id"))
     archive = CentralStore(prefix=settings["store_prefix"], archive_root=settings["archive_root"])
 
     resolved = {}
@@ -84,7 +86,15 @@ def verified_result(root, response, args):
             resolved.update(paths)
         return paths
 
-    manifest = verify_attestation(response, {settings["key_id"]:settings["public_key_hex"]},
+    if 'rust_engineering_root_identity' in settings:
+        from quant_research_backtest_service.protocol import receipt_authority
+        # /result returns only the completed record for this run and instance.
+        same_queue = live_settings and live_settings['store_prefix'] == settings['store_prefix']
+        job = {'run_id': args.run_id, 'state': 'succeeded', 'attestation': response} if same_queue else None
+        authority = receipt_authority(settings, archive, job=job)
+    else:
+        authority = {settings['key_id']: settings['public_key_hex']}
+    manifest = verify_attestation(response, authority,
         environment=settings["environment"], trial_id=args.trial_id, definition_sha256=args.definition_sha256,
         task_id=plan["task_id"], lane=plan["lane"], plan_revision=plan["plan_revision"],
         expected_accounts=plan["accounts"], resolve_many=archive.resolve_many, build_sha256=settings["build_sha256"],
@@ -94,7 +104,7 @@ def verified_result(root, response, args):
               "build_sha256": manifest["build_sha256"], "artifact": manifest["artifact_ref"],
               "verified_accounts": len(manifest["accounts"]), "qualification": qualification,
               "stress_reference": manifest["evaluation"].get("stress_reference", {"status": "not_recorded"}),
-              "qualification_source": "signed_manifest" if qualification is not None else "absent_from_older_manifest"}
+              "qualification_source": ("registered_manifest" if claims["schema"] == "qr-backtest-result-v2" else "signed_manifest") if qualification is not None else "absent_from_older_manifest"}
     if args.tables:
         result["accounts"] = [
             {**{key: account[key] for key in ("role", "cohort", "scenario", "computation_id")},

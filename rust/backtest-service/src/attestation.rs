@@ -5,7 +5,6 @@ use crate::{
     queue::Store,
     wire,
 };
-use ed25519_dalek::{Signature, VerifyingKey};
 use mysql::{prelude::Queryable, Params};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -43,13 +42,15 @@ pub fn verify(
         wire::text(&settings, "store_prefix"),
         wire::text(&settings, "environment"),
     )?;
+    let job = store.get(run_id)?.ok_or_else(|| bad("run_not_available"))?;
+    check_registered(&job, &envelope)?;
     verify_members(manifest, &archive, &store)?;
     let evaluation = &manifest["evaluation"];
     let mut proof = json!({
         "run_id":run_id,"trial_id":trial,"scope":manifest["environment"],"build_sha256":manifest["build_sha256"],
         "artifact":manifest["artifact_ref"],"verified_accounts":manifest["accounts"].as_array().unwrap().len(),
         "qualification":evaluation["qualification"],"qualification_source":if evaluation.get("qualification").is_some_and(|x|!x.is_null()) {
-             "signed_manifest"
+             if manifest["schema"] == "qr-backtest-result-v2" {"registered_manifest"} else {"signed_manifest"}
         } else {"absent_from_older_manifest"},
         "stress_reference":evaluation.get("stress_reference").cloned().unwrap_or_else(||json!({"status":"not_recorded"}))
     });
@@ -88,66 +89,36 @@ fn read_member(root: &Path, reference: &Value) -> Result<Vec<u8>> {
     Ok(raw)
 }
 
+pub(crate) fn check_registered(job: &Value, envelope: &Value) -> Result<()> {
+    if job["state"] != "succeeded" || job["attestation"] != *envelope {
+        return Err(bad("registered_result_differs"));
+    }
+    Ok(())
+}
+
 pub(crate) fn verify_manifest<'a>(
     envelope: &'a Value,
     settings: &Value,
     plan: &Value,
     run_id: &str,
 ) -> Result<&'a Value> {
-    if !wire::fields(envelope, &["manifest", "signature"]) {
-        return Err(bad("invalid_attestation_fields"));
-    }
     let m = &envelope["manifest"];
-    if !wire::fields(
-        m,
-        &[
-            "schema",
-            "environment",
-            "key_id",
-            "run_id",
-            "trial_id",
-            "task_id",
-            "lane",
-            "definition_sha256",
-            "plan_revision",
-            "plan_sha256",
-            "build_sha256",
-            "audit_version",
-            "attested_at",
-            "accounts",
-            "evaluation",
-            "artifact_ref",
-        ],
-    ) {
-        return Err(bad("invalid_manifest_fields"));
-    }
-    let id = wire::text(m, "key_id");
-    if !wire::token(id) || m["key_id"] != settings["key_id"] {
-        return Err(bad("untrusted_signing_key"));
-    }
-    let sig = wire::text(envelope, "signature");
-    if sig.len() != 128
-        || !sig
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-    {
-        return Err(bad("invalid_attestation_signature"));
-    }
-    let mut public = [0; 32];
-    hex::decode_to_slice(wire::text(settings, "public_key_hex"), &mut public)
-        .map_err(|_| bad("invalid_public_key"))?;
-    let public = VerifyingKey::from_bytes(&public).map_err(|_| bad("invalid_public_key"))?;
-    let mut raw_signature = [0; 64];
-    hex::decode_to_slice(sig, &mut raw_signature)
-        .map_err(|_| bad("invalid_attestation_signature"))?;
-    public
-        .verify_strict(
-            wire::canonical(m)?.as_bytes(),
-            &Signature::from_bytes(&raw_signature),
-        )
-        .map_err(|_| bad("invalid_attestation_signature"))?;
-    if m["schema"] != "qr-backtest-attestation-v1"
-        || m["environment"] != "engineering"
+    let mut fields = vec!["schema", "environment", "run_id", "trial_id", "task_id", "lane",
+        "definition_sha256", "plan_revision", "plan_sha256", "build_sha256", "audit_version",
+        "attested_at", "accounts", "evaluation", "artifact_ref"];
+    let valid_format = match wire::text(m, "schema") {
+        "qr-backtest-result-v2" => wire::fields(envelope, &["manifest"]),
+        // Historical rows are bound to the original completed job by callers.
+        "qr-backtest-attestation-v1" => {
+            fields.push("key_id");
+            let signature = wire::text(envelope, "signature");
+            wire::fields(envelope, &["manifest", "signature"]) && wire::token(wire::text(m, "key_id"))
+                && signature.len() == 128 && signature.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+        }
+        _ => false,
+    };
+    if !valid_format || !wire::fields(m, &fields) { return Err(bad("invalid_manifest_fields")); }
+    if m["environment"] != "engineering"
         || m["environment"] != settings["environment"]
         || m["run_id"] != run_id
         || !wire::run_id(run_id)
@@ -321,21 +292,19 @@ fn verify_file(path: &Path, sha: &str, expected: u64) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ed25519_dalek::{Signer, SigningKey};
 
     #[test]
-    fn signature_cannot_substitute_another_trial_or_incomplete_roles() {
-        let key = SigningKey::from_bytes(&[9; 32]);
+    fn registered_result_cannot_substitute_another_trial_or_incomplete_roles() {
         let plan = json!({
             "trial_id":"trial-1","task_id":"task-1","lane":"trend_following",
             "definition_sha256":"a".repeat(64),"plan_revision":"b".repeat(64),"build_sha256":"c".repeat(64),
             "accounts":[{"role":"candidate","cohort":"continuous","scenario":"normal"}]
         });
-        let settings = json!({"key_id":"eng-fixture","public_key_hex":hex::encode(key.verifying_key().as_bytes()),
+        let settings = json!({
                             "build_sha256":plan["build_sha256"],"environment":"engineering"});
         let run = "0123456789abcdef0123456789abcdef";
         let mut claims = json!({
-            "schema":"qr-backtest-attestation-v1","environment":"engineering","key_id":"eng-fixture","run_id":run,
+            "schema":"qr-backtest-result-v2","environment":"engineering","run_id":run,
             "trial_id":plan["trial_id"],"task_id":plan["task_id"],"lane":plan["lane"],
             "definition_sha256":plan["definition_sha256"],"plan_revision":plan["plan_revision"],
             "plan_sha256":wire::hash(&plan).unwrap(),"build_sha256":plan["build_sha256"],
@@ -343,22 +312,16 @@ mod tests {
             "accounts":[{"role":"candidate","cohort":"continuous","scenario":"normal","computation_id":"d".repeat(64)}],
             "evaluation":{"annualized":1.2e-5},"artifact_ref":{"sha256":"0".repeat(64),"bytes":1}
         });
-        let sign = |claims: &Value| {
-            json!({"manifest":claims,
-            "signature":hex::encode(key.sign(wire::canonical(claims).unwrap().as_bytes()).to_bytes())})
-        };
-        let mut envelope = sign(&claims);
+        let receipt = |claims: &Value| json!({"manifest":claims});
+        let mut envelope = receipt(&claims);
+        let job = json!({"state":"succeeded","attestation":envelope});
         assert!(verify_manifest(&envelope, &settings, &plan, run).is_ok());
+        assert!(check_registered(&job, &envelope).is_ok());
         envelope["manifest"]["evaluation"]["annualized"] = json!(0.0);
-        assert_eq!(
-            verify_manifest(&envelope, &settings, &plan, run)
-                .unwrap_err()
-                .code,
-            "invalid_attestation_signature"
-        );
+        assert!(check_registered(&job,&envelope).is_err());
         claims["trial_id"] = json!("trial-2");
         assert_eq!(
-            verify_manifest(&sign(&claims), &settings, &plan, run)
+            verify_manifest(&receipt(&claims), &settings, &plan, run)
                 .unwrap_err()
                 .code,
             "attestation_scope_differs"
@@ -366,7 +329,7 @@ mod tests {
         claims["trial_id"] = plan["trial_id"].clone();
         claims["accounts"][0]["role"] = json!("base");
         assert_eq!(
-            verify_manifest(&sign(&claims), &settings, &plan, run)
+            verify_manifest(&receipt(&claims), &settings, &plan, run)
                 .unwrap_err()
                 .code,
             "attestation_account_matrix_differs"

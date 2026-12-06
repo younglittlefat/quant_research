@@ -11,8 +11,6 @@ from types import SimpleNamespace
 import numpy as np
 import pandas as pd
 import pytest
-from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from ops.backtest_service import publish_trend_round as publisher
 from quant_research.core.experiment import canonical_hash, EvidenceError
@@ -775,18 +773,16 @@ def test_review_requires_complete_signed_evaluation_and_reads_alias_once(tmp_pat
                     'accounts': [{'role': row['role'], 'cohort': cohort, 'scenario': row['scenario']}
                                  for row in signed_accounts]}
     plan['signed_suite']['plan_sha256'] = canonical_hash(service_plan)
-    transport = {'key_id': 'key', 'task_id': 'task', 'lane': publisher.LANE,
+    transport = {'receipt_schema': 'qr-backtest-result-v2', 'task_id': 'task', 'lane': publisher.LANE,
                  'environment': 'engineering', 'build_sha256': 'b' * 64}
-    signer = Ed25519PrivateKey.generate()
-    transport['public_key_hex'] = signer.public_key().public_bytes(
-        serialization.Encoding.Raw, serialization.PublicFormat.Raw).hex()
-    manifest = {'accounts': signed_accounts, 'evaluation': evaluation,
-                'key_id': 'key', 'environment': 'engineering', 'task_id': 'task',
-                'lane': publisher.LANE, 'trial_id': 'trial', 'plan_revision': 1,
-                'plan_sha256': canonical_hash(service_plan),
-                'definition_sha256': 'd' * 64, 'build_sha256': 'b' * 64,
-                'artifact_ref': shared['service_artifact_ref']}
-    envelope = {'manifest': manifest, 'signature': signer.sign(publisher.canonical_bytes(manifest)).hex()}
+    manifest = {'schema': transport['receipt_schema'], 'run_id': '1' * 32, 'audit_version': 'fixture',
+                'attested_at': '2026-12-06', 'accounts': signed_accounts, 'evaluation': evaluation,
+                'environment': 'engineering', 'task_id': 'task', 'lane': publisher.LANE,
+                'trial_id': 'trial', 'plan_revision': 1, 'plan_sha256': canonical_hash(service_plan),
+                'definition_sha256': 'd' * 64, 'build_sha256': 'b' * 64, 'artifact_ref': shared['service_artifact_ref']}
+    envelope = {'manifest': manifest}
+    registered = {'state': 'succeeded', 'attestation': json.loads(json.dumps(envelope))}
+    monkeypatch.setattr(publisher, 'receipt_authority', lambda _: lambda run: registered)
     monkeypatch.setattr(publisher, 'verify_ref', lambda *args: tmp_path / 'envelope.json')
     monkeypatch.setattr(publisher, 'read_json', lambda path: envelope)
     monkeypatch.setattr(publisher, 'file_hash', lambda path: 'm' * 64)
@@ -804,15 +800,15 @@ def test_review_requires_complete_signed_evaluation_and_reads_alias_once(tmp_pat
     monkeypatch.setattr(publisher, 'compare_summaries', lambda *args: {})
     publisher._review_cohort([row], tmp_path, transport, service_plan)
     assert len(loaded) == len(set(loaded)) == len(jobs) - len(publisher.SCENARIOS)
-    envelope['signature'] = '0' * 128
-    with pytest.raises(Exception, match='trend_review_signature_invalid'):
+    manifest['attested_at'] = 'changed'
+    with pytest.raises(Exception, match='registered_result_differs'):
         publisher._review_cohort([row], tmp_path, transport, service_plan)
     evaluation['comparisons'][item]['cash/normal']['annual_return_gap'] = 1.
-    envelope['signature'] = signer.sign(publisher.canonical_bytes(manifest)).hex()
+    registered['attestation'] = json.loads(json.dumps(envelope))
     with pytest.raises(Exception, match='trend_review_signed_comparison_differs'):
         publisher._review_cohort([row], tmp_path, transport, service_plan)
     del evaluation['comparisons']
-    envelope['signature'] = signer.sign(publisher.canonical_bytes(manifest)).hex()
+    registered['attestation'] = json.loads(json.dumps(envelope))
     with pytest.raises(Exception, match='trend_review_signed_evaluation_incomplete'):
         publisher._review_cohort([row], tmp_path, transport, service_plan)
 

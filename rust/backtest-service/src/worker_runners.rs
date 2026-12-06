@@ -4,6 +4,7 @@ use crate::{error::{Error, Result}, native_sealing, plan, trend_replay, wire, wo
 use serde_json::Value;
 use std::path::Path;
 
+#[derive(Clone, Copy)]
 pub(crate) enum NativeRunner {
     HistoricalTrend,
     RegisteredTrend,

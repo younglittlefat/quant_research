@@ -418,8 +418,7 @@ impl WorkerConnection<'_> {
 
     /// Complete one new, normally executed job. The opaque receipt binds the
     /// current job and fenced owner to the audited, read-back archive and
-    /// independently verified envelope. The caller must still enforce the
-    /// protected service, auditor, and signer boundaries before enabling it.
+    /// independently audited receipt.
     pub(crate) fn complete_normal(
         &mut self,
         job: &Value,
@@ -431,7 +430,7 @@ impl WorkerConnection<'_> {
             return Err(Error::bad("invalid_normal_completion"));
         }
         let owner = self.new_job_owner(job)?;
-        let (envelope, audit_record_ref) = receipt.revalidate(self.store, job, &owner)?;
+        let envelope = receipt.revalidate(self.store, job, &owner)?;
         let mut tx = self.conn.start_transaction(TxOpts::default())?;
         Self::check_lock(&mut tx, &self.lock)?;
         let run = wire::text(job, "run_id");
@@ -446,7 +445,6 @@ impl WorkerConnection<'_> {
         let mut completed = current;
         completed["state"] = json!("succeeded");
         completed["attestation"] = envelope;
-        completed["audit_record_ref"] = audit_record_ref;
         completed["stage_seconds"] = json!(stage_started.map(|started| started.elapsed().as_secs_f64()));
         self.store.update(&mut tx, &mut completed)?;
         tx.commit()?;

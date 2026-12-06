@@ -48,7 +48,6 @@ mod wire;
 mod worker;
 mod worker_aer;
 mod worker_archive;
-mod worker_audit;
 mod worker_dividend;
 mod worker_fire;
 mod worker_orders;
@@ -64,7 +63,7 @@ mod worker_fixture;
 
 use error::{Error, Result};
 use std::{env, fs, path::Path, sync::Arc, time::Duration};
-use ed25519_dalek::SigningKey;
+
 
 fn settings(path: &str) -> Result<serde_json::Value> {
     let config = checked_file(Path::new(path))?;
@@ -174,24 +173,12 @@ fn run_worker(config: &str, release: &str, once: bool) -> Result<()> {
     let archive = Path::new(wire::text(&install, "archive_root"));
     let work = Path::new(wire::text(&install, "work_root"));
     let work = work.canonicalize().map_err(|_| Error::bad("invalid_worker_settings"))?;
-    let key_id = wire::text(&install, "key_id");
-    if !wire::token(key_id) { return Err(Error::bad("invalid_worker_settings")); }
-    let key_path = checked_file(Path::new(wire::text(&install, "key_file")))?;
-    let key_hex = fs::read_to_string(key_path).map_err(|_| Error::bad("invalid_worker_signing_key"))?;
-    let mut secret = [0u8; 32];
-    hex::decode_to_slice(key_hex.trim(), &mut secret).map_err(|_| Error::bad("invalid_worker_signing_key"))?;
-    let key = SigningKey::from_bytes(&secret);
-    secret.fill(0);
-    if hex::encode(key.verifying_key().as_bytes()) != wire::text(&install, "public_key_hex") {
-        return Err(Error::bad("invalid_worker_signing_key"));
-    }
     let root = settings["plan_dir"].as_str().map(Path::new);
     let registry = plan::Registry::new(&settings["plans"], root)?;
     let store = Arc::new(store);
     let archive = worker_archive::Archive::new(archive, Arc::clone(&store))?;
-    let installation_path = release.join("installation.json");
     let worker = worker::NormalWorker { store:&store, registry:&registry, archive:&archive, work_root:&work,
-        installation_path:&installation_path, installation:&install, build, signer:&key };
+        release:&release, build };
     if once {
         let result = worker.step()?;
         let output = result.as_ref().map(queue::status).unwrap_or_else(|| serde_json::json!({"state":"idle"}));
@@ -222,8 +209,6 @@ fn run() -> Result<()> {
         .collect::<Vec<_>>()
         .as_slice()
     {
-        ["internal-engineering-audit", installation] => worker_audit::child(Path::new(installation)),
-        ["internal-engineering-replay", installation] => worker_audit::replay_child(Path::new(installation)),
         ["build-id"] => {
             println!("{}", wire::canonical(&serde_json::json!({"build_sha256":build_id()?}))?);
             Ok(())
@@ -264,7 +249,6 @@ fn run() -> Result<()> {
                 .map_err(|_| Error::unavailable())?
                 .block_on(http::serve(api, port))
         }
-        ["retry", _, _] => Err(Error::bad("retry_not_in_scope")),
         ["plans", release, filters @ ..] => {
             let installation = checked_file(&Path::new(release).join("installation.json"))?;
             let installed = wire::parse(&fs::read(installation).map_err(|_| Error::bad("installation_unavailable"))?)?;

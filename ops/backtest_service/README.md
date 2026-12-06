@@ -4,13 +4,15 @@
 
 2026-12-06 起，趋势、FIRE、AER、红利的新账户计算默认由本机 Rust 服务执行，回执保留实际环境 `engineering`。从干净终端调用，无需手选安装。四线旧 Python 服务禁止新计算。其他 lane 沿用各自现役入口。[切换验收](../../reports/rust-backtest-migration-20261205/daily-cutover.md)
 
+当前 Rust 安装使用客户端访问令牌。新回执仅含 `manifest`，格式为 `qr-backtest-result-v2`。在线 `verify` 从服务取成功结果并检查归档，从文件复核时先核对对应队列中的已完成作业。历史 v1 回执按原构建和运行 ID 查询。[版本验收](../../reports/rust-backtest-migration-20261205/keyless-receipts.md)
+
 1. 沿用所属 lane 的冻结定义、周期、情景、候选和 Base。按下文“冻结研究经通用订单提交”形成并登记矩阵，`prepare-orders` 返回订单计划的 `trial_id` 和 `definition_sha256`。
-2. 活动研究任务用 `python -m quant_research.cli research run --lane LANE --input request.json` 排队。`request.json` 含上述两项以及本次提交的 `idempotency_key`。服务计划须属于当前任务和 lane。已登记计划也可以用下面的 `client.ps1 submit` 提交。提交返回服务运行 ID；成功后验签读表，再沿原评价、经济复盘和中央任务交付流程登记。
+2. 活动研究任务用 `python -m quant_research.cli research run --lane LANE --input request.json` 排队。`request.json` 含上述两项以及本次提交的 `idempotency_key`。服务计划须属于当前任务和 lane。已登记计划也可以用下面的 `client.ps1 submit` 提交。提交返回服务运行 ID；成功后用 `verify` 读表，再沿原评价、经济复盘和中央任务交付流程登记。
 3. 历史查询从中央当前交付的 `result_ref` 开始。旧签结果用原实例或原安装的 `plans`、`status`、`result` 和 `verify RUN TRIAL SHA --tables`。四线独占 Python 端口已关闭，客户端在本机经原身份核对和原 MySQL、NAS 归档读回。旧策略仅在产生新账户时需要订单适配。
 
 ## 研究客户端
 
-默认状态与结果查询直接访问当前 Rust 实例；运行不存在时查询旧默认实例。其他历史实例按原名称显式选取。四线原位升级沿同一日常指针、队列和 NAS 根激活新构建，旧安装继续提供历史计划和公钥。已登记到目标归档的新研究订单可以传 `orders_ref`，首次上传沿用 `orders`。[修复与验收](../../docs/research-framework/rust-order-service-simplification.md)
+默认状态与结果查询直接访问当前 Rust 实例；运行不存在时查询旧默认实例。其他历史实例按原名称显式选取。四线原位升级沿同一日常指针、队列和 NAS 根激活新构建，旧安装继续提供原始计划和构建信息。已登记到目标归档的新研究订单可以传 `orders_ref`，首次上传沿用 `orders`。[修复与验收](../../docs/research-framework/rust-order-service-simplification.md)
 
 在主仓库使用下面的命令。客户端自动定位安装版本、端口和本机用户的令牌文件。首个命令列出当前准入的试验和定义摘要。
 
@@ -23,9 +25,9 @@
 & ./ops/backtest_service/client.ps1 verify $run $trial $sha
 ```
 
-同一提交使用同一个幂等键。结果状态为 `succeeded` 后可取回。`verify` 按已安装版本中的公开验签密钥和试验计划检查运行 ID、环境、构建、角色×周期×场景以及 NAS 实际账表。同一试验重试沿原运行 ID 查询；原计算、核验、归档或签发失败的阶段和异常保留在服务日志与作业事件中。
+同一提交使用同一个幂等键。结果状态为 `succeeded` 后可取回。`verify` 按已完成作业及登记计划检查运行 ID、环境、构建、角色×周期×场景以及 NAS 实际账表。同一试验重试沿原运行 ID 查询；原计算、核验、归档或签发失败的阶段和异常保留在服务日志与作业事件中。
 
-仅含 Rust 服务运行时的安装可在 `installation.json` 的 `client_release` 中指定同一本机服务目录 `releases/` 下已受信的旧 Python 安装名。`client.ps1` 和运营方的 `admit.py` 从该安装加载客户端与准入工具源码，从所选 Rust 安装读取端口、提交构建和当前计划。运营方可通过 `client_token_file` 指定客户端令牌的绝对路径。省略该字段时继续从 `key_file` 所在目录读取 `client.token`。保留签发旧回执的安装元数据和登记计划，以便 `verify` 根据签发构建查找对应公钥及归档。Rust 服务进程独立使用其可执行文件和服务配置；登记计划不表示相应 runner 已完成移植。
+仅含 Rust 服务运行时的安装可在 `installation.json` 的 `client_release` 中指定同一本机服务目录 `releases/` 下已受信的旧 Python 安装名。`client.ps1` 和运营方的 `admit.py` 从该安装加载客户端与准入工具源码，从所选 Rust 安装读取端口、提交构建和当前计划。运营方可通过 `client_token_file` 指定客户端令牌的绝对路径。省略该字段时继续从 `key_file` 所在目录读取 `client.token`。保留签发旧回执的安装元数据和登记计划，以便 `verify` 根据原构建查找对应计划及归档。Rust 服务进程独立使用其可执行文件和服务配置；登记计划不表示相应 runner 已完成移植。
 
 Rust 安装的 `plans` 还显示 `rust_route`：`available_for_preflight` 表示已有对应适配器，提交时仍核对该计划的实际来源和合同；`not_migrated` 表示尚未实现。原 Python 安装的列表格式不变。
 
@@ -69,7 +71,7 @@ $env:PYTHONPATH = (Resolve-Path src).Path
 
 引用结果时同时记录 `verify` 给出的 `scope`、`run_id`、`artifact.sha256` 和 `qualification`。历史结果的 `original_accounts_checked` 是已核对的不同账户数。`limitations` 中每一项给出有冻结证据的账户数和证据摘要，`unknown` 表示尚无相符的证据。早期签名缺此字段时，客户端显示 `qualification_source=absent_from_older_manifest`。本机工程结果不得登记为生产采用。
 
-新构建的 `result` 和 `verify` 默认返回签名结果中的 `stress_reference`。agent 按 `roles[角色]` 读取。用 `verified_scenarios` 查看同周期的费用、延迟等实跑对照，用 `execution_cohort` 和 `execution.samples` 查看漏买、错过调仓、剔除标的的原生重放。每个样本列出被选日期或证券、受影响意图数和收益风险变化。`concentration.years` 给出各年盈利最集中的交易标的，`sector_concentration` 在行业来源可用时给出行业组。回撤以负数表示，回撤差为正表示变浅。结果供研究解释，缺项读 `reason`。旧签名在 `verify` 中显示 `not_recorded`。[默认口径、兼容性与验收](../../docs/research-framework/backtest-stress-reference.md)
+新构建的 `result` 和 `verify` 默认返回回执中的 `stress_reference`。agent 按 `roles[角色]` 读取。用 `verified_scenarios` 查看同周期的费用、延迟等实跑对照，用 `execution_cohort` 和 `execution.samples` 查看漏买、错过调仓、剔除标的的原生重放。每个样本列出被选日期或证券、受影响意图数和收益风险变化。`concentration.years` 给出各年盈利最集中的交易标的，`sector_concentration` 在行业来源可用时给出行业组。回撤以负数表示，回撤差为正表示变浅。结果供研究解释，缺项读 `reason`。旧签名在 `verify` 中显示 `not_recorded`。[默认口径、兼容性与验收](../../docs/research-framework/backtest-stress-reference.md)
 
 新会话可直接复核已签发的两银行试验。下列命令只读回既有结果。它覆盖 64 个交易日、20 笔成交、39,396.40 元股息及 150.14 元 FIFO 股息补税。[独立核账记录](../../reports/independent-service-20261128/README.md)
 
@@ -285,9 +287,9 @@ foreach ($p in $prepared.plans) {
 
 核对报告为 `//FNOS/backtesting_archive/quant_research/tests/independent-service-20261128/fire-cash-journal-bound-25f5bcbfbd9f4729892c7fa2598b4f27.json`，SHA-256 为 `2dadb0ad3eb7477c3b9c3908d5db46bb7cc45b4ec54c1898e7399dc6004ca877`。该报告读取既有运行，回放次数为零。[核对器](../../tests/engineering/check_fire_cash_journal.py)
 
-新版 worker 签署回放和核验阶段的检查点，签名覆盖环境、构建、试验计划、运行 ID、阶段及内容摘要。续跑先验签，再复用检查点。待恢复的旧运行需使用其原安装版本及原信任配置。已签发的结果仍按各自的原版本回读验签。
+旧 Python worker 签署回放和核验阶段的检查点，签名覆盖环境、构建、试验计划、运行 ID、阶段及内容摘要。续跑先验签，再复用检查点。待恢复的旧运行需使用其原安装版本及原信任配置。已签发的结果仍按各自的原版本回读验签。
 
-当前 worker 只接受工程环境。原生数据由已登记的运营方冻结，现金分红须带可见时间。原生信号子进程只继承有限的环境变量，仍以宿主运行账户访问系统。正式部署须隔离研究管理员与服务主机、部署、签名密钥及 NAS 写入权限，并保护正在核验的工作文件。恢复检查点签名保护冻结后内容的完整性。
+上述旧 Python worker 只接受工程环境。原生数据由已登记的运营方冻结，现金分红须带可见时间。原生信号子进程只继承有限的环境变量，仍以宿主运行账户访问系统。这些独立部署要求属于当时的 Python 设计。四线当前 Rust 运行和发布要求见本文开头。恢复检查点签名保护冻结后内容的完整性。
 
 ## 本机工程部署
 
@@ -307,7 +309,7 @@ Rust 工程安装目录包含 `qr-backtest.exe`、`config.json`、`installation.
 
 隔离工程表由安装目录中的 `qr-backtest.exe initialize CONFIG` 建立。完成工程登记后，现有 `start.ps1 -Release INSTALL -AtLogon` 可启动该 Rust 安装的 API 与唯一 worker，调度仍通过现有 `pythonw.exe` 无窗口包装。任务名按安装前缀区分，启动器和日志保存在安装目录下。Rust 服务进程继续从既有 `MYSQL_*` 环境机制取得凭据。[后台无窗口启动](../../docs/background-no-window.md)
 
-`release.py`、`freeze_release.py` 和 `activate.ps1` 对应现有 Python 安装。Rust 工程前缀和 NAS 根受隔离约束，现役同队列接替仍需验收。旧运行 ID 留在原队列，已取得的原签名回执可使用原安装公钥、计划和归档目录验签。[安装接入与证据](../../reports/rust-backtest-migration-20261205/client-compatibility.md#隔离工程安装与正常启动)
+旧 Python 安装使用 `release.py` 和 `freeze_release.py`。Rust 新版本沿原队列通过 `activate.ps1` 切换，日常及具名实例使用原运行 ID 读历史回执。[当前在用构建及验收](../../reports/rust-backtest-migration-20261205/keyless-receipts.md)
 
 ## 查询 27 个候补的历史复测
 
@@ -417,6 +419,6 @@ $py = 'D:/miniconda3/envs/backtesting/python.exe'
 & $py -B -m ops.backtest_service.resume_trend_round --task-id $task --instance $instance --apply --analysis $analysis --closeout $closeout
 ```
 
-第一个研究命令只查询。第二个命令补齐冻结登记、提交缺少的周期、等待独立服务并收集验签账表，最后可写出原研究目录内的数值复盘 JSON。已确认的运行映射沿用原 `service-runs.json`，冻结、派发检查、提交、轮询等待、收集、数值复盘、发布和结案会记下各次墙钟；等待与 worker 执行重叠。结案墙钟在结案返回后生成，可用原 `trend_round_timings.py` 派生读取。要先返回运行 ID 可加 `--no-wait`。进程断开后重跑同一命令，控制程序从服务原始幂等键恢复。已失败的周期返回原 run ID 和原因，进程以非零退出；操作员沿原服务流程修复。具名实例的构建、队列和验签公钥必须与任务一致。
+第一个研究命令只查询。第二个命令补齐冻结登记、提交缺少的周期、等待独立服务并收集验签账表，最后可写出原研究目录内的数值复盘 JSON。已确认的运行映射沿用原 `service-runs.json`，冻结、派发检查、提交、轮询等待、收集、数值复盘、发布和结案会记下各次墙钟；等待与 worker 执行重叠。结案墙钟在结案返回后生成，可用原 `trend_round_timings.py` 派生读取。要先返回运行 ID 可加 `--no-wait`。进程断开后重跑同一命令，控制程序从服务原始幂等键恢复。已失败的周期返回原 run ID 和原因，进程以非零退出；操作员沿原服务流程修复。具名实例的构建、队列及回执版本须与任务一致。
 
 `needs_economic_analysis` 表示资金结果已就绪。研究者按已有六节格式给每个比较撰写经济复盘；`needs_closeout` 表示尚需研究结论与证据引用。最后一次调用通过原研究账本发布和结案。已结案任务只需第一条查询命令即可从中央交付与签名原件找回八个运行 ID 和产物摘要。新增机制只在框架中声明并完成原准入，每轮无需编写调度程序。验证记录见[趋势编排、复用和资产池整改](../../docs/research-framework/trend-spiral-maintainability-20261204.md)。

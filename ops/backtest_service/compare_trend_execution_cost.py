@@ -10,7 +10,7 @@ from quant_research.adapters.storage import file_hash, read_json, write_json
 from quant_research.core.evaluation import metrics, paired_metrics, session_returns
 from quant_research.core.experiment import canonical_hash
 from quant_research_backtest_service.jobs import MySQLJobs
-from quant_research_backtest_service.protocol import parse_json, require, verify_attestation
+from quant_research_backtest_service.protocol import parse_json, require, verify_attestation, receipt_authority
 from quant_research_backtest_service.trend_round import LIVE_DAILY_COST, LIVE_DAILY_SLIPPAGE
 
 from .verify import approved_release
@@ -24,7 +24,7 @@ def issued_round(release, run_id, *, runner='trend_round'):
     envelope = job['attestation']
     claims = envelope['manifest']
     approved, plan = approved_release(release, claims['build_sha256'], claims['plan_sha256'],
-                                      claims['trial_id'], claims['definition_sha256'], claimed_key=claims['key_id'])
+                                      claims['trial_id'], claims['definition_sha256'], claimed_key=claims.get('key_id'))
     require(plan['runner'] == runner and approved == settings and job['run_id'] == run_id
             and all(job[key] == claims[key] for key in ('trial_id', 'definition_sha256', 'plan_sha256')),
             'trend_cost_wrong_signed_run')
@@ -37,7 +37,7 @@ def issued_round(release, run_id, *, runner='trend_round'):
     ref = claims['artifact_ref']
     bundle = resolve({ref['sha256']: ref['bytes']})[ref['sha256']].read_bytes()
     manifest = verify_attestation(
-        envelope, {settings['key_id']: settings['public_key_hex']}, environment=settings['environment'],
+        envelope, receipt_authority(settings, store, job=job), environment=settings['environment'],
         trial_id=plan['trial_id'], task_id=plan['task_id'], lane=plan['lane'],
         definition_sha256=plan['definition_sha256'], plan_revision=plan['plan_revision'],
         expected_accounts=plan['accounts'], resolve_many=store.resolve_many, build_sha256=settings['build_sha256'],

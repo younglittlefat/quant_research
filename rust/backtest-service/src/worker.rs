@@ -6,9 +6,8 @@ use crate::{
     wire,
     worker_isolation::is_link_or_reparse,
     worker_archive::Archive,
-    worker_audit, worker_runners::NativeRunner, worker_signing,
+    worker_runners::NativeRunner, worker_signing,
 };
-use ed25519_dalek::SigningKey;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeSet, fs::{self, File}, io::{self, Read}, path::{Path, PathBuf}, time::Instant};
@@ -71,10 +70,8 @@ pub(crate) struct NormalWorker<'a> {
     pub registry: &'a Registry,
     pub archive: &'a Archive,
     pub work_root: &'a Path,
-    pub installation_path: &'a Path,
-    pub installation: &'a Value,
+    pub release: &'a Path,
     pub build: &'a str,
-    pub signer: &'a SigningKey,
 }
 
 fn fresh_directories(work: &Path, run: &str) -> Result<(PathBuf, PathBuf)> {
@@ -103,12 +100,7 @@ impl NormalWorker<'_> {
     pub(crate) fn step(&self) -> Result<Option<Value>> {
         let Some(mut queue) = self.store.worker()? else { return Ok(None); };
         let Some(job) = queue.next_new()? else { return Ok(None); };
-        let release = self.installation_path.parent().ok_or_else(|| Error::bad("invalid_worker_installation"))?;
-        let (audit_id, audit_public) = worker_audit::authority(self.installation_path)?;
-        let signer_id = wire::text(self.installation, "key_id");
-        if !wire::token(signer_id) || audit_id == signer_id || audit_public == self.signer.verifying_key() {
-            return Err(Error::bad("audit_signing_identity_shared"));
-        }
+        let release = self.release;
         let preflight_started = Instant::now();
         let prepared = (|| -> Result<(Value, Value)> {
             let plan = self.registry.get(wire::text(&job, "trial_id"), wire::text(&job, "definition_sha256"),
@@ -126,18 +118,25 @@ impl NormalWorker<'_> {
         let outcome = (|| -> Result<Value> {
             let (replay, audited) = fresh_directories(self.work_root, wire::text(&job, "run_id"))?;
             started = Instant::now();
-            let receipt = worker_audit::replay(self.installation_path, &plan, &job, &origin, self.signer)?;
+            let runner = NativeRunner::select(&plan)?;
+            let receipt = runner.replay(&plan, release, &origin, &replay)?;
             let seconds = started.elapsed().as_secs_f64();
             job = queue.transition(&job, "verifying", None, Some(seconds))?;
             started = Instant::now();
-            let owner = queue.new_job_owner(&job)?;
-            let audit = worker_audit::run(self.installation_path, &plan, &job, &owner,
-                &replay, &audited, &receipt, &origin, self.signer)?;
+            // The auditor reopens the frozen inputs and the persisted ledgers.
+            let files = if matches!(runner, NativeRunner::CashOrders) {
+                Value::Null // Each persisted table has its own reference in the order receipt.
+            } else {
+                evidence_files(&replay)?
+            };
+            let packet = json!({"plan":plan,"origin":origin,"replay_receipt":receipt,"replay_files":files});
+            let (report, files) = runner.audit(&packet, release, &replay, &audited)?;
+            let audit = json!({"report":report,"files":files,
+                "attested_at":chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Micros,false)});
             let seconds = started.elapsed().as_secs_f64();
             job = queue.transition(&job, "sealing", None, Some(seconds))?;
             started = Instant::now();
-            worker_signing::issue_normal(&mut queue, self.archive, &audited, &plan, &job, &audit["audit"],
-                &audit_id, &audit_public, &audit["proof"], signer_id, self.signer, Some(started))
+            worker_signing::issue_normal(&mut queue, self.archive, &audited, &plan, &job, &audit, Some(started))
         })();
         match outcome {
             Ok(completed) => Ok(Some(completed)),

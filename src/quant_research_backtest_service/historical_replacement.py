@@ -8,7 +8,7 @@ from quant_research.core.experiment import canonical_hash
 
 from .historical_replay import logical_account
 from .protocol import (PlanRegistry, ServiceError, account_matrix, canonical_bytes, digest, exact_fields, parse_json,
-                       require, run_id_valid, verify_attestation)
+                       receipt_authority, require, run_id_valid, verify_attestation)
 from .qualification import SCHEMA as QUALIFICATION, historical_qualification
 
 
@@ -221,7 +221,7 @@ def historical_original_accounts(plan, manifest, *, release_root=None):
         return resolved
 
     original = verify_attestation(
-        envelope, {settings['key_id']: settings['public_key_hex']}, environment=settings['environment'],
+        envelope, receipt_authority(settings, store, job=job), environment=settings['environment'],
         trial_id=old['trial_id'], task_id=old['task_id'], lane=old['lane'], definition_sha256=old['definition_sha256'],
         plan_revision=old['plan_revision'], expected_accounts=old['accounts'], resolve_many=store.resolve_many,
         plan_sha256=old_hash, build_sha256=old['build_sha256'], run_id=run, audit_version='historical_exact_native_v1',
@@ -362,7 +362,7 @@ def read_replacement(result, *, comparison_id, lane, task_id, original_plan_ref,
         return paths
 
     manifest = verify_attestation(
-        envelope, {settings['key_id']: settings['public_key_hex']},
+        envelope, receipt_authority(settings),
         environment=settings['environment'], trial_id=comparison_id, task_id=task_id, lane=lane,
         definition_sha256=plan['definition_sha256'], plan_revision=plan['plan_revision'], expected_accounts=plan['accounts'],
         resolve_many=resolve_many, plan_sha256=approval['plan_sha256'], build_sha256=settings['build_sha256'],
