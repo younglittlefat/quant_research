@@ -346,6 +346,20 @@ def main(argv=None):
         check_price_reference(price, numeric)
     analysis = build_analyses(task, definition, numeric, goals, notes, audit)
     report = render_report(args.task_id, definition, numeric, goals, notes, audit=audit, price=price)
+    repair_refs = []
+    if task.get('signed_service_repair'):
+        repair = task['signed_service_repair']
+        transport_ref = repair['transport_ref']
+        retry_path = study / ('service-runs-' + transport_ref['sha256'] + '.json')
+        retry_ids = read_json(retry_path)
+        _need(retry_ids == {c: numeric['cohorts'][c]['service_result']['run_id'] for c in COHORTS},
+              'review_repair_run_inventory_differs')
+        repair_refs = [repair['original_runs_ref'], transport_ref, reference(retry_path)]
+        report += ('\n## 首次服务失败与恢复\n\n'
+                   '八个周期的首次作业遇到候选与直接控制共用同一资金账户的目录冲突。'
+                   '本任务保留原比较、订单和失败作业，按修复后服务交付的完整账表评价。'
+                   f'原运行索引 SHA-256 为 `{repair["original_runs_ref"]["sha256"]}`，'
+                   f'修复计划索引 SHA-256 为 `{transport_ref["sha256"]}`。\n')
     destination = WORKSPACE/'reports'/args.task_id/'README.md'
     if not args.apply:
         print(json.dumps({'stage': 'ready', 'comparisons': len(analysis),
@@ -359,7 +373,7 @@ def main(argv=None):
     analysis_ref = _retain(study/'economic-analyses-v1.json', analysis)
     report_ref = _retain(destination, report)
     refs = [reference(path) for path in (definition_path, protocol_path, numeric_path, args.notes.resolve(strict=True))]
-    refs += [goal_ref, analysis_ref, report_ref]
+    refs += [goal_ref, analysis_ref, report_ref, *repair_refs]
     refs += [reference(audit_path)] if audit is not None else []
     oracle = study/'independent-target-oracle.py'
     if audit is not None and oracle.is_file():
