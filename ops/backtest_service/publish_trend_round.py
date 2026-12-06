@@ -93,7 +93,7 @@ def _archive_files(store, paths):
 
 
 def _release_source_check(release, files, plans=None):
-    """Reject a research checkout different from the installed financial code."""
+    """Match source digests to the Rust account bindings or the legacy installation."""
     if plans and all(plan.get('runner') == 'historical' for plan in plans.values()):
         for plan in plans.values():
             execution = plan['execution']
@@ -803,7 +803,10 @@ def _publish_frozen_rows(ledger, archive, release, runtime_path, definition_path
                 row['plan']['delivery_contract']['version'] == state['active_version'] and
                 row['plan']['delivery_contract']['mandate_sha256'] == active['sha256']
                 for row in rows), 'trend_publish_active_mandate_differs_from_frozen_plan')
-    files = computation_files()
+    # The registered Rust accounts already bind the formation sources. New
+    # formations still hash the executing checkout in prepare_freeze().
+    files = (rows[0]['plan']['code_files'] if approved and
+             all(plan.get('runner') == 'historical' for plan in approved.values()) else computation_files())
     _release_source_check(release, files, approved)
     require(all(settings[key] == transport[key] for key in
                 ('environment', 'store_prefix', 'archive_root', 'build_sha256')) and receipt_identity(settings) == receipt_identity(transport)

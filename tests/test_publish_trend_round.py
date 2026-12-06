@@ -313,7 +313,9 @@ def test_registered_spec_rejects_replaced_workload(tmp_path, monkeypatch):
         publisher._registered_spec({}, task, row, tmp_path)
 
 
-def test_publish_frozen_rows_checks_all_cas_objects_and_exact_candidate_inventory(tmp_path, monkeypatch):
+@pytest.mark.parametrize('for_collect', [False, True], ids=['publish', 'collect'])
+@pytest.mark.parametrize('rust', [False, True], ids=['legacy', 'rust'])
+def test_publish_frozen_rows_checks_sources_and_inventory(tmp_path, monkeypatch, for_collect, rust):
     cohort = 'continuous'
     monkeypatch.setattr(publisher, 'COHORT_ORDER', (cohort,))
     candidates = {f'X{i}': f'candidate_{i}' for i in range(1, 6)}
@@ -338,17 +340,31 @@ def test_publish_frozen_rows_checks_all_cas_objects_and_exact_candidate_inventor
     definition_path = tmp_path / 'definition.json'
     definition_path.write_text(json.dumps(definition))
     definition_ref = stored(definition_path.read_bytes())
-    execution = {'runtime_ref': runtime_ref, 'definition_ref': definition_ref}
-    approved = {cohort: {'execution': execution}}
-    files = {'quant_research_signal_runtime.trend_spiral': 'c' * 64}
-    provider = {'function': 'prepare_provider', 'entrypoint': {'sha256': files['quant_research_signal_runtime.trend_spiral']},
+    execution = {'schema': 'trend_round_v1', 'cohort': cohort, 'runtime_ref': runtime_ref,
+                 'definition_ref': definition_ref}
+    plan = {'runner': 'trend_round', 'execution': execution, 'accounts': publisher.matrix(execution, definition)}
+    approved = {cohort: plan}
+    module = 'quant_research_signal_runtime.trend_spiral'
+    source = tmp_path / 'src' / 'quant_research_signal_runtime' / 'trend_spiral.py'
+    source.parent.mkdir(parents=True)
+    source.write_bytes(b'original formation source\n')
+    files = {module: publisher.file_hash(source)}
+    if rust:
+        bindings = []
+        for cell in plan['accounts']:
+            identity = {'computation_files': dict(files), **cell}
+            bindings.append({**cell, 'account_identity': {'identity': identity, 'account_id': canonical_hash(identity)}})
+        plan.update(runner='historical', execution={'schema': 'qr-cash-orders-v1', 'formation_contract': 'trend_round',
+                                                    'source_execution': execution, 'accounts': bindings,
+                                                    'admission_ref': {'sha256': 'a' * 64}})
+    provider = {'function': 'prepare_provider', 'entrypoint': {'sha256': files[module]},
                 'config': {'role': 'family_mix', 'runtime_ref': runtime_ref, 'definition_ref': definition_ref}}
     mandate = {'constraints': constraints, 'benchmarks': {'Base': provider}}
     version = {'mandate': mandate, 'sha256': 'm' * 64}
     state = {'active_version': 0, 'versions': [version]}
     task = {'status': 'active', 'scope': 'research', 'lane': publisher.LANE,
             'run_id': 'run', 'round_number': 66}
-    ledger = SimpleNamespace(status=lambda: {'state': state})
+    ledger = SimpleNamespace(workspace=tmp_path, status=lambda: {'state': state})
     settings = dict.fromkeys(('environment', 'store_prefix', 'archive_root', 'build_sha256',
                               'key_id', 'public_key_hex'), 'same')
     transport = {**settings, 'task_id': 'run'}
@@ -358,7 +374,7 @@ def test_publish_frozen_rows_checks_all_cas_objects_and_exact_candidate_inventor
                       'signed_suite': {'candidate_role': role, 'plan_sha256': canonical_hash(approved[cohort])},
                       'delivery_contract': {'version': 0, 'mandate_sha256': version['sha256'],
                                             'base_provider': provider}},
-             'workload': {'computation_files': files}}
+             'workload': {'computation_files': files}, 'spec': {'item_id': item}}
             for item, role in candidates.items()]
     reads = []
     def resolve_many(sizes, *, expected_sizes, io_workers):
@@ -369,25 +385,56 @@ def test_publish_frozen_rows_checks_all_cas_objects_and_exact_candidate_inventor
             assert len(raw) == size and sha256(raw).hexdigest() == digest
     archive = SimpleNamespace(resolve_many=resolve_many)
     monkeypatch.setattr(publisher, 'load_session', lambda *args, **kwargs: (task, None, None))
-    monkeypatch.setattr(publisher, '_frozen_review_rows', lambda *args: (rows, mandate, transport, approved))
-    monkeypatch.setattr(publisher, 'computation_files', lambda: files)
-    monkeypatch.setattr(publisher, '_release_source_check', lambda *args: None)
+    monkeypatch.setattr(publisher, '_frozen_review_rows', lambda *args, **kwargs: (rows, mandate, transport, approved))
+    monkeypatch.setattr(publisher, '_registered_rows', publisher._frozen_review_rows)
+    monkeypatch.setattr(publisher, 'computation_files', lambda: {module: publisher.file_hash(source)})
     monkeypatch.setattr(publisher, '_service_plans', lambda *args: approved)
     monkeypatch.setattr(publisher, 'suite_roles', lambda *args: (candidates, controls))
-    assert publisher._publish_frozen_rows(ledger, archive, tmp_path, runtime_path, definition_path,
-                                          tmp_path, settings) == rows
+    from quant_research.continuity import provider_binding
+    monkeypatch.setattr(provider_binding, '_signed_service_spec', lambda *args: (cohort,))
+
+    def validate():
+        return publisher._publish_frozen_rows(ledger, archive, tmp_path, runtime_path, definition_path,
+                                              tmp_path, settings, for_collect=for_collect)
+
+    if rust:
+        source.write_bytes(b'next round source\n')
+    assert validate() == rows
     assert reads == [set(objects)]  # Both execution roots and every declared source are read back.
     for ref in (runtime_ref, definition_ref, sources['extra_declared_source']):
         original = objects[ref['sha256']]
         objects[ref['sha256']] = original + b'x'
         with pytest.raises(AssertionError):
-            publisher._publish_frozen_rows(ledger, archive, tmp_path, runtime_path, definition_path,
-                                           tmp_path, settings)
+            validate()
         objects[ref['sha256']] = original
+    if rust:
+        account = bindings[-1]['account_identity']
+        graph = account['identity']['computation_files']
+        graph[module] = 'f' * 64
+        # Keep that account's self-hash and each row's plan hash consistent so
+        # the source inventory comparison itself must reject the mismatch.
+        account['account_id'] = canonical_hash(account['identity'])
+        for row in rows:
+            row['plan']['signed_suite']['plan_sha256'] = canonical_hash(plan)
+        with pytest.raises(ServiceError, match='trend_release_formation_sources_differ'):
+            validate()
+        graph[module] = files[module]
+        account['account_id'] = canonical_hash(account['identity'])
+        for row in rows:
+            row['plan']['signed_suite']['plan_sha256'] = canonical_hash(plan)
+        for section, field in (('plan', 'code_files'), ('workload', 'computation_files')):
+            rows[-1][section][field] = {module: 'f' * 64}
+            with pytest.raises(ServiceError, match='trend_publish_registered_plan_differs_from_frozen_definition'):
+                validate()
+            rows[-1][section][field] = files
+    else:
+        source.write_bytes(b'next round source\n')
+        with pytest.raises(ServiceError, match='trend_publish_registered_plan_differs_from_frozen_definition'):
+            validate()
+        source.write_bytes(b'original formation source\n')
     rows.pop()
     with pytest.raises(Exception, match='trend_publish_candidate_inventory_differs'):
-        publisher._publish_frozen_rows(ledger, archive, tmp_path, runtime_path, definition_path,
-                                       tmp_path, settings)
+        validate()
 
 
 @pytest.mark.parametrize('fault', [None, 'interrupted', 'cas', 'source'])
