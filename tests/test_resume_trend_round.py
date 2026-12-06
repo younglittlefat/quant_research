@@ -53,6 +53,21 @@ def test_submit_crash_recovers_exact_original_runs_without_local_marker(queue):
     assert runner.service_runs(task, plans, jobs, submit) == resumed
 
 
+def test_rust_order_submission_uses_its_bound_financial_cohort(queue):
+    task, plans, rows, jobs, submit = queue
+    for cohort, plan in plans.items():
+        plan.update(runner='historical', execution={
+            'schema': 'qr-cash-orders-v1', 'formation_contract': 'trend_round',
+            'admission_ref': {'sha256': '8' * 64},
+            'source_execution': {'schema': 'trend_round_v1', 'cohort': cohort,
+                                 'definition_ref': {'sha256': '9' * 64}},
+        })
+    assert len(runner.service_runs(task, plans, jobs, submit)) == len(rows) == 8
+    plans['continuous']['execution']['source_execution']['cohort'] = 'cash_start_2020'
+    with pytest.raises(ServiceError, match='trend_service_plan_differs'):
+        runner.service_runs(task, plans, jobs)
+
+
 @pytest.mark.parametrize('corruption', ['trial_id', 'definition_sha256', 'request_sha256', 'plan_sha256', 'principal', 'run_id'])
 def test_existing_job_must_match_before_other_cohorts_can_start(queue, corruption):
     task, plans, rows, jobs, submit = queue

@@ -24,6 +24,7 @@ from quant_research.continuity.provider_binding import _signed_service_spec
 from quant_research.continuity.campaign_delivery import final_result
 from quant_research_backtest_service.jobs import ACTIVE, FAILED, MySQLJobs
 from quant_research_backtest_service.protocol import require, run_id_valid
+from quant_research_backtest_service.trend_order_contract import financial_execution
 
 COHORTS = publication.COHORT_ORDER
 
@@ -33,7 +34,7 @@ def service_runs(task_id, plans, jobs, submit=None):
     requests = {}
     for cohort in COHORTS:
         plan = plans[cohort]
-        require(plan['task_id'] == task_id and plan['execution']['cohort'] == cohort, 'trend_service_plan_differs')
+        require(plan['task_id'] == task_id and financial_execution(plan)['cohort'] == cohort, 'trend_service_plan_differs')
         requests[cohort] = dict(trial_id=plan['trial_id'], definition_sha256=plan['definition_sha256'],
                                 idempotency_key=task_id + '-' + cohort.replace('_', '-'))
     saved = jobs.find_submissions('research', (r['idempotency_key'] for r in requests.values()))
