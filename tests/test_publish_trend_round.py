@@ -658,9 +658,12 @@ def test_review_rolling_and_calendar_sensitivity_use_actual_dates():
     assert sensitivity['annual_return'] == pytest.approx(expected)
 
 
-def test_review_numeric_keeps_stop_routes_separate_from_original_false_qualification(monkeypatch):
+@pytest.mark.parametrize('absolute_offensive', [False, True])
+def test_review_numeric_keeps_stop_routes_separate_from_original_false_qualification(monkeypatch,
+                                                                                   absolute_offensive):
     candidates = {f'X{i}': f'candidate_{i}' for i in range(1, 6)}
-    controls = {item: [f'control_{i}'] for i, item in enumerate(candidates, 1)}
+    controls = {item: [f'control_{i}'] + (['incumbent'] if absolute_offensive else [])
+                for i, item in enumerate(candidates, 1)}
     roles = set(candidates.values()) | publisher.COMMON_ROLES | {
         control for values in controls.values() for control in values}
     plan = {'statistical_plan': {'block_sessions': 20, 'bootstrap_draws': 2000,
@@ -678,7 +681,9 @@ def test_review_numeric_keeps_stop_routes_separate_from_original_false_qualifica
                'bootstrap_draws': 100, 'alpha': .05, 'max_confirmations': 2}}
     monkeypatch.setattr(publisher, '_frozen_qualification', lambda *args: {'sha256': 'q' * 64})
 
-    def cohort_values(group, workspace, transport, service_plan):
+    def cohort_values(group, workspace, transport, service_plan, shared_roles=publisher.COMMON_ROLES, *,
+                      include_stress=False):
+        assert include_stress is absolute_offensive
         cohort = group[0]['cohort']
         year = 2020 if cohort == 'continuous' else int(cohort[-4:])
         dates = pd.bdate_range(f'{year}-01-02', periods=90 if cohort == 'continuous' else 30)
@@ -700,20 +705,36 @@ def test_review_numeric_keeps_stop_routes_separate_from_original_false_qualifica
                                                'market_value': np.full(len(dates), 10000.)}),
                     'fills': pd.DataFrame({'ts_code': pd.Series(dtype=str)}),
                     'execution_contract': pd.DataFrame({'initial_cash': [100000.]})}
-        return ({'roles': performance}, daily, audits, books, candidates, controls)
+        report = {'roles': performance}
+        if include_stress:
+            report['stress_reference'] = {'roles': {'incumbent': {'status': 'fixture'}}}
+        return report, daily, audits, books, candidates, controls
 
     monkeypatch.setattr(publisher, '_review_cohort', cohort_values)
+    study = {'scope': 'continuous_normal', 'annualization_sessions': 252, 'routes': publisher.BASE_STUDY_ROUTES}
+    if absolute_offensive:
+        study = {'scope': 'continuous_and_independent_annual_normal', 'annualization_sessions': 252,
+                 'routes': [publisher.ABSOLUTE_OFFENSIVE_ROUTE],
+                 'research_opponent': {'role': 'incumbent', 'item_id': 'TS85-09'}}
     result = publisher.review_numeric(rows, mandate, Path('.'), {},
                                       {cohort: {} for cohort in publisher.COHORT_ORDER},
-                                      criteria={'scope': 'continuous_normal', 'annualization_sessions': 252,
-                                                'routes': publisher.BASE_STUDY_ROUTES})
+                                      criteria=study)
     winning = result['candidates']['X1']
-    assert winning['stop_routes']['return_plus_2pp_t43_drawdown']['passed'] is True
-    assert winning['stop_goal_met'] is True
+    if absolute_offensive:
+        assert result['research_opponent'] == study['research_opponent']
+        assert not winning['stop_routes']['absolute_offensive_four_thresholds']['passed']
+        assert not winning['stop_goal_met']
+        assert 'continuous_second_drawdown_episode' in winning
+        assert all('incumbent' in year for year in winning['independent_annual'].values())
+        assert all('incumbent' in cohort['stress_reference']['roles'] for cohort in result['cohorts'].values())
+    else:
+        assert winning['stop_routes']['return_plus_2pp_t43_drawdown']['passed'] is True
+        assert winning['stop_goal_met'] is True
     assert winning['original_evaluator_continuous_diagnostic']['qualification']['checks']['point_in_time'] is False
     assert winning['original_evaluator_continuous_diagnostic']['status'] == 'blocked_qualification'
     assert winning['original_qualification_annual_diagnostic']['eligible'] is False
-    assert winning['scientific_diagnostic_roles']['controls'] == ['control:cash', 'control:control_1']
+    assert winning['scientific_diagnostic_roles']['controls'] == (['control:cash', 'control:control_1'] +
+                                                                  (['control:incumbent'] if absolute_offensive else []))
     assert winning['exploratory_holm_five']['adjusted_p'] >= winning['exploratory_holm_five']['raw_p']
     assert result['candidates']['X2']['stop_goal_met'] is False
 
@@ -910,6 +931,64 @@ def test_drawdown_study_native_route_uses_all_four_checks():
     main['sharpe'] = OPPONENT['sharpe'] + .10
     main['max_drawdown'] = -.43
     assert not route()['passed'] and not route()['checks']['continuous_max_drawdown']
+
+
+def test_absolute_offensive_route_uses_all_four_unrounded_checks_and_independent_years():
+    criteria = {'scope': 'continuous_and_independent_annual_normal', 'annualization_sessions': 252,
+                'routes': [publisher.ABSOLUTE_OFFENSIVE_ROUTE],
+                'research_opponent': {'role': 'incumbent', 'item_id': 'TS85-09'}}
+    main = {'annual_return': .30, 'max_drawdown': -.30, 'sharpe': 1.12}
+    annual = {cohort: {'candidate': {'sessions': 241 + index, 'annual_return': .30}}
+              for index, cohort in enumerate(publisher.COHORT_ORDER[1:])}
+
+    def route(continuous=main, years=annual):
+        return publisher._study_routes(criteria, continuous, {}, {}, annual=years)[
+            'absolute_offensive_four_thresholds']
+
+    checks = route()
+    assert checks['passed'] and all(checks['checks'].values())
+    assert checks['diagnostics']['annual_sessions'] == sum(range(241, 248))
+    for field, value, failed in (
+        ('annual_return', np.nextafter(.30, 0), 'continuous_annual_return'),
+        ('max_drawdown', np.nextafter(-.30, -1), 'continuous_max_drawdown'),
+        ('sharpe', np.nextafter(1.12, 0), 'continuous_sharpe'),
+        ('sharpe', None, 'continuous_sharpe'),
+    ):
+        result = route({**main, field: value})
+        assert not result['passed']
+        assert {name for name, passed in result['checks'].items() if not passed} == {failed}
+    annual['cash_start_2020']['candidate']['annual_return'] = np.nextafter(.30, 0)
+    result = route()
+    assert not result['passed']
+    assert {name for name, passed in result['checks'].items() if not passed} == {
+        'session_weighted_independent_annual_return'}
+    with pytest.raises(ValueError, match='missing_annual_cohort'):
+        route(years={name: row for name, row in annual.items() if name != 'cash_start_2026'})
+    annual['cash_start_2026']['candidate']['sessions'] = 0
+    with pytest.raises(ValueError, match='invalid_absolute_offensive_metrics'):
+        route()
+
+
+def test_absolute_offensive_plan_and_executable_opponent_follow_frozen_definition():
+    from ops.backtest_service.declare_trend_study import _stop_rule
+
+    criteria = {'scope': 'continuous_and_independent_annual_normal', 'annualization_sessions': 252,
+                'routes': [publisher.ABSOLUTE_OFFENSIVE_ROUTE],
+                'research_opponent': {'role': 'incumbent', 'item_id': 'TS85-09'}}
+    definition = {'criteria': criteria, 'controls': {'TS86-01': ['incumbent']},
+                  'roles': {'incumbent': {'mechanism': 'trend_held_commodity_protection', 'parameters': {}}}}
+    publisher.validate_absolute_offensive_opponent(definition)
+    plan = _stop_rule(criteria)
+    assert 'TS85-09' in plan and 'TS82-05' not in plan and '夏普至少 1.12' in plan
+    assert '固定对手为 TS82-05' in _stop_rule({'routes': [publisher.DRAWDOWN_ROUTE]})
+    with pytest.raises(ValueError, match='absolute_offensive_opponent_differs'):
+        publisher.validate_absolute_offensive_opponent({**definition, 'roles': {
+            'incumbent': {'mechanism': 'trend_listed_metal_equity', 'parameters': {}}}})
+    with pytest.raises(ValueError, match='absolute_offensive_opponent_differs'):
+        publisher.validate_absolute_offensive_opponent({**definition, 'controls': {'TS86-01': []}})
+    with pytest.raises(ValueError, match='absolute_offensive_opponent_differs'):
+        publisher.validate_absolute_offensive_opponent({**definition, 'criteria': {**criteria,
+            'research_opponent': {'role': 'incumbent', 'item_id': 'TS82-05'}}})
 
 
 def test_second_distinct_drawdown_tie_and_unrecovered_final():

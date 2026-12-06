@@ -10,7 +10,24 @@ from quant_research.continuity.central_ledger import MySQLResearchLedger
 from quant_research.continuity.provider_binding import _signed_service_scope, reference
 from quant_research.core.experiment import canonical_hash
 from quant_research_backtest_service.trend_round import common_roles, suite_roles
-from ops.backtest_service.publish_trend_round import WORKSPACE, _archive_files, _retain_exact
+from ops.backtest_service.publish_trend_round import (WORKSPACE, _archive_files, _is_absolute_offensive,
+                                                     _retain_exact, validate_absolute_offensive_opponent)
+
+
+def _stop_rule(criteria):
+    if _is_absolute_offensive(criteria):
+        route, = criteria['routes']
+        item = criteria['research_opponent']['item_id']
+        continuous = route['continuous_annual_return_min']
+        annual = route['session_weighted_independent_annual_return_min']
+        drawdown = route['continuous_max_drawdown_magnitude_max']
+        sharpe = route['continuous_sharpe_min']
+        return (f'研究对手为 {item}。普通连续账户净年化至少 {continuous:.0%}，'
+                f'七个独立年度按交易会话数加权的普通净年化至少 {annual:.0%}，'
+                f'普通连续账户最大回撤幅度至多 {drawdown:.0%}，夏普至少 {sharpe:.2f}。'
+                '四项均按未舍入值判定。首个命中轮完成账表核验、经济复盘、中央交付和归档回读后停止。')
+    return ('固定对手为 TS82-05。连续净年化和七年度交易日加权净年化均至少30%，'
+            '连续最大回撤至少浅5个百分点且夏普至少高0.10。')
 
 
 def declare(ledger, task, folder, previous, protocol_file):
@@ -27,9 +44,7 @@ def declare(ledger, task, folder, previous, protocol_file):
     roles.update({key: {'mechanism': value, 'parameters': {}}
                   for key, value in protocol['control_mechanisms'].items()})
     lines = ['# ' + protocol['title'], '', protocol['capital'], '', protocol['clock'],
-             '', protocol['constraints'], '', protocol['history'], '',
-             '固定对手为 TS82-05。连续净年化和七年度交易日加权净年化均至少30%，'
-             '连续最大回撤至少浅5个百分点且夏普至少高0.10。']
+             '', protocol['constraints'], '', protocol['history'], '', _stop_rule(protocol['criteria'])]
     for index, spec in enumerate(protocol['candidates'], 1):
         item = f'TS{number}-{index:02d}'
         role = 'candidate' if index == 1 else f'candidate_{index:02d}'
@@ -57,11 +72,16 @@ def declare(ledger, task, folder, previous, protocol_file):
                       frozen_protocol_ref=reference(folder/'protocol-v1.json'), interpretation_ref=reference(folder/'protocol-v1.json'),
                       history_parent_definition_ref=reference(previous/'definition-v1.json'))
     suite_roles(definition, definition['candidate_id'])
+    if _is_absolute_offensive(definition['criteria']):
+        validate_absolute_offensive_opponent(definition)
     evidence.freeze(path.name, definition)
     owner = read_json(previous/'owner-scope.json')
     owner.update(task_id=task['run_id'], owner_instructions=protocol['owner_instructions'],
                  prior_authorization_ref=reference(previous/'owner-scope.json'),
                  scope_reference=reference(folder/'research-plan.md'), universe_scope=protocol['constraints'])
+    if _is_absolute_offensive(definition['criteria']):
+        owner['operator_authorization'] = ('Use the default Rust order service for the frozen trend study. '
+                                           'Verify the engineering receipts and register the research deliveries.')
     evidence.freeze('owner-scope.json', owner)
     pin = owner['fixed_period_plan_ref']
     authority = reference(folder/'owner-scope.json')

@@ -44,7 +44,7 @@ from quant_research_backtest_service.protocol import (canonical_bytes, exact_fie
                                                         verify_attestation)
 from quant_research_backtest_service.trend_opening_policy import POLICY
 from quant_research_backtest_service.trend_order_contract import financial_execution, strategy_digest
-from quant_research_backtest_service.trend_round import (COHORTS, COMMON_ROLES, SCENARIOS, _identity, _prepare,
+from quant_research_backtest_service.trend_round import (COHORTS, COMMON_ROLES, LIVE_DAILY_COST, SCENARIOS, _identity, _prepare,
                                                           check_cost_attestation, common_roles,
                                                           computation_files, execution_identity_fields,
                                                           matrix, suite_roles)
@@ -957,7 +957,8 @@ def _review_attestation(signed, workspace, transport, service_plan):
     return manifest, bundle_path
 
 
-def _review_cohort(group, workspace, transport, service_plan, shared_roles=COMMON_ROLES):
+def _review_cohort(group, workspace, transport, service_plan, shared_roles=COMMON_ROLES, *,
+                   include_stress=False):
     cohort = group[0]['cohort']
     require(all(row['cohort'] == cohort and row['account_root'] == group[0]['account_root'] for row in group),
             'trend_review_cohort_mixed')
@@ -1078,6 +1079,10 @@ def _review_cohort(group, workspace, transport, service_plan, shared_roles=COMMO
             'signed_evaluation_ref': signed['envelope_ref'],
             'signed_qualification': evaluation['qualification'],
             'signed_activity': evaluation['activity'],
+            **({'stress_reference': evaluation['stress_reference'], 'service_result': {
+                'environment': manifest['environment'], 'run_id': manifest['run_id'],
+                'trial_id': manifest['trial_id'], 'artifact': manifest['artifact_ref'],
+            }} if include_stress else {}),
             'trend_attribution_registry_ref': evaluation['trend_attribution_registry_ref']}, \
         daily, audits, normal_books, candidates, controls
 
@@ -1092,6 +1097,56 @@ DRAWDOWN_ROUTE = {'continuous_annual_return_min': .30,
                   'session_weighted_independent_annual_return_min': .30,
                   'continuous_max_drawdown_improvement_to_incumbent_min': .05,
                   'continuous_sharpe_improvement_to_incumbent_min': .10}
+ABSOLUTE_OFFENSIVE_ROUTE = {**OFFENSIVE_ROUTE,
+                            'continuous_max_drawdown_magnitude_max': .30,
+                            'continuous_sharpe_min': 1.12}
+ABSOLUTE_OFFENSIVE_OPPONENT = {'role': 'incumbent', 'item_id': 'TS85-09'}
+
+
+def _is_absolute_offensive(criteria):
+    return criteria['routes'] == [ABSOLUTE_OFFENSIVE_ROUTE]
+
+
+def validate_absolute_offensive_opponent(definition):
+    """Check the frozen executable role used for the TS85-09 comparisons."""
+    criteria = definition['criteria']
+    role = ABSOLUTE_OFFENSIVE_OPPONENT['role']
+    require(criteria['scope'] == 'continuous_and_independent_annual_normal' and
+            criteria['annualization_sessions'] == 252 and
+            criteria.get('research_opponent') == ABSOLUTE_OFFENSIVE_OPPONENT and
+            definition['roles'].get(role) == {'mechanism': 'trend_held_commodity_protection', 'parameters': {}} and
+            all(role in peers for peers in definition['controls'].values()),
+            'trend_review_absolute_offensive_opponent_differs')
+
+
+def _absolute_offensive_checks(main, annual):
+    require(annual is not None and set(annual) == set(COHORT_ORDER[1:]),
+            'trend_review_offensive_missing_annual_cohort')
+    years = {cohort: accounts['candidate'] for cohort, accounts in annual.items()}
+    route = ABSOLUTE_OFFENSIVE_ROUTE
+    drawdown = main['max_drawdown']
+    sharpe = main['sharpe']
+    require(all(type(year['sessions']) is int and year['sessions'] >= 2
+                and np.isfinite(year['annual_return']) for year in years.values()) and
+            np.isfinite(main['annual_return']) and -1 <= drawdown <= 0 and
+            (sharpe is None or np.isfinite(sharpe)), 'trend_review_invalid_absolute_offensive_metrics')
+    floor = route['session_weighted_independent_annual_return_min']
+    sessions = sum(year['sessions'] for year in years.values())
+    # Center on the floor so exact boundary values compare equal.
+    gap = fsum(year['sessions'] * (year['annual_return'] - floor) for year in years.values()) / sessions
+    checks = {'continuous_annual_return': main['annual_return'] >= route['continuous_annual_return_min'],
+              'session_weighted_independent_annual_return': gap >= 0.,
+              'continuous_max_drawdown': -drawdown <= route['continuous_max_drawdown_magnitude_max'],
+              'continuous_sharpe': sharpe is not None and sharpe >= route['continuous_sharpe_min']}
+    return {'checks': checks, 'passed': all(checks.values()), 'diagnostics': {
+        'continuous_annual_return': main['annual_return'],
+        'session_weighted_independent_annual_return': floor + gap,
+        'weighted_annual_return_gap_to_floor': gap,
+        'annual_sessions': sessions,
+        'annual_cohort_sessions': {cohort: row['sessions'] for cohort, row in years.items()},
+        'continuous_max_drawdown_magnitude': -drawdown,
+        'continuous_sharpe': sharpe,
+    }}
 
 
 def _continuous_drawdown_episode(daily):
@@ -1146,6 +1201,12 @@ def _second_continuous_drawdown_episode(daily):
 
 def _study_routes(criteria, main, parent, live, *, annual=None):
     declared = criteria['routes']
+    if _is_absolute_offensive(criteria):
+        require(criteria['scope'] == 'continuous_and_independent_annual_normal' and
+                criteria['annualization_sessions'] == 252 and
+                criteria.get('research_opponent') == ABSOLUTE_OFFENSIVE_OPPONENT,
+                'trend_review_unrecognized_frozen_study_routes')
+        return {'absolute_offensive_four_thresholds': _absolute_offensive_checks(main, annual)}
     if criteria['scope'] == 'continuous_and_independent_annual_normal' and declared == [DRAWDOWN_ROUTE]:
         require(criteria['annualization_sessions'] == 252 and annual is not None,
                 'trend_review_unrecognized_frozen_study_routes')
@@ -1207,9 +1268,11 @@ def review_numeric(rows, mandate, workspace, transport, approved_plans, *, crite
     statistical = next(iter(plans.values()))
     reports, returns, audits, books = {}, {}, {}, {}
     candidates, controls = None, None
+    absolute_offensive = _is_absolute_offensive(criteria)
     for cohort in COHORT_ORDER:
         args = (by_cohort[cohort], workspace, transport, approved_plans[cohort])
         report, daily, cohort_audits, normal_books, item_map, item_controls = (
+            _review_cohort(*args, shared_roles, include_stress=True) if absolute_offensive else
             _review_cohort(*args) if shared_roles == COMMON_ROLES else
             _review_cohort(*args, shared_roles))
         require(candidates is None or candidates == item_map and controls == item_controls,
@@ -1222,6 +1285,9 @@ def review_numeric(rows, mandate, workspace, transport, approved_plans, *, crite
         require(all('incumbent' in peers for peers in controls.values()),
                 'trend_review_incumbent_direct_control_missing')
         _verify_incumbent({'cohorts': reports})
+    if absolute_offensive:
+        require(all('incumbent' in peers for peers in controls.values()),
+                'trend_review_incumbent_direct_control_missing')
     base_role = mandate['target']
     require(base_role in mandate['benchmarks'], 'trend_review_frozen_base_missing')
     results, pvalues = {}, {}
@@ -1272,7 +1338,7 @@ def review_numeric(rows, mandate, workspace, transport, approved_plans, *, crite
                            'trend58': reports[cohort]['roles']['trend58/normal']['metrics_252'],
                            't43': reports[cohort]['roles']['t43/normal']['metrics_252'],
                            **({'incumbent': reports[cohort]['roles']['incumbent/normal']['metrics_252']}
-                              if drawdown_study else {})}
+                              if drawdown_study or absolute_offensive else {})}
                   for cohort in COHORT_ORDER if cohort != 'continuous'}
         routes = _study_routes(criteria, main, parent, live, annual=annual)
         worst_return = min(annual, key=lambda name: annual[name]['candidate']['annual_return'])
@@ -1293,19 +1359,20 @@ def review_numeric(rows, mandate, workspace, transport, approved_plans, *, crite
             'stop_routes': routes, 'stop_goal_met': any(value['passed'] for value in routes.values()),
             'continuous_normal': {'candidate': main, 'trend58': parent, 't43': live,
                                   **({'incumbent': reports['continuous']['roles']['incumbent/normal']['metrics_252']}
-                                     if drawdown_study else {})},
+                                      if drawdown_study or absolute_offensive else {})},
             'independent_annual': annual,
             'worst_annual_return_cohort': worst_return,
             'deepest_annual_drawdown_cohort': worst_drawdown,
             'original_evaluator_continuous_diagnostic': trial,
             'original_qualification_annual_diagnostic': annual_qualification,
             'exploratory_block_vs_frozen_base': inference}
-        if HIGH_RETURN_ROUTE in criteria['routes'] or OFFENSIVE_ROUTE in criteria['routes'] or drawdown_study:
+        if (HIGH_RETURN_ROUTE in criteria['routes'] or OFFENSIVE_ROUTE in criteria['routes'] or
+                drawdown_study or absolute_offensive):
             episode = _continuous_drawdown_episode(candidate)
             require(episode['max_drawdown_magnitude'] == abs(main['max_drawdown']),
                     'trend_review_continuous_drawdown_episode_differs')
             results[item]['continuous_drawdown_episode'] = episode
-        if drawdown_study:
+        if drawdown_study or absolute_offensive:
             results[item]['continuous_second_drawdown_episode'] = _second_continuous_drawdown_episode(candidate)
     holm_field = 'exploratory_holm_five' if len(candidates) == 5 else 'exploratory_holm_family'
     if set(pvalues) == set(candidates):
@@ -1323,6 +1390,7 @@ def review_numeric(rows, mandate, workspace, transport, approved_plans, *, crite
             'mandate_sha256': rows[0]['plan']['delivery_contract']['mandate_sha256'],
             'frozen_service_transport_ref': mandate['efficiency_policy']['service_execution_ref'],
             'frozen_qualification_ref': qualification_ref,
+            **({'research_opponent': criteria['research_opponent']} if absolute_offensive else {}),
             'statistical_plan': statistical,
             'cohorts': reports, 'candidates': results,
             'scope': 'historically viewed exploratory engineering accounts; no production or live qualification'}
@@ -1368,6 +1436,10 @@ def review(ledger, folder, *, task=None):
     require(all(strategy_digest(plan) == definition_ref['sha256'] for plan in approved.values()),
             'trend_review_study_definition_differs')
     definition = read_json(verify_ref(definition_ref, ledger.workspace))
+    if _is_absolute_offensive(definition['criteria']):
+        validate_absolute_offensive_opponent(definition)
+        require(all(financial_execution(plan).get('cost_policy') == LIVE_DAILY_COST
+                    for plan in approved.values()), 'trend_review_absolute_offensive_cost_policy_differs')
     return review_numeric(rows, mandate, ledger.workspace, transport, approved,
                           criteria=definition['criteria'], shared_roles=common_roles(definition))
 

@@ -1,4 +1,4 @@
-"""Prepare one collected trend drawdown study for economic review and closeout.
+"""Prepare a collected trend study for economic review and closeout.
 
 The notes are the researcher's interpretation and decision. This operator
 helper only reads signed, already collected accounts through the existing
@@ -56,6 +56,28 @@ def _native(review, item):
     return review['cohorts']['continuous']['roles'][role + '/normal']
 
 
+def _goals(definition, review):
+    criteria = definition['criteria']
+    if not publication._is_absolute_offensive(criteria):
+        return verify_goals(review)
+    publication.validate_absolute_offensive_opponent(definition)
+    opponent = criteria['research_opponent']
+    _need(review['research_opponent'] == opponent and set(review['cohorts']) == set(COHORTS),
+          'absolute_offensive_scope_differs')
+    checks = {}
+    for item, role in definition['candidates'].items():
+        annual = {cohort: {'candidate': review['cohorts'][cohort]['roles'][role + '/normal']['metrics_252']}
+                  for cohort in COHORTS[1:]}
+        result = publication._study_routes(criteria, _native(review, item)['metrics_252'], {}, {}, annual=annual)
+        candidate = review['candidates'][item]
+        _need(result == candidate['stop_routes'] and annual.keys() == candidate['independent_annual'].keys() and
+              all(row['candidate'] == candidate['independent_annual'][cohort]['candidate']
+                  for cohort, row in annual.items()), 'absolute_offensive_projection_differs:' + item)
+        checks[item] = result['absolute_offensive_four_thresholds']
+    return {'schema': 'trend_absolute_offensive_goal_check_v1', 'opponent': opponent,
+            'criteria': criteria, 'candidates': checks}
+
+
 def build_analyses(task, definition, review, goals, notes, audit=None):
     """Use actual central comparison IDs; never infer hashes from an item name."""
     items = definition['candidates']
@@ -63,12 +85,16 @@ def build_analyses(task, definition, review, goals, notes, audit=None):
     _need(set(goals['candidates']) == set(items) == set(review['candidates']), 'candidate_inventory_differs')
     comparisons = [row for row in task['comparisons'] if row.get('kind') == 'campaign']
     _need(len(comparisons) == len(items) * len(COHORTS), 'comparison_count_differs')
+    absolute_offensive = goals.get('schema') == 'trend_absolute_offensive_goal_check_v1'
     output = {}
+    seen_cells = set()
     for row in comparisons:
         item = row['item_id']
         cohort = Path(row['account_root']).parent.name
-        _need(item in items and cohort in COHORTS and row['comparison_id'] not in output,
+        _need(item in items and cohort in COHORTS and row['comparison_id'] not in output and
+              (item, cohort) not in seen_cells,
               'comparison_identity_differs')
+        seen_cells.add((item, cohort))
         candidate = review['candidates'][item]
         role = candidate['candidate_role']
         _need(role == items[item], 'candidate_role_differs')
@@ -77,7 +103,9 @@ def build_analyses(task, definition, review, goals, notes, audit=None):
         period = normal['account_summary']['periods']['full_cohort']
         trend = normal['signed_trend_attribution']
         costs = period['native_order_totals']
-        controls = definition['controls'][item]
+        controls = list(definition['controls'][item])
+        if absolute_offensive:
+            controls += ['family_mix', 't43']
         controlled = review['cohorts'][cohort]['comparisons'][item]
         control_lines = []
         for peer in controls:
@@ -95,13 +123,20 @@ def build_analyses(task, definition, review, goals, notes, audit=None):
         _need(qualification['production_adoption_certified'] is False and
               qualification['live_opening_tradability_certified'] is False,
               'certification_status_differs')
+        funded_risk = ''
+        control_label = '同周期、同资金的直接对照：'
+        if absolute_offensive:
+            calendar = normal['calendar_annualization_sensitivity']['annual_return']
+            funded_risk = (f'累计净收益 {_pct(metrics["total_return"])}，'
+                           f'自然日复利折算年化 {_pct(calendar)}。')
+            control_label = '同周期、同资金的对手、直接控制、部署基准和实盘参照：'
         analysis = {
             'classification': definition['classifications'][item],
             'hypothesis': definition['experiments'][role]['hypothesis'],
             'pnl_drivers': (f'签名实账 {cohort}，标的净贡献：{leaders}。固定趋势盈亏：{regimes_text}。'
                             f'研究者解释：{notes[item]["interpretation"].strip()}'),
             'risk_and_regimes': (f'普通账户净年化 {_pct(metrics["annual_return"])}，最大回撤 '
-                                 f'{_pct(abs(metrics["max_drawdown"]))}，夏普 {metrics["sharpe"]}。'
+                                 f'{_pct(abs(metrics["max_drawdown"]))}，夏普 {metrics["sharpe"]}。{funded_risk}'
                                  f'固定趋势上行贡献 {_money(trend["trend_income_cny"])}。'
                                  '历史窗口已暴露；工程签名不构成实盘采用资格。'),
             'cost_and_exposure': (f'独立现金起账 100,000 元，{metrics["sessions"]} 个会话，'
@@ -110,7 +145,7 @@ def build_analyses(task, definition, review, goals, notes, audit=None):
                                   f'成交价内含滑点 {_money(costs["slippage_cost"])}。'
                                   f'双滑点净年化 {_pct(review["cohorts"][cohort]["roles"][role+"/cost"]["metrics_252"]["annual_return"])}，'
                                   f'延一日 {_pct(review["cohorts"][cohort]["roles"][role+"/delay"]["metrics_252"]["annual_return"])}。'),
-            'controls_and_qualification': ('同周期、同资金的直接对照：' + '；'.join(control_lines) +
+            'controls_and_qualification': (control_label + '；'.join(control_lines) +
                                            f'。四门槛复核：{checked}。本轮比较属于历史探索；'
                                            '首笔开盘时点、盘口深度及未来样本仍待独立证明。'),
             'decision': notes[item]['decision'].strip(),
@@ -124,12 +159,17 @@ def build_analyses(task, definition, review, goals, notes, audit=None):
 
 def render_report(task_id, definition, review, goals, notes, *, audit=None, price=None):
     items = definition['candidates']
-    lines = [f'# 趋势回撤研究 · {task_id}', '',
+    absolute_offensive = goals.get('schema') == 'trend_absolute_offensive_goal_check_v1'
+    title = '趋势进攻策略回测' if absolute_offensive else '趋势回撤研究'
+    lines = [f'# {title} · {task_id}', '',
              f'本报告读取独立工程服务签名账户及已收集的 {len(items) * len(COHORTS)} 份比较。所有历史窗口在研究前已暴露。'
              '数值达标仅为历史探索结论，实盘采用、开盘可交易性和未来样本资格仍需另行证明。', '',
              '## 四项冻结门槛', '',
              '| 候选 | 连续净年化 | 独立年度会话加权 | 最大回撤 | 夏普 | 四项全过 |',
              '| --- | ---: | ---: | ---: | ---: | --- |']
+    if absolute_offensive:
+        lines[6:6] = [f'研究对手为 {goals["opponent"]["item_id"]}。两项净年化均须达到 30%，'
+                      '连续最大回撤幅度至多 30%，连续日收益夏普至少 1.12。判定采用未舍入值。', '']
     for item in sorted(items):
         g = goals['candidates'][item]
         d = g['diagnostics']
@@ -154,11 +194,26 @@ def render_report(task_id, definition, review, goals, notes, *, audit=None, pric
                   f'恢复 {episode.get("recovery_close")}。第二深回撤：' +
                   (_pct(second['max_drawdown_magnitude']) + f'（{second.get("peak_close")} 至 {second.get("trough_close")}）'
                    if second.get('status') != 'unavailable' else '无第二个独立高水位回撤周期') + '。', '',
-                  '| 独立起始年 | 会话 | 净年化 | 最大回撤 | 夏普 |',
-                  '| --- | ---: | ---: | ---: | ---: |']
+                  ]
+        if absolute_offensive:
+            metrics = native['metrics_252']
+            calendar = native['calendar_annualization_sensitivity']['annual_return']
+            lines += [f'连续账户累计净收益 {_pct(metrics["total_return"])}，'
+                      f'期末净值 {_money(period["native_account_end_balances"]["reported_nav"])}，'
+                      f'按自然日复利折算年化 {_pct(calendar)}。', '',
+                      '| 独立起始年 | 会话 | 净收益 | 净年化 | 自然日折算年化 | 最大回撤 | 夏普 |',
+                      '| --- | ---: | ---: | ---: | ---: | ---: | ---: |']
+        else:
+            lines += ['| 独立起始年 | 会话 | 净年化 | 最大回撤 | 夏普 |',
+                      '| --- | ---: | ---: | ---: | ---: |']
         for cohort in COHORTS[1:]:
             m = yearly[cohort]['candidate']
-            lines.append(f'| {cohort[-4:]} | {m["sessions"]} | {_pct(m["annual_return"])} | '
+            cells = [_pct(m['annual_return'])]
+            if absolute_offensive:
+                annual_native = review['cohorts'][cohort]['roles'][role + '/normal']
+                cells = [_pct(m['total_return']), *cells,
+                         _pct(annual_native['calendar_annualization_sensitivity']['annual_return'])]
+            lines.append(f'| {cohort[-4:]} | {m["sessions"]} | ' + ' | '.join(cells) + ' | '
                          f'{_pct(abs(m["max_drawdown"]))} | {_sharpe(m["sharpe"])} |')
         leaders = sorted(period['asset_pnl_cny'].items(), key=lambda entry: -abs(entry[1]))[:5]
         lines += ['', '真实标的净盈亏主要项：' + '；'.join(f'{code} {_money(value)}' for code, value in leaders) + '。',
@@ -168,12 +223,29 @@ def render_report(task_id, definition, review, goals, notes, *, audit=None, pric
                   '直接对照：' + '；'.join(
                       f'{peer} 净年化差 {_pct(review["cohorts"]["continuous"]["comparisons"][item][peer+"/normal"]["annual_return_gap"])}'
                       for peer in definition['controls'][item]) + '。',
-                  '研究者解释：' + notes[item]['interpretation'].strip(),
+                  ]
+        if absolute_offensive:
+            control = review['cohorts']['continuous']
+            lines += ['', '| 连续资金情景 | 候选净年化 | TS85-09 净年化 | 部署基准净年化 | T43 净年化 |',
+                      '| --- | ---: | ---: | ---: | ---: |']
+            for scenario, label in (('normal', '普通'), ('cost', '双滑点'), ('delay', '延迟一日')):
+                peers = [role, goals['opponent']['role'], 'family_mix', 't43']
+                values = [_pct(control['roles'][peer + '/' + scenario]['metrics_252']['annual_return'])
+                          for peer in peers]
+                lines.append(f'| {label} | ' + ' | '.join(values) + ' |')
+            lines.append('')
+        lines += ['研究者解释：' + notes[item]['interpretation'].strip(),
                   '研究者决定：' + notes[item]['decision'].strip(), '']
     lines += ['## 对照与证据', '',
               '同周期真实资金对照包括被动组合、现金、T43、TREND58 与已部署组合；'
               '对应签名评价和账表由数值复盘的八个 cohort 引用。',
               f'数值复盘：`numeric-review-v1.json`；四门槛复核：`goal-check-v1.json`。']
+    if absolute_offensive:
+        lines += ['', '| 周期 | 服务环境 | 运行 ID | 账户归档 SHA-256 |', '| --- | --- | --- | --- |']
+        for cohort in COHORTS:
+            service = review['cohorts'][cohort]['service_result']
+            lines.append(f'| {cohort} | {service["environment"]} | `{service["run_id"]}` | '
+                         f'`{service["artifact"]["sha256"]}` |')
     if audit is not None:
         lines.append('独立目标复核：`independent-target-audit.json`，只验证形成权重和活动。')
     if price is not None:
@@ -241,10 +313,11 @@ def main(argv=None):
     started = time.perf_counter()
     _need(publication.review(ledger, folder, task=task) == numeric, 'numeric_review_differs_from_signed_books')
     checked_seconds = time.perf_counter() - started
-    goals = verify_goals(numeric)
+    goals = _goals(definition, numeric)
+    absolute_offensive = goals.get('schema') == 'trend_absolute_offensive_goal_check_v1'
     notes = read_json(args.notes)
     audit_path = study/'independent-target-audit.json'
-    audit = read_json(audit_path) if audit_path.exists() else None
+    audit = read_json(audit_path) if not absolute_offensive and audit_path.exists() else None
     if audit is not None:
         _need(audit['task_id'] == args.task_id and
               audit['definition_sha256'] == reference(definition_path)['sha256'] and
@@ -281,10 +354,19 @@ def main(argv=None):
     conclusion = ('四项冻结历史资金门槛通过：' + '、'.join(winners) if winners else
                   f'{len(analysis)//len(COHORTS)}项候选均未同时通过四项冻结历史资金门槛')
     conclusion += f'。{len(analysis)} 份经济复盘随正式研究交付，实盘采用另行决定。'
-    closeout = {'conclusion': conclusion, 'evidence_refs': refs, 'document_metadata': {
+    document_metadata = {
         'docs/research-framework/trend-offensive-drawdown-spiral.md': {
             'purpose': '记录趋势进攻策略的回撤改善标准、每轮检验和资金结论',
-            'status': 'current', 'retention_reason': '供后续研究复用同一门槛及已验证的历史结论。'}}}
+            'status': 'current', 'retention_reason': '供后续研究复用同一门槛及已验证的历史结论。'}}
+    if absolute_offensive:
+        document_metadata = {
+            'docs/research-framework/trend-offensive-30-30.md': {
+                'purpose': '记录趋势进攻策略的四项业绩门槛、研究协议和资金检验',
+                'status': 'current', 'retention_reason': '供后续趋势研究查阅门槛、证据和结案结果。'},
+            'docs/research-framework/README.md': {
+                'purpose': '索引量化研究流程和趋势研究要求',
+                'status': 'current', 'retention_reason': '保留本研究的规范入口。'}}
+    closeout = {'conclusion': conclusion, 'evidence_refs': refs, 'document_metadata': document_metadata}
     closeout_ref = _retain(study/'closeout-input.json', closeout)
     print(json.dumps({'stage': 'prepared', 'comparisons': len(analysis),
                       'signed_review_verification_seconds': checked_seconds,
