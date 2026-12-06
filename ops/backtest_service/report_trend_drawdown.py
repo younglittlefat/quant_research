@@ -1,7 +1,7 @@
 """Prepare a collected trend study for economic review and closeout.
 
 The notes are the researcher's interpretation and decision. This operator
-helper only reads signed, already collected accounts through the existing
+helper reads already collected accounts through the existing
 reviewer. The existing publish/resume path registers the funded reviews and closes
 the task after the researcher inspects these files.
 
@@ -124,24 +124,29 @@ def build_analyses(task, definition, review, goals, notes, audit=None):
               qualification['live_opening_tradability_certified'] is False,
               'certification_status_differs')
         funded_risk = ''
+        account_label = '签名实账'
+        history_scope = '历史窗口已暴露；工程签名不构成实盘采用资格。'
+        fee_label = '显性费用'
         control_label = '同周期、同资金的直接对照：'
         if absolute_offensive:
+            account_label = '已核对的回测账表'
+            history_scope = '本轮使用已暴露历史窗口。'
+            fee_label = '从现金扣除的佣金'
             calendar = normal['calendar_annualization_sensitivity']['annual_return']
             funded_risk = (f'累计净收益 {_pct(metrics["total_return"])}，'
                            f'自然日复利折算年化 {_pct(calendar)}。')
-            control_label = '同周期、同资金的对手、直接控制、部署基准和实盘参照：'
+            control_label = '同周期、同资金对照含研究对手、直接控制、原部署基准 family_mix 及并行实盘参照 T43。'
         analysis = {
             'classification': definition['classifications'][item],
             'hypothesis': definition['experiments'][role]['hypothesis'],
-            'pnl_drivers': (f'签名实账 {cohort}，标的净贡献：{leaders}。固定趋势盈亏：{regimes_text}。'
+            'pnl_drivers': (f'{account_label} {cohort}，标的净贡献：{leaders}。固定趋势盈亏：{regimes_text}。'
                             f'研究者解释：{notes[item]["interpretation"].strip()}'),
             'risk_and_regimes': (f'普通账户净年化 {_pct(metrics["annual_return"])}，最大回撤 '
                                  f'{_pct(abs(metrics["max_drawdown"]))}，夏普 {metrics["sharpe"]}。{funded_risk}'
-                                 f'固定趋势上行贡献 {_money(trend["trend_income_cny"])}。'
-                                 '历史窗口已暴露；工程签名不构成实盘采用资格。'),
+                                 f'固定趋势上行贡献 {_money(trend["trend_income_cny"])}。' + history_scope),
             'cost_and_exposure': (f'独立现金起账 100,000 元，{metrics["sessions"]} 个会话，'
                                   f'平均实际投资比例 {_pct(period["mean_invested_weight"])}，'
-                                  f'{period["filled_orders"]} 笔成交；显性费用 {_money(costs["cost"])}，'
+                                  f'{period["filled_orders"]} 笔成交；{fee_label} {_money(costs["cost"])}，'
                                   f'成交价内含滑点 {_money(costs["slippage_cost"])}。'
                                   f'双滑点净年化 {_pct(review["cohorts"][cohort]["roles"][role+"/cost"]["metrics_252"]["annual_return"])}，'
                                   f'延一日 {_pct(review["cohorts"][cohort]["roles"][role+"/delay"]["metrics_252"]["annual_return"])}。'),
@@ -161,15 +166,20 @@ def render_report(task_id, definition, review, goals, notes, *, audit=None, pric
     items = definition['candidates']
     absolute_offensive = goals.get('schema') == 'trend_absolute_offensive_goal_check_v1'
     title = '趋势进攻策略回测' if absolute_offensive else '趋势回撤研究'
-    lines = [f'# {title} · {task_id}', '',
-             f'本报告读取独立工程服务签名账户及已收集的 {len(items) * len(COHORTS)} 份比较。所有历史窗口在研究前已暴露。'
-             '数值达标仅为历史探索结论，实盘采用、开盘可交易性和未来样本资格仍需另行证明。', '',
-             '## 四项冻结门槛', '',
-             '| 候选 | 连续净年化 | 独立年度会话加权 | 最大回撤 | 夏普 | 四项全过 |',
-             '| --- | ---: | ---: | ---: | ---: | --- |']
+    count = len(items) * len(COHORTS)
+    lines = [f'# {title} · {task_id}', '']
     if absolute_offensive:
-        lines[6:6] = [f'研究对手为 {goals["opponent"]["item_id"]}。两项净年化均须达到 30%，'
-                      '连续最大回撤幅度至多 30%，连续日收益夏普至少 1.12。判定采用未舍入值。', '']
+        lines += [f'本报告依据工程服务回执和原始账表复核了 {count} 份比较。所有历史窗口在研究前已暴露。'
+                  '四项门槛用于判断本轮历史研究是否达标。开盘成交能力及未来样本仍待核验。', '']
+    else:
+        lines += [f'本报告读取独立工程服务签名账户及已收集的 {count} 份比较。所有历史窗口在研究前已暴露。'
+                  '数值达标仅为历史探索结论，实盘采用、开盘可交易性和未来样本资格仍需另行证明。', '']
+    lines += ['## 四项冻结门槛', '']
+    if absolute_offensive:
+        lines += [f'研究对手为 {goals["opponent"]["item_id"]}。两项净年化均须达到 30%，'
+                  '连续最大回撤幅度至多 30%，连续日收益夏普至少 1.12。判定采用未舍入值。', '']
+    lines += ['| 候选 | 连续净年化 | 独立年度会话加权 | 最大回撤 | 夏普 | 四项全过 |',
+              '| --- | ---: | ---: | ---: | ---: | --- |']
     for item in sorted(items):
         g = goals['candidates'][item]
         d = g['diagnostics']
@@ -226,7 +236,8 @@ def render_report(task_id, definition, review, goals, notes, *, audit=None, pric
                   ]
         if absolute_offensive:
             control = review['cohorts']['continuous']
-            lines += ['', '| 连续资金情景 | 候选净年化 | TS85-09 净年化 | 部署基准净年化 | T43 净年化 |',
+            lines += ['', f'| 连续资金情景 | 候选净年化 | {goals["opponent"]["item_id"]} 净年化 | '
+                      'family_mix 净年化 | T43 净年化 |',
                       '| --- | ---: | ---: | ---: | ---: |']
             for scenario, label in (('normal', '普通'), ('cost', '双滑点'), ('delay', '延迟一日')):
                 peers = [role, goals['opponent']['role'], 'family_mix', 't43']
@@ -236,16 +247,25 @@ def render_report(task_id, definition, review, goals, notes, *, audit=None, pric
             lines.append('')
         lines += ['研究者解释：' + notes[item]['interpretation'].strip(),
                   '研究者决定：' + notes[item]['decision'].strip(), '']
-    lines += ['## 对照与证据', '',
-              '同周期真实资金对照包括被动组合、现金、T43、TREND58 与已部署组合；'
-              '对应签名评价和账表由数值复盘的八个 cohort 引用。',
-              f'数值复盘：`numeric-review-v1.json`；四门槛复核：`goal-check-v1.json`。']
+    lines += ['## 对照与证据', '']
     if absolute_offensive:
-        lines += ['', '| 周期 | 服务环境 | 运行 ID | 账户归档 SHA-256 |', '| --- | --- | --- | --- |']
+        lines += ['对照账户包括合同部署基准 `family_mix`（实盘 `trend_current_default_family_mix`）、'
+                  '并行实盘参照 T43 开盘版（`t43_crossasset_opening`）、TREND58、被动组合及现金。', '',
+                  '从 2020 年首个交易日起，候选与对应实盘策略以相同本金、日期、费用和滑点对比普通连续账户。'
+                  '累计净收益严格更高且最大回撤幅度相等或更小，即列入可点名名单。切换由用户点名。 '
+                  '[实盘点名规则](../../docs/research-framework/live-strategy-nomination.md)', '',
+                  '佣金从现金扣除，滑点已计入成交价及成交额。双滑点情景只加倍滑点率。', '',
+                  '八个起账周期的回执和账表见数值复盘 `numeric-review-v1.json`。'
+                  '四项门槛复核见 `goal-check-v1.json`。', '',
+                  '| 周期 | 服务环境 | 运行 ID | 账户归档 SHA-256 |', '| --- | --- | --- | --- |']
         for cohort in COHORTS:
             service = review['cohorts'][cohort]['service_result']
             lines.append(f'| {cohort} | {service["environment"]} | `{service["run_id"]}` | '
                          f'`{service["artifact"]["sha256"]}` |')
+    else:
+        lines += ['同周期真实资金对照包括被动组合、现金、T43、TREND58 与已部署组合；'
+                  '对应签名评价和账表由数值复盘的八个 cohort 引用。',
+                  '数值复盘：`numeric-review-v1.json`；四门槛复核：`goal-check-v1.json`。']
     if audit is not None:
         lines.append('独立目标复核：`independent-target-audit.json`，只验证形成权重和活动。')
     if price is not None:
@@ -308,8 +328,7 @@ def main(argv=None):
           set(numeric['candidates']) == set(definition['candidates']) and
           definition['frozen_protocol_ref']['sha256'] == reference(protocol_path)['sha256'],
           'frozen_inputs_differ')
-    # The existing reviewer rechecks signatures and original account books. It
-    # cannot submit work or create funded accounts.
+    # Recheck the service receipts and original account books before reporting.
     started = time.perf_counter()
     _need(publication.review(ledger, folder, task=task) == numeric, 'numeric_review_differs_from_signed_books')
     checked_seconds = time.perf_counter() - started

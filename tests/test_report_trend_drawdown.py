@@ -59,14 +59,22 @@ def test_analysis_map_uses_all_registered_comparison_ids_and_real_cost_fields(tm
     assert '52.00 元' in result['registered:TS99-01:continuous']['cost_and_exposure']
     assert 'Observed rotation' in result['registered:TS99-01:continuous']['pnl_drivers']
     assert result['registered:TS99-01:continuous']['decision'] == notes['TS99-01']['decision']
+    review_text = result['registered:TS99-01:continuous']
+    report = render_report('research-fixture', definition, review, goals, notes)
     if absolute_offensive:
-        review_text = result['registered:TS99-01:continuous']
         assert '自然日复利折算年化 32.00%' in review_text['risk_and_regimes']
         assert 'family_mix/cost' in review_text['controls_and_qualification']
-        report = render_report('research-fixture', definition, review, goals, notes)
+        assert '从现金扣除的佣金 52.00 元，成交价内含滑点 71.00 元' in review_text['cost_and_exposure']
+        assert '签名' not in report and all('签名' not in text for text in review_text.values())
+        assert '工程服务回执和原始账表' in report
+        assert '佣金从现金扣除，滑点已计入成交价及成交额' in report
+        assert '`trend_current_default_family_mix`' in report and '`t43_crossasset_opening`' in report
+        assert '累计净收益严格更高且最大回撤幅度相等或更小' in report
         assert 'TS85-09' in report and '121,000.00 元' in report and '运行 ID' in report
         assert '| 2026 | 200 | 21.00% | 31.00% | 32.00%' in report
         assert '| 双滑点 |' in report and '| 延迟一日 |' in report
+    else:
+        assert '签名实账' in review_text['pnl_drivers'] and '签名账户' in report
     with pytest.raises(ValueError, match='notes_inventory_differs'):
         build_analyses(task, definition, review, goals, {k: v for k, v in notes.items() if k != 'TS99-05'})
     task['comparisons'][-1] = {**task['comparisons'][-2], 'comparison_id': 'wrong-cell'}
