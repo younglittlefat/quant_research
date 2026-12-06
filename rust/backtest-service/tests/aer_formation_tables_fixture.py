@@ -1,7 +1,6 @@
-"""Compare existing Rust AER formation Parquet with the signed contract's files."""
+"""Compare AER formation Parquet. Usage: OUTPUT SNAPSHOT [TEST_EXECUTABLE]."""
 import hashlib
 import json
-import os
 from pathlib import Path
 import sys
 
@@ -21,6 +20,13 @@ root = Path(r"\\FNOS\backtesting_archive\quant_research\tests\rust-backtest-migr
 folder = Path(sys.argv[1]).resolve(strict=True)
 assert folder.is_relative_to(root.resolve(strict=True))
 snapshot = Path(sys.argv[2]).resolve(strict=True)
+store = CentralStore(prefix="qr_bt_eng_rust_mig_", archive_root=root)
+if len(sys.argv) == 4:
+    test_exe = Path(sys.argv[3]).resolve(strict=True)
+elif len(sys.argv) == 3 and folder == root / "proofs/aer-formation-tables-f17f0fa1e1344a99886ba89149132d12":
+    test_exe = store.resolve("87b3744cab82c30d8dc74eef2f4d43f64d0c3eb0edf75c301d579685eda39097")
+else:
+    raise SystemExit("Pass the test executable used to generate these tables as the third argument")
 old, plan, signed, account = old_receipt()
 formation_ref = plan["execution"]["formation_ref"]
 raw = Path(formation_ref["path"]).read_bytes()
@@ -60,11 +66,8 @@ files += list((snapshot / "rust/backtest-service/src").glob("*.rs"))
 files += [snapshot / "rust/backtest-service/tests/aer_formation_tables_check.rs",
           snapshot / "rust/backtest-service/Cargo.toml", snapshot / "rust/backtest-service/Cargo.lock",
           Path(__file__).with_name("trend_base_tables_fixture.py"), Path(__file__).with_name("aer_account_fixture.py")]
-exes = list(Path(r"D:/cleanup/rust-service-build-20261205/release").rglob("aer_formation_tables_check-*.exe"))
-assert len(exes) == 1
-files += exes
+files.append(test_exe)
 refs = [ref(p) for p in files]
-store = CentralStore(prefix="qr_bt_eng_rust_mig_", archive_root=root)
 store.archive_evidence([{"path":x["path"], "sha256":x["sha256"]} for x in refs], snapshot)
 for item in refs:
     checked = ref(store.resolve(item["sha256"]))

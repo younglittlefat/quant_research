@@ -27,3 +27,15 @@ $env:PYTHONPATH = (Resolve-Path src).Path
 
 另从性能基准包恢复趋势第 66 轮审核剖析，SHA-256 为 `1cdc01ec73a1f0038e7e52aa215176e0d3b68f612a77c52c9cc85ba2aadbdddb`。Python 的 `pstats.Stats` 成功读出 470,229 次函数调用。
 
+## 交由用户清空前的复核
+
+2026-12-06 复查时目录含 165,388 个普通文件，共 41,092,447,894 字节。相比初次清点，多出的 2,137 个 Rust 构建文件全部位于 `target/debug`，另有 182 个本轮收尾文件。旧安装配置分别属于测试夹具、已结束的工程演练及预检副本。三个一次性测试各自生成了一对审核和签发用的私钥，验旧回执只使用公钥，六个测试私钥均可随夹具清除。现用服务从安装目录读取配置和密钥。
+
+只新增归档了一份 56 字节的 `worker-service.stderr`。它含两条 `worker: service_unavailable`，已在原工程命名空间 `qr_bt_eng_rust_order_5761062043_` 按 SHA-256 `bb39e093ef464917ed79dcdf6287d9326d88b2e211041032f0ed2a4e02f9cf1b` 登记并读回。原 `rust-standard-order-research` 实例仍持有旧日志句柄。队列排空后用同一构建、端口及队列重新启动，两个进程改向安装目录写日志。历史运行 `6ea0af60ddcf47faa814d824129e1a90` 的两户账表重新验签通过，日常四线服务也通过状态查询。
+
+AER 旧验收程序的可执行文件已在原工程 NAS 中核对，SHA-256 为 `87b3744cab82c30d8dc74eef2f4d43f64d0c3eb0edf75c301d579685eda39097`。原样例按该摘要取回。新样例把当次实际使用的可执行文件路径作为第三个参数传给[验收脚本](../../rust/backtest-service/tests/aer_formation_tables_fixture.py)。
+
+安装计划中有一处旧绝对路径属于 FIRE44-01 的历史工程复现。旧签回执 `aa711b60d3764c75a574714df3a8cbe6` 已验回 21 户、210 张表。只有用**原构建原样重算**时，才需要按冻结路径临时还原 `rust-fire-special-source-assessment-20261205/FIRE44-01/service-plan.json`。已用本页恢复程序在独立目录取回并核对 55,994 字节及 SHA-256 `e9152128aa6dad3f759a569d118067064c44081ce8257704c3147f7124cf1f1d`。
+
+本次未删除 cleanup 内容。Windows 删除访问检查已覆盖普通文件、目录和 1,865 个符号链接，检查链接时只打开链接本身。用户可清空本次核对的目录内容，删除符号链接时保留链接所指向的外部文件和目录。
+
