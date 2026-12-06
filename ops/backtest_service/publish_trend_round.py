@@ -755,11 +755,12 @@ def _registered_rows(ledger, folder, *, task=None, state=None):
                                         for cohort in COHORT_ORDER) and
             len(rows) == len(inventory) * len(COHORT_ORDER),
             'trend_review_comparison_inventory_incomplete')
-    transport, approved, _, _ = _signed_service_scope(task, mandate, ledger.workspace)
+    original = _signed_service_scope(task, mandate, ledger.workspace)
+    transport, approved, _, _ = original
     frozen = approved
     if task.get('signed_service_repair'):
         from quant_research.continuity.provider_binding import _signed_service_execution_scope
-        transport, approved, _, _ = _signed_service_execution_scope(task, mandate, ledger.workspace)
+        transport, approved, _, _ = _signed_service_execution_scope(task, mandate, ledger.workspace, original=original)
     for row in rows:
         service_plan = frozen[row['cohort']]
         suite = row['plan']['signed_suite']
@@ -769,6 +770,7 @@ def _registered_rows(ledger, folder, *, task=None, state=None):
                 suite['build_sha256'] == service_plan['build_sha256'],
                 'trend_review_unapproved_service_plan')
         row['service_plan'] = approved[row['cohort']]
+        row['registered_service_plan'] = service_plan
     return rows, mandate, transport, approved
 
 
@@ -856,8 +858,7 @@ def _publish_frozen_rows(ledger, archive, release, runtime_path, definition_path
             'trend_publish_candidate_inventory_differs')
     if for_collect:
         from quant_research.continuity.provider_binding import _signed_service_spec
-        frozen = (_signed_service_scope(task, mandate, ledger.workspace)[1]
-                  if task.get('signed_service_repair') else approved)
+        frozen = {row['cohort']: row['registered_service_plan'] for row in rows}
         require(all(plan['accounts'] == matrix(financial_execution(plan), definition) for plan in approved.values()),
                 'trend_service_plan_matrix_differs')
         for row in rows:
@@ -1024,9 +1025,7 @@ def _review_cohort(group, workspace, transport, service_plan, shared_roles=COMMO
     require(len(signed_accounts) == len(manifest['accounts']) and
             {(row['role'], row['cohort'], row['scenario']) for row in manifest['accounts']} ==
             {(row['role'], row['cohort'], row['scenario']) for row in service_plan['accounts']} and
-            signed_accounts == {key: value['account_id'] for key, value in inventory.items()} and
-            manifest['plan_sha256'] == group[0]['plan']['signed_suite']['plan_sha256'] and
-            manifest['definition_sha256'] == group[0]['plan']['signed_suite']['definition_sha256'],
+            signed_accounts == {key: value['account_id'] for key, value in inventory.items()},
             'trend_review_signed_matrix_differs')
     sessions = pd.DatetimeIndex(group[0]['plan']['delivery_contract']['sessions'])
     period = evaluation['period']

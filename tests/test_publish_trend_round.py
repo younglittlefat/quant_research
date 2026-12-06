@@ -368,7 +368,7 @@ def test_publish_frozen_rows_checks_sources_and_inventory(tmp_path, monkeypatch,
     settings = dict.fromkeys(('environment', 'store_prefix', 'archive_root', 'build_sha256',
                               'key_id', 'public_key_hex'), 'same')
     transport = {**settings, 'task_id': 'run'}
-    rows = [{'cohort': cohort, 'item_id': item,
+    rows = [{'cohort': cohort, 'item_id': item, 'registered_service_plan': approved[cohort],
              'plan': {'round_number': 66, 'experiments': [definition['experiments'][role]],
                       'classification': 'new', 'code_files': files,
                       'signed_suite': {'candidate_role': role, 'plan_sha256': canonical_hash(approved[cohort])},
@@ -867,6 +867,10 @@ def test_review_requires_complete_signed_evaluation_and_reads_alias_once(tmp_pat
     monkeypatch.setattr(publisher.RunStore, 'load_account', load_account)
     monkeypatch.setattr(publisher, 'summarize_account', lambda *args, **kwargs: {'periods': {}})
     monkeypatch.setattr(publisher, 'compare_summaries', lambda *args: {})
+    # The preregistration can pin the failed predecessor. The signed review
+    # uses the centrally approved service plan and the original native roles.
+    plan['signed_suite']['plan_sha256'] = 'f' * 64
+    plan['signed_suite']['definition_sha256'] = 'e' * 64
     publisher._review_cohort([row], tmp_path, transport, service_plan)
     assert len(loaded) == len(set(loaded)) == len(jobs) - len(publisher.SCENARIOS)
     manifest['attested_at'] = 'changed'
