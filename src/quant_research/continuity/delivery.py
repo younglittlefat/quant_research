@@ -24,6 +24,7 @@ SUPPLEMENT_COMPLETION_CONTRACT = {**COMPLETION_CONTRACT, 'minimum_candidates': 0
                                   'historical_supplement': True}
 ANALYSIS_FIELDS = ('hypothesis', 'pnl_drivers', 'risk_and_regimes', 'cost_and_exposure',
                    'controls_and_qualification', 'decision')
+RUST_TREND_AUDIT = 'qr-trend-native-independent-audit-v1'
 
 
 def validate_implementation_inventory(spec, body, state, workspace='.'):
@@ -187,17 +188,19 @@ def _account_readback_root(workspace, run_id=None):
     return root/(run_id or '')/'readback'
 
 
-def inspect_accounts(spec, *, frozen_refs=None, workspace=None, recovery_root=None, restore_missing_root=True, summary_version=2, period_plan=None):
+def inspect_accounts(spec, *, frozen_refs=None, workspace=None, recovery_root=None, restore_missing_root=True,
+                     summary_version=2, period_plan=None, rust_accounts=None):
     # Reuse a read connection only while inspecting immutable evidence. Every
     # original hash/schema/financial check below still runs; no data is cached.
     from ..adapters.central import read_evidence_operation
     with read_evidence_operation():
         return _inspect_accounts(spec, frozen_refs=frozen_refs, workspace=workspace,
             recovery_root=recovery_root, restore_missing_root=restore_missing_root,
-            summary_version=summary_version, period_plan=period_plan)
+            summary_version=summary_version, period_plan=period_plan, rust_accounts=rust_accounts)
 
 
-def _inspect_accounts(spec, *, frozen_refs=None, workspace=None, recovery_root=None, restore_missing_root=True, summary_version=2, period_plan=None):
+def _inspect_accounts(spec, *, frozen_refs=None, workspace=None, recovery_root=None, restore_missing_root=True,
+                      summary_version=2, period_plan=None, rust_accounts=None):
     """A saved candidate account enters the review denominator even after interruption."""
     if 'trend54_original42_ref' in spec:
         from .trend54_original42_contract import validate_spec
@@ -212,6 +215,7 @@ def _inspect_accounts(spec, *, frozen_refs=None, workspace=None, recovery_root=N
             actual_root = mirror
     store = RunStore(actual_root) if actual_root.exists() else None
     daily = {}; refs = []; missing = []; errors = []; summaries = {}; period_analysis = {}
+    implementation_readback = {}
     from .account_summary import summarize_account, compare_summaries, trend_pnl
     period_digest = None
     operation = _progress_accounts.get()
@@ -254,6 +258,10 @@ def _inspect_accounts(spec, *, frozen_refs=None, workspace=None, recovery_root=N
             store = store or RunStore(actual_root)
             manifest_sha = file_hash(manifest_path)
             aid = row['account_id']
+            rust_ref = (rust_accounts or {}).get(role)
+            if rust_ref is not None:
+                require(rust_ref['account_id'] == aid and rust_ref['manifest_sha256'] == manifest_sha,
+                        'Rust account manifest binding differs', role=role)
             if frozen_refs and role in frozen_refs:
                 require(frozen_refs[role]['account_id'] == aid and manifest_sha == frozen_refs[role]['manifest_sha256'],
                         'account changed since fixed native audit', role=role)
@@ -262,6 +270,8 @@ def _inspect_accounts(spec, *, frozen_refs=None, workspace=None, recovery_root=N
                 if summary_version == 2:
                     operation['remaining'][aid] -= 1
                 key = _projection_key(row, manifest_sha, spec, starts.get(role), summary_version, period_digest)
+                if key is not None and rust_ref is not None:
+                    key = (*key, canonical_hash(rust_ref['audit']))
                 cached = operation['memo'].get(aid, {}).get(key)
                 if key is not None:
                     signature = _account_signature(manifest_path)
@@ -282,6 +292,8 @@ def _inspect_accounts(spec, *, frozen_refs=None, workspace=None, recovery_root=N
                     summaries[role] = deepcopy(cached['summary'])
                     if period_plan is not None:
                         period_analysis[role] = deepcopy(cached['period'])
+                    if cached.get('implementation_readback') is not None:
+                        implementation_readback[role] = deepcopy(cached['implementation_readback'])
                     refs.append({'path': str(declared_manifest), 'sha256': manifest_sha})
                     refs.extend({'path': str(declared_manifest.parent/name), 'sha256': digest}
                                 for name, digest in cached['tables'])
@@ -291,6 +303,8 @@ def _inspect_accounts(spec, *, frozen_refs=None, workspace=None, recovery_root=N
             errors_start = len(errors)
             tables, manifest = store.load_account(row['account_id'], row['identity'], required=True)
             require(manifest['audit'].get('status') == 'passed', 'account audit failed', role=role)
+            if rust_ref is not None:
+                require(rust_ref['audit'] == manifest['audit'], 'Rust account audit binding differs', role=role)
             require(set(spec.get('required_tables', [])) <= set(tables), 'native account tables are incomplete', role=role)
             frame = tables['daily_equity'].copy()
             frame['trade_date'] = pd.to_datetime(frame.trade_date)
@@ -334,7 +348,16 @@ def _inspect_accounts(spec, *, frozen_refs=None, workspace=None, recovery_root=N
                 from .implementation import inactive_observation_matches, conditional_observation_matches
                 status_ok = (check['status'] == 'passed' or inactive_observation_matches(prepared, check) or
                              conditional_observation_matches(prepared, check))
-                if manifest['audit'].get('implementation') != check or not status_ok:
+                audit = manifest['audit']
+                if (rust_ref is not None and audit.get('schema') == RUST_TREND_AUDIT and
+                        'implementation' not in audit and prepared.get('schema') == 2 and status_ok):
+                    require({'targets', 'fills', 'positions'} <= tables.keys() and
+                            prepared['targets_sha256'] == row['identity']['targets'] and
+                            prepared['receipt_sha256'] == row['identity']['formation_receipt'],
+                            'Rust implementation readback differs from frozen formation', role=role)
+                    implementation_readback[role] = {'account_id': aid, 'manifest_sha256': manifest_sha,
+                                                     'implementation': check}
+                elif audit.get('implementation') != check or not status_ok:
                     errors.append({'role':role, 'reason':'actual new-rule implementation failed or receipt differs',
                                    'implementation':check})
             if operation is not None and key is not None and signature is not None:
@@ -345,6 +368,7 @@ def _inspect_accounts(spec, *, frozen_refs=None, workspace=None, recovery_root=N
                     operation['memo'].setdefault(aid, {})[key] = {
                         'signatures': {manifest_path: signature}, 'daily': daily[role].copy(),
                         'summary': deepcopy(summaries[role]), 'period': deepcopy(period_analysis.get(role)),
+                        'implementation_readback': deepcopy(implementation_readback.get(role)),
                         'tables': [(info['file'], info['sha256']) for info in manifest['tables'].values()]}
                 elif operation['remaining'][aid] <= 0:
                     operation['memo'].pop(aid, None)
@@ -400,6 +424,7 @@ def _inspect_accounts(spec, *, frozen_refs=None, workspace=None, recovery_root=N
                         'sessions': len(a), 'initial_cash': spec['initial_cash']}
     complete = not missing and not errors and set(comparisons) == set(spec['pairs'])
     return {**({'period_analysis':period_analysis} if period_plan is not None else {}),
+            **({'implementation_readback': implementation_readback} if implementation_readback else {}),
             'backtested': observed_candidate, 'complete': complete, 'missing_roles': missing,
             'errors': errors, 'comparisons': comparisons, 'cohorts': cohorts, 'account_refs': refs,
             'implementation_status': {role: {'status': row['identity']['implementation_check']['status'],
@@ -471,6 +496,8 @@ def verify_review(ref, spec, observed, workspace):
     for r in sources: verify_ref(r, workspace)
     for field in ('backtested','complete','missing_roles','errors','comparisons','cohorts','account_refs'):
         require(review.get(field) == observed[field], 'economic review differs from actual accounts', field=field)
+    require(review.get('implementation_readback') == observed.get('implementation_readback'),
+            'economic review implementation readback differs from actual accounts')
     if 'period_analysis' in observed:
         require(review.get('period_analysis') == observed['period_analysis'],
                 'economic review lacks or differs from actual period analysis')
@@ -492,7 +519,7 @@ def verify_review(ref, spec, observed, workspace):
 
 def inspect_comparison(spec, body, state, workspace, *, loaded_period_plan=None):
     """Use sealed evaluation identities when accounts need a new local projection."""
-    final_refs = None; eligible = False; evidence = []; proof_error = None
+    final_refs = None; eligible = False; evidence = []; proof_error = None; rust_accounts = None
     try:
         validate_implementation_inventory(spec, body, state, workspace)
         if spec.get('kind') == 'campaign':
@@ -503,6 +530,17 @@ def inspect_comparison(spec, body, state, workspace, *, loaded_period_plan=None)
                 final_refs = final_result(spec, workspace, result=result, result_ref=result_ref, session=body)
                 eligible = True
                 evidence = [spec['plan_ref'], spec['workload_ref'], result_ref]
+            version = next((v for v in state['versions'] if v.get('sha256') == spec.get('mandate_sha256')), None)
+            mandate = version['mandate'] if version is not None else {}
+            if (body.get('lane') == 'trend_following' and
+                    mandate.get('efficiency_policy', {}).get('execution_mode') == 'signed_service_batch_v1'):
+                path = Path(spec['result_path'])
+                collected = result if deliveries else (read_json(path) if path.is_file() else {})
+                if any(ref.get('audit', {}).get('schema') == RUST_TREND_AUDIT and
+                       'implementation' not in ref['audit'] for ref in collected.get('accounts', {}).values()):
+                    from .provider_binding import _signed_service_result
+                    rust_accounts = _signed_service_result(body, mandate, workspace, spec, collected, receipt_only=True)
+                    final_refs = rust_accounts
         else:
             trial = state['trials'][spec['trial_id']]; finding = trial.get('outcome', {}).get('finding', {})
             evaluation_path = Path(trial.get('evaluation_ref', {}).get('path', '.'))
@@ -567,7 +605,7 @@ def inspect_comparison(spec, body, state, workspace, *, loaded_period_plan=None)
     recovery_root = (_account_readback_root(workspace, body['run_id'])
                      if not Path(spec['account_root']).exists() else None)
     observed = inspect_accounts(spec, frozen_refs=final_refs, workspace=workspace, period_plan=period_plan,
-        recovery_root=recovery_root,
+        recovery_root=recovery_root, rust_accounts=rust_accounts,
         restore_missing_root=not Path(body.get('origin_workspace',body.get('runtime_location',{}).get('workspace',workspace))).exists())
     if proof_error: observed['errors'].append({'reason':proof_error}); observed['complete'] = False
     return observed, eligible and observed['complete'], evidence

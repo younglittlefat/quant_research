@@ -8,7 +8,7 @@ import pytest
 from quant_research.adapters.storage import RunStore, read_json, file_hash
 from quant_research.continuity import execution, session
 from quant_research.continuity.implementation import prepare_check, inspect_participation
-from quant_research.continuity.delivery import inspect_accounts, validate_implementation_inventory
+from quant_research.continuity.delivery import RUST_TREND_AUDIT, inspect_accounts, validate_implementation_inventory
 from quant_research.core.experiment import EvidenceError, canonical_hash
 from quant_research.runner import account_identity, execute_account
 from test_continuity import setup_case
@@ -127,6 +127,50 @@ def test_failed_required_participation_preserves_real_account_and_review_denomin
     observed=inspect_accounts(spec)
     assert observed['backtested'] and not observed['complete'] and observed['account_refs']
     assert observed['errors'][0]['implementation']['required_instruments']['ALPHA']['new_signal_buys']==0
+
+
+@pytest.mark.parametrize('case', ['native', 'unbound', 'wrong_manifest', 'wrong_audit',
+                                 'wrong_formation', 'false_receipt', 'missing_required_fill'])
+def test_rust_account_implementation_readback_keeps_receipt_and_participation_checks(tmp_path, case):
+    adapter, targets, details, days, scope = targets_case()
+    targets['B'] = .3
+    details['implementation'] = {'version': 2, 'signal_start': str(days[0].date()),
+                                 'required_instruments': ['B'], 'participation': {'B': 'new_trade'}}
+    check = prepare_check(adapter, targets, details, days, scope)
+    dates = [str(day.date()) for day in days]
+    tables = {'daily_equity': pd.DataFrame({'trade_date': dates, 'daily_return': 0., 'nav': 100.}),
+              'targets': targets.reset_index(),
+              'positions': pd.DataFrame({'trade_date': dates, 'ts_code': 'B', 'position_after': 100}),
+              'fills': pd.DataFrame({'trade_date': [dates[1]], 'formation_date': [dates[0]],
+                                     'ts_code': 'B', 'fill_quantity': 0 if case == 'missing_required_fill' else 100})}
+    expected = inspect_participation(tables, check, 1)
+    audit = {'status': 'passed', 'schema': RUST_TREND_AUDIT}
+    if case == 'false_receipt':
+        audit['implementation'] = {**expected, 'first_execution': dates[2]}
+    identity = {'delay': 1, 'initial_cash': 100., 'implementation_check': check,
+                'targets': 'f' * 64 if case == 'wrong_formation' else check['targets_sha256'],
+                'formation_receipt': check['receipt_sha256']}
+    aid = canonical_hash(identity)
+    RunStore(tmp_path).save_account(aid, tables, identity, audit)
+    digest = file_hash(tmp_path/'accounts'/aid/'manifest.json')
+    role = 'candidate:normal'
+    spec = {'account_root': str(tmp_path), 'candidate_role': 'candidate', 'pairs': {},
+            'window': {'start': dates[0], 'end': dates[-1]}, 'initial_cash': 100.,
+            'accounts': {role: {'account_id': aid, 'identity': identity}}}
+    account = {'account_id': aid, 'manifest_sha256': digest, 'audit': audit}
+    if case == 'wrong_manifest':
+        account['manifest_sha256'] = 'f' * 64
+    if case == 'wrong_audit':
+        account['audit'] = {**audit, 'scope': 'unverified'}
+    observed = inspect_accounts(spec, rust_accounts=None if case == 'unbound' else {role: account})
+    assert observed['complete'] is (case == 'native')
+    if case == 'native':
+        assert observed['implementation_readback'] == {
+            role: {'account_id': aid, 'manifest_sha256': digest, 'implementation': expected}}
+        assert expected['required_instruments']['B']['new_signal_buys'] == 1
+        assert file_hash(tmp_path/'accounts'/aid/'manifest.json') == digest
+    else:
+        assert observed['errors'] and 'implementation_readback' not in observed
 
 
 def test_legacy_inventory_remains_readable_new_research_cannot_skip_check():

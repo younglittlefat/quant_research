@@ -1,11 +1,86 @@
+from contextlib import nullcontext
+from copy import deepcopy
 from pathlib import Path
 from types import SimpleNamespace
 import pytest
 
 from quant_research.adapters.performance_gate import PerformanceGate
 from quant_research.adapters.storage import write_json, read_json
-from quant_research.core.experiment import EvidenceError
+from quant_research.core.experiment import EvidenceError, canonical_hash
 from quant_research.continuity import provider_binding as binding
+
+
+def test_rust_review_authenticates_original_job_and_computation_once(tmp_path, monkeypatch):
+    from quant_research.adapters import central
+    from quant_research.continuity.session import _operation_workloads
+    from quant_research_backtest_service import protocol, trend_order_contract, trend_round
+
+    def freeze(name, value):
+        path = tmp_path / name
+        write_json(path, value)
+        return binding.reference(path)
+
+    job_reads = []
+    run_id = 'a' * 32
+    role = {'role': 'rule', 'cohort': 'continuous', 'scenario': 'normal'}
+    service_plan = {'runner': 'historical', 'trial_id': 'suite', 'task_id': 'research',
+                    'plan_revision': 1, 'accounts': [role],
+                    'definition_sha256': 'b' * 64, 'build_sha256': 'c' * 64}
+    candidate = 'candidate:normal'
+    identity = {'delay': 1}
+    account_id = canonical_hash(identity)
+    member = 'accounts/' + account_id + '/manifest.json'
+    manifest_sha = 'd' * 64
+    bundle = freeze('bundle.json', {'schema': 1, 'files': {member: {'sha256': manifest_sha}}})
+    artifact = {key: bundle[key] for key in ('bytes', 'sha256')}
+    envelope = {'manifest': {**{field: service_plan[field] for field in
+                              ('trial_id', 'task_id', 'plan_revision', 'definition_sha256', 'build_sha256')},
+                'environment': 'engineering', 'lane': 'trend_following', 'schema': protocol.RESULT_SCHEMA,
+                'audit_version': 'rust', 'attested_at': 'frozen', 'evaluation': {'scope': 'trend'},
+                'run_id': run_id, 'plan_sha256': canonical_hash(service_plan), 'artifact_ref': artifact,
+                'accounts': [{**role, 'computation_id': account_id,
+                              'evidence': [{'path': member, 'sha256': manifest_sha}]}]}}
+    proof = freeze('verified.json', {'trial_id': 'suite', 'run_id': run_id, 'scope': 'engineering',
+                                     'verified_accounts': 1, 'artifact': artifact})
+    account = {'account_id': account_id, 'identity': identity, 'manifest_sha256': manifest_sha}
+    spec = {'campaign_id': 'campaign', 'item_id': 'item', 'comparison_id': 'comparison',
+            'accounts': {candidate: {'account_id': account_id, 'identity': identity}}}
+    result = {'plan_id': 'campaign', 'item_id': 'item', 'delivery_comparison_id': 'comparison',
+              'status': 'completed', 'accounts': {candidate: account}, 'base_accounts': {}, 'base_equivalences': {},
+              'signed_service': {'envelope_ref': freeze('original.json', envelope), 'artifact_bundle_ref': bundle,
+                                 'verification_ref': proof, 'service_artifact_ref': artifact}}
+    transport = {'receipt_schema': protocol.RESULT_SCHEMA, 'environment': 'engineering',
+                 'archive_root': str(tmp_path), 'store_prefix': 'qr_fixture_',
+                 'build_sha256': service_plan['build_sha256']}
+    plan = {'account_jobs': [(candidate, 'candidate', 1., 1, False)]}
+    workload = {'base_equivalences': {}, 'base_accounts': {}, 'native_accounts': {candidate: account}}
+    monkeypatch.setattr(binding, '_signed_service_scope', lambda *args: (transport, None, None, None))
+    monkeypatch.setattr(binding, '_signed_service_spec', lambda *args: ('continuous', service_plan, 'rule', plan, workload))
+    monkeypatch.setattr(central, 'CentralStore', lambda **kwargs: SimpleNamespace(batch_connections=nullcontext))
+    monkeypatch.setattr(protocol, 'receipt_authority', lambda *_: lambda rid: (
+        job_reads.append(rid) or {'state': 'succeeded', 'attestation': envelope}))
+    monkeypatch.setattr(trend_order_contract, 'financial_execution', lambda plan: {})
+    monkeypatch.setattr(trend_round, 'check_cost_attestation', lambda *args: None)
+
+    def inspect(result):
+        return binding._signed_service_result({'run_id': 'research', 'lane': 'trend_following'}, {}, tmp_path,
+                                              spec, result, receipt_only=True)
+
+    token = _operation_workloads.set({})
+    try:
+        assert inspect(result) == inspect(result) == {candidate: account}
+        assert job_reads == [run_id]
+        changed = deepcopy(result)
+        changed['accounts'][candidate]['manifest_sha256'] = 'e' * 64
+        with pytest.raises(EvidenceError, match='account manifest binding differs'):
+            inspect(changed)
+        forged = deepcopy(envelope)
+        forged['manifest']['evaluation']['scope'] = 'forged'
+        changed['signed_service']['envelope_ref'] = freeze('forged.json', forged)
+        with pytest.raises(protocol.ServiceError, match='registered_result_differs'):
+            inspect(changed)
+    finally:
+        _operation_workloads.reset(token)
 
 
 def context(tmp_path, monkeypatch):

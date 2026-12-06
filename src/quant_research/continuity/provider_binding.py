@@ -515,20 +515,37 @@ def _signed_service_spec(spec, mandate, workspace, plans, runtime, definition):
 
 def _signed_service_finish(body, mandate, workspace, spec, *, correct, evidence_refs):
     """Verify one full signed suite, then its exact native campaign projection."""
-    from ..adapters.central import CentralStore
-    from .session import _operation_workloads
-    from quant_research_backtest_service.protocol import receipt_authority, verify_attestation
-    from quant_research_backtest_service.trend_round import check_cost_attestation
-    from quant_research_backtest_service.trend_order_contract import financial_execution
-
-    transport, plans, runtime, definition = _signed_service_scope(body, mandate, workspace)
-    cohort, service_plan, candidate_role, plan, workload = _signed_service_spec(
-        spec, mandate, workspace, plans, runtime, definition)
     require(correct is True and evidence_refs, 'signed service delivery lacks completed account evidence')
     result_ref = next((ref for ref in evidence_refs
                        if Path(ref['path']).resolve() == Path(spec['result_path']).resolve()), None)
     require(result_ref is not None, 'signed service result is absent from delivery evidence')
     result = _signed_read(result_ref, workspace)
+    _signed_service_result(body, mandate, workspace, spec, result)
+
+
+def _signed_service_result(body, mandate, workspace, spec, result, *, receipt_only=False):
+    """Bind projected accounts to the service receipt before inspecting local books."""
+    from ..adapters.central import CentralStore
+    from .session import _operation_workloads
+    from quant_research_backtest_service.protocol import (
+        RESULT_SCHEMA, receipt_authority, verify_attestation, verify_attestation_manifest,
+    )
+    from quant_research_backtest_service.trend_round import check_cost_attestation
+    from quant_research_backtest_service.trend_order_contract import financial_execution
+
+    operation = _operation_workloads.get()
+    scope_key = ('trend_review_service_scope', body['run_id'], str(workspace), canonical_hash(mandate))
+    scope = operation.get(scope_key) if operation is not None else None
+    if scope is None:
+        scope = _signed_service_scope(body, mandate, workspace)
+        if operation is not None:
+            operation[scope_key] = scope
+    transport, plans, runtime, definition = scope
+    cohort, service_plan, candidate_role, plan, workload = _signed_service_spec(
+        spec, mandate, workspace, plans, runtime, definition)
+    if receipt_only:
+        require(transport.get('receipt_schema') == RESULT_SCHEMA and service_plan['runner'] == 'historical',
+                'trend review requires the registered Rust order receipt')
     signed = result.get('signed_service', {})
     require(result.get('status') == 'completed' and
             result.get('plan_id') == spec['campaign_id'] and
@@ -540,52 +557,60 @@ def _signed_service_finish(body, mandate, workspace, spec, *, correct, evidence_
             set(result.get('accounts', {})) == set(workload['native_accounts']) and
             set(result.get('base_accounts', {})) == set(workload['base_accounts']),
             'signed service campaign result differs')
-    envelope = _signed_read(signed['envelope_ref'], workspace)
-    proof = _signed_read(signed['verification_ref'], workspace)
-    bundle = _signed_read(signed['artifact_bundle_ref'], workspace)
     artifact = signed['service_artifact_ref']
-    require(signed['artifact_bundle_ref']['sha256'] == artifact.get('sha256') and
-            verify_ref(signed['artifact_bundle_ref'], workspace).stat().st_size == artifact.get('bytes') and
-            envelope.get('manifest', {}).get('artifact_ref') == artifact and
-            proof.get('run_id') == envelope['manifest'].get('run_id') and
-            proof.get('trial_id') == service_plan['trial_id'] and
-            proof.get('scope') == transport['environment'] and
-            proof.get('verified_accounts') == len(service_plan['accounts']) and
-            proof.get('artifact') == artifact and
-            bundle.get('schema') == 1 and isinstance(bundle.get('files'), dict),
-            'signed service receipt or artifact differs')
-    key = ('signed_service_batch_v1', canonical_hash(service_plan),
+    plan_sha = canonical_hash(service_plan)
+    key = ('signed_service_batch_v1', plan_sha,
            signed['envelope_ref']['sha256'], artifact['sha256'],
            canonical_hash(transport))
-    operation = _operation_workloads.get()
-    cached = operation.get(key) if operation is not None else None
-    if cached is None:
-        archive = CentralStore(prefix=transport['store_prefix'], archive_root=transport['archive_root'])
-        with archive.batch_connections():
-            manifest = verify_attestation(
-                envelope, receipt_authority(transport, archive),
-                environment=transport['environment'], trial_id=service_plan['trial_id'],
-                task_id=body['run_id'], lane=body['lane'],
-                definition_sha256=service_plan['definition_sha256'],
-                plan_revision=service_plan['plan_revision'],
-                expected_accounts=service_plan['accounts'], resolve_many=archive.resolve_many,
-                build_sha256=transport['build_sha256'],
-                plan_sha256=canonical_hash(service_plan),
-                resolve_expected=lambda sizes: archive.resolve_many(sizes, expected_sizes=sizes))
-        cached = manifest
+    packet_key = ('trend_service_evidence', key, canonical_hash(signed))
+    packet = operation.get(packet_key) if operation is not None else None
+    if packet is None:
+        envelope = _signed_read(signed['envelope_ref'], workspace)
+        proof = _signed_read(signed['verification_ref'], workspace)
+        bundle = _signed_read(signed['artifact_bundle_ref'], workspace)
+        require(signed['artifact_bundle_ref']['sha256'] == artifact.get('sha256') and
+                verify_ref(signed['artifact_bundle_ref'], workspace).stat().st_size == artifact.get('bytes') and
+                envelope.get('manifest', {}).get('artifact_ref') == artifact and
+                proof.get('run_id') == envelope['manifest'].get('run_id') and
+                proof.get('trial_id') == service_plan['trial_id'] and
+                proof.get('scope') == transport['environment'] and
+                proof.get('verified_accounts') == len(service_plan['accounts']) and
+                proof.get('artifact') == artifact and
+                bundle.get('schema') == 1 and isinstance(bundle.get('files'), dict),
+                'signed service receipt or artifact differs')
+        packet = envelope, bundle
         if operation is not None:
-            operation[key] = cached
-    manifest = cached
-    check_cost_attestation(financial_execution(service_plan), manifest)
-    matrix = {(row['role'], row['cohort'], row['scenario']): row for row in manifest['accounts']}
+            operation[packet_key] = packet
+    envelope, bundle = packet
+    receipt_key = ('trend_review_receipt', key)
+    cache_key = receipt_key if receipt_only else key
+    matrix = operation.get(cache_key) if operation is not None else None
+    if matrix is None:
+        archive = CentralStore(prefix=transport['store_prefix'], archive_root=transport['archive_root'])
+        scope = dict(environment=transport['environment'], trial_id=service_plan['trial_id'],
+                     task_id=body['run_id'], lane=body['lane'], definition_sha256=service_plan['definition_sha256'],
+                     plan_revision=service_plan['plan_revision'], expected_accounts=service_plan['accounts'],
+                     build_sha256=transport['build_sha256'], plan_sha256=plan_sha)
+        with archive.batch_connections():
+            authority = receipt_authority(transport, archive)
+            if receipt_only:
+                manifest = verify_attestation_manifest(envelope, authority, **scope)
+                require(manifest['schema'] == RESULT_SCHEMA, 'trend review received a different receipt schema')
+            else:
+                manifest = verify_attestation(envelope, authority, **scope, resolve_many=archive.resolve_many,
+                    resolve_expected=lambda sizes: archive.resolve_many(sizes, expected_sizes=sizes))
+        check_cost_attestation(financial_execution(service_plan), manifest)
+        matrix = {(row['role'], row['cohort'], row['scenario']): row for row in manifest['accounts']}
+        if operation is not None:
+            operation[cache_key] = matrix
     from .delivery import _account_signature
 
-    source = RunStore(spec['account_root'])
+    source = None if receipt_only else RunStore(spec['account_root'])
     # The registration operation owns this memo. Bound it to one physical
     # cohort and one verified suite. A new registration always reads again.
-    scope = (str(source.root.resolve()), key)
     seen = {}
-    if operation is not None:
+    if source is not None and operation is not None:
+        scope = (str(source.root.resolve()), key)
         saved_scope, saved = operation.get('signed_service_native_readback', (None, {}))
         seen = saved if saved_scope == scope else seen
         operation['signed_service_native_readback'] = scope, seen
@@ -604,6 +629,8 @@ def _signed_service_finish(body, mandate, workspace, spec, *, correct, evidence_
         require(evidence is not None and bundle['files'].get(member, {}).get('sha256') ==
                 evidence['sha256'] and result['accounts'][name]['manifest_sha256'] ==
                 evidence['sha256'], 'signed service account manifest binding differs')
+        if receipt_only:
+            continue
         path = source.root / member
         digest = evidence['sha256']
         signature = _account_signature(path)
@@ -627,6 +654,7 @@ def _signed_service_finish(body, mandate, workspace, spec, *, correct, evidence_
         require(result['base_accounts'][name] == result['accounts'][alias['native_role']] and
                 spec['accounts'][name] == spec['accounts'][alias['native_role']],
                 'signed service actual Base alias differs')
+    return {**result['accounts'], **result['base_accounts']}
 
 
 def require_binding(body, mandate, workspace, *, dispatch=False, order_plan=None):
