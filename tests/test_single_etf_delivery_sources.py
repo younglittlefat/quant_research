@@ -21,7 +21,7 @@ def _ref(path, value):
     return {'path': str(path), 'sha256': sha256(raw).hexdigest(), 'bytes': len(raw)}
 
 
-def _contract(tmp_path, *, old_mechanism='trend_joint_holding_shortfall'):
+def _contract(tmp_path, *, old_mechanism='trend_joint_holding_shortfall', listed_open=False):
     original = {name: {'sha256': name[0] * 64} for name in
                 ('quotes', 'events', 'calendar', 'event_proofs')}
     addition = {name: {'sha256': name[-1] * 64} for name in original}
@@ -30,39 +30,60 @@ def _contract(tmp_path, *, old_mechanism='trend_joint_holding_shortfall'):
                    'manifest_ref': {'sha256': 'a' * 64},
                    'old_prefix_quotes_ref': {'sha256': 'b' * 64},
                    'full_calendar_ref': {'sha256': 'c' * 64}}}
+    item_id = 'TS87-04' if listed_open else 'NEXT-01'
+    definition_market = {'symbols': SYMBOLS}
+    market_refs, market_roles = {}, {}
+    candidate_mechanism = 'trend_global_class_strength'
+    extended_role, extended_mechanism = 'eight_control', 'trend_global_class_equal'
+    if listed_open:
+        from quant_research_signal_runtime import trend_growth_sources, trend_mature_sources
+        from quant_research_signals.trend_listed_industries import SYMBOLS as LISTED_SYMBOLS
+
+        growth = {key: {'sha256': canonical_hash(['growth', key])} for key in trend_growth_sources._INPUTS}
+        sector = {key: {'sha256': canonical_hash(['sector', key])} for key in trend_mature_sources.KEYS}
+        runtime['growth_market_extension'] = {'asset': trend_growth_sources.SYMBOL, **growth}
+        runtime['mature_sector_extension'] = sector
+        market_refs = {**{'growth_' + k: v for k, v in growth.items()},
+                       **{'sector_' + k: v for k, v in sector.items()}}
+        definition_market = {'symbols': list(LISTED_SYMBOLS), 'suite_pool': trend_mature_sources.LISTED_POOL}
+        market_roles = {**trend_growth_sources.REFERENCES, **trend_mature_sources.references(definition_market)}
+        candidate_mechanism = 'trend_overseas_open_followthrough'
+        extended_role, extended_mechanism = 'open_control', 'trend_overseas_positive_open_control'
     runtime_ref = _ref(tmp_path/'runtime.json', runtime)
     core = {name: ref['sha256'] for name, ref in original.items()}
     extended = {**core, 'eight_manifest': 'a' * 64, 'eight_old_prefix_quotes': 'b' * 64,
                 'eight_full_calendar': 'c' * 64,
-                **{'eight_' + name: ref['sha256'] for name, ref in addition.items()}}
+                **{'eight_' + name: ref['sha256'] for name, ref in addition.items()},
+                **{name: ref['sha256'] for name, ref in market_refs.items()}}
     family = {**extended, 'native_config': canonical_hash(runtime['configuration'])}
     common = {'cash': core, 'family_mix': family, 'passive': core, 'passive8': extended,
-              't43': core, 'trend58': core}
+              't43': core, 'trend58': core, **dict.fromkeys(market_roles, extended)}
     roles = {name: {'mechanism': mechanism} for name, mechanism in
-             {'candidate': 'trend_global_class_strength', 'cash': 'cash_reference',
+             {'candidate': candidate_mechanism, 'cash': 'cash_reference',
               'family_mix': 'family_mix', 'passive': 'passive_seven',
               'passive8': 'passive_eight', 't43': 't43_reference',
               'trend58': 'trend58_reference', 'old_control': old_mechanism,
-              'eight_control': 'trend_global_class_equal'}.items()}
+              extended_role: extended_mechanism}.items()}
+    roles.update({role: {'mechanism': mechanism, 'parameters': {}} for role, mechanism in market_roles.items()})
     definition = {'initial_cash': 100000., 'runtime_ref': {key: runtime_ref[key] for key in ('sha256', 'bytes')},
-                  'source_identity': canonical_hash(runtime), 'symbols': SYMBOLS, 'roles': roles,
-                  'candidates': {'NEXT-01': 'candidate'},
-                  'controls': {'NEXT-01': ['old_control', 'eight_control']}}
+                  'source_identity': canonical_hash(runtime), **definition_market, 'roles': roles,
+                  'candidates': {item_id: 'candidate'},
+                  'controls': {item_id: ['old_control', extended_role]}}
     definition_ref = _ref(tmp_path/'definition.json', definition)
-    peers = {**common, 'old_control': core, 'eight_control': extended}
+    peers = {**common, 'old_control': core, extended_role: extended}
     jobs = [('candidate:normal', 'candidate', 1., 1, False),
             *((f'control:{name}:normal', name, 1., 1, False) for name in sorted(peers))]
     plan = {'source_identities': extended, 'role_source_identities': peers,
-            'strategy_keys': {'NEXT-01': 'trend_global_class_strength'},
+            'strategy_keys': {item_id: candidate_mechanism},
             'signed_suite': {'candidate_role': 'candidate',
                              'definition_sha256': definition_ref['sha256']},
             'delivery_contract': {'mandate_sha256': 'd' * 64,
                 'base_provider': {'config': {'role': 'family_mix', 'runtime_ref': runtime_ref,
                                              'definition_ref': definition_ref}}},
-            'experiments': [{'item_id': 'NEXT-01'}], 'initial_cash': 100000.,
+            'experiments': [{'item_id': item_id}], 'initial_cash': 100000.,
             'account_jobs': jobs, 'roles': [row[0] for row in jobs]}
     plan_ref = _ref(tmp_path/'plan.json', plan)
-    spec = {'kind': 'campaign', 'item_id': 'NEXT-01', 'plan_ref': plan_ref,
+    spec = {'kind': 'campaign', 'item_id': item_id, 'plan_ref': plan_ref,
             'campaign_id': canonical_hash(plan), 'mandate_sha256': 'd' * 64}
     conditions = {name: {'sources': extended if target == 'candidate' else peers[target],
                          'execution_sources': core if target in ('cash', 'passive', 't43',
@@ -81,6 +102,30 @@ def test_signed_single_etf_roles_bind_both_complete_source_domains(tmp_path, old
     assert len(matched['candidate:normal']) == len(matched['base:candidate:normal']) == 11
     assert len(matched['control:cash:normal']) == len(matched['control:old_control:normal']) == 4
     assert len(matched['control:passive8:normal']) == 11
+
+
+@pytest.mark.parametrize('old_domain', [None, 'candidate:normal', 'control:open_control:normal'])
+def test_listed_open_rule_and_control_require_the_complete_market_sources(tmp_path, old_domain):
+    spec, conditions = _contract(tmp_path, listed_open=True)
+    if old_domain:
+        original = conditions['control:old_control:normal']
+        conditions[old_domain] = deepcopy(original)
+        if old_domain == 'control:open_control:normal':
+            # A coherently altered control plan and account must also fail.
+            plan = json.loads(Path(spec['plan_ref']['path']).read_bytes())
+            plan['role_source_identities']['open_control'] = original['sources']
+            spec.update(plan_ref=_ref(tmp_path/'wrong-listed-plan.json', plan), campaign_id=canonical_hash(plan))
+            expected_error = 'single-ETF role sources differ'
+        else:
+            expected_error = 'single-ETF account differs'
+        with pytest.raises(EvidenceError, match=expected_error):
+            execution_sources(spec, conditions, tmp_path)
+        return
+
+    matched = execution_sources(spec, conditions, tmp_path)
+    assert matched['candidate:normal'] == matched['control:open_control:normal']
+    assert {'eight_quotes', 'growth_quotes', 'growth_sp500_quotes', 'sector_quotes'} <= matched['candidate:normal'].keys()
+    assert set(matched['control:old_control:normal']) == {'quotes', 'events', 'calendar', 'event_proofs'}
 
 
 @pytest.mark.parametrize('changed', [None, 'definition_ref', 'runtime_ref', 'plan_sha256'])

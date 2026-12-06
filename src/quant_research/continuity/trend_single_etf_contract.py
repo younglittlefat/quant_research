@@ -34,7 +34,7 @@ def _strategy_matches(plan, definition, definition_ref, runtime_ref, workspace):
 
 
 def execution_sources(spec, conditions, workspace):
-    """Bind a mixed seven/eight ETF comparison to its frozen, signed source domains."""
+    """Bind a mixed-domain trend comparison to its frozen, signed source domains."""
     if spec.get('kind') != 'campaign' or not spec.get('plan_ref'):
         return None
     plan = read_json(verify_ref(spec['plan_ref'], workspace or '.'))
@@ -57,6 +57,7 @@ def execution_sources(spec, conditions, workspace):
     from quant_research_signal_runtime.trend_spiral import (
         EIGHT_RULES, INDUSTRY_REFERENCES, INDUSTRY_RULES, LISTED_DOMAIN_RULES,
         MECHANISMS, is_industry_pool)
+    from quant_research_signals.trend_conditional_confirmation import OPEN_RULES
     from quant_research_signals.trend_eight_universe import EIGHT_SYMBOLS
     from quant_research_signal_runtime import trend_growth_sources, trend_mature_sources
     from quant_research_signals.trend_mature_industries import MATURE_RULES
@@ -88,8 +89,7 @@ def execution_sources(spec, conditions, workspace):
     family = {**extended, 'native_config': canonical_hash(runtime['configuration'])}
     item = spec['item_id']
     common = {'cash', 'family_mix', 'passive', 'passive8', 't43', 'trend58'}
-    # The native runtime selects seven or eight input legs from this registered
-    # function identity. Use that same rule for the frozen source proof.
+    # Match the native runtime market domains by registered function identity.
     extended_functions = (*EIGHT_RULES, *(INDUSTRY_RULES if industry else GROWTH_RULES if growth_refs else ()))
     if growth_refs and definition.get('macro_source_contract'):
         extended_functions += MACRO_RULES
@@ -98,7 +98,8 @@ def execution_sources(spec, conditions, workspace):
     if sector_references:
         extended_functions += MATURE_RULES
         if definition.get('suite_pool') == trend_mature_sources.LISTED_POOL:
-            extended_functions += LISTED_DOMAIN_RULES
+            # The opening-only projection uses the same listed market sources.
+            extended_functions += (*LISTED_DOMAIN_RULES, *OPEN_RULES)
         references = {**references, **sector_references}
     if references:
         common.update(references)
