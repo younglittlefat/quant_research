@@ -37,7 +37,7 @@ from quant_research_signals import trend_eight_universe as eight_universe
 from quant_research_signals import trend_global_rotation, trend_global_breakout, trend_global_equity_budget
 from quant_research_signals import trend_offensive, trend_industry_rotation, trend_leadership, trend_growth, trend_macro_offense, trend_mature_industries, trend_listed_industries, trend_drawdown, trend_market_confirmation, trend_opportunity_followup, trend_industrial_opportunity, trend_held_commodity_protection
 from quant_research_signals.model import AdmittedInput, SignalSpec
-from quant_research_signals import trend_offensive_protection
+from quant_research_signals import trend_conditional_confirmation, trend_offensive_protection
 from quant_research_signals.trend_orders import execution_policy
 
 
@@ -49,7 +49,8 @@ LISTED_DOMAIN_RULES = (*trend_listed_industries.LISTED_RULES, *trend_drawdown.DR
                        *trend_opportunity_followup.FOLLOWUP_RULES,
                        *trend_industrial_opportunity.INDUSTRIAL_OPPORTUNITY_RULES,
                        *trend_held_commodity_protection.HELD_COMMODITY_PROTECTION_RULES,
-                       *trend_offensive_protection.OFFENSIVE_PROTECTION_RULES)
+                       *trend_offensive_protection.OFFENSIVE_PROTECTION_RULES,
+                       *trend_conditional_confirmation.CLOSE_RULES)
 COMMON_ROLES = {'t43', 'trend58', 'family_mix', 'passive', 'cash'}
 
 
@@ -116,7 +117,7 @@ FULL_CALENDAR_RULES = (
 
 CALENDAR_CHECKED_RULES = (
     *FULL_CALENDAR_RULES, *EIGHT_RULES, *INDUSTRY_RULES, *trend_growth.GROWTH_RULES, *trend_macro_offense.MACRO_RULES,
-    *trend_mature_industries.MATURE_RULES, *LISTED_DOMAIN_RULES,
+    *trend_mature_industries.MATURE_RULES, *LISTED_DOMAIN_RULES, *trend_conditional_confirmation.OPEN_RULES,
     *phase_allocation.R69_FUNCTIONS, *forecast_allocation.R70_FUNCTIONS,
     *market_clock.MARKET_CLOCK_RULES, *traded_price.TRADED_PRICE_RULES,
     loss_state_allocation.trend_parent_loss_weighted_variance,
@@ -559,15 +560,21 @@ def prepare(runtime, definition, cohort, resolve, *, opening_policy):
     if mature_mode:
         # A prior sector role still sees exactly its original symbols and group membership.
         domains = [(trend_mature_industries.MATURE_RULES, trend_mature_industries.SYMBOLS,
-                    {key: list(definition['industry_groups'][key]) for key in trend_mature_industries.INDUSTRY_GROUPS})]
+                    {key: list(definition['industry_groups'][key]) for key in trend_mature_industries.INDUSTRY_GROUPS}, False)]
         if definition.get('suite_pool') == trend_mature_sources.LISTED_POOL:
-            domains.append((LISTED_DOMAIN_RULES, definition['symbols'], definition['industry_groups']))
-        for functions, assets, groups in domains:
+            domains.extend((
+                (LISTED_DOMAIN_RULES, definition['symbols'], definition['industry_groups'], False),
+                (trend_conditional_confirmation.OPEN_RULES, definition['symbols'],
+                 definition['industry_groups'], True),
+            ))
+        for functions, assets, groups, needs_open in domains:
             selected = sorted(name for name, role in definition['roles'].items()
                               if MECHANISMS.get(role['mechanism']) in functions)
             if selected:
                 inputs = trend_growth_sources.narrow_formation_values(wide_growth_values, assets)
                 inputs['industry_groups'] = groups
+                if needs_open:
+                    inputs.update(trend_growth_sources.opening_observations(extended_quotes, inputs['prices']))
                 sector_view = AdmittedInput(inputs, eight_view_refs, tuple(runtime['limitations']))
                 hashes = {**eight_hashes, 'prepared_values': adapter.input_fingerprint(inputs)}
                 sector_domains.append((selected, assets, sector_view, hashes))
@@ -592,7 +599,8 @@ def prepare(runtime, definition, cohort, resolve, *, opening_policy):
             'US macro role lacks its nine-market observations')
     require(not industry_roles or industry_mode, 'industry roles need the fixed 28-ETF pool')
     require(not growth_roles or growth_mode, 'growth roles need the fixed nine-ETF pool')
-    sector_rules = (*trend_mature_industries.MATURE_RULES, *LISTED_DOMAIN_RULES)
+    sector_rules = (*trend_mature_industries.MATURE_RULES, *LISTED_DOMAIN_RULES,
+                    *trend_conditional_confirmation.OPEN_RULES)
     mature_roles = {role for role, declaration in roles.items() if MECHANISMS.get(declaration['mechanism']) in sector_rules}
     require(mature_roles == {name for selected, *_ in sector_domains for name in selected},
             'industry role requires its declared sector domain')

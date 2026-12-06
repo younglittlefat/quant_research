@@ -124,3 +124,11 @@ def narrow_formation_values(values, symbols):
     panels = {'prices', 'amount', 'observed', 'opening_halts'}
     return {name: value.loc[:, ordered] if name in panels else value
             for name, value in values.items()}
+
+
+def opening_observations(quotes, prices):
+    """Project admitted raw opening fields on the already validated formation axes."""
+    source = quotes.loc[quotes.ts_code.isin(prices.columns)]
+    fields = ('observed_open', 'observed_close', 'observed_adj_factor', 'valuation_only')
+    return {name: source.pivot(index='trade_date', columns='ts_code', values=name).reindex_like(prices)
+            for name in fields}
