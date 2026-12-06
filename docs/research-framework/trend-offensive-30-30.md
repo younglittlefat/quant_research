@@ -30,3 +30,7 @@ TS85-09 只在原规则全仓持有正趋势工业期货 ETF 时，才从合格�
 每轮在读取新目标或收益前记录假设、直接对照、适用数据和推翻判断的条件。随后记录实际触发、同周期比较、失败原因、计时和下一步。正式计算沿默认 Rust 通用订单服务，结果由运行编号、归档摘要和实际账表定位。[四线研究入口](../../ops/backtest_service/README.md#四线日常研究)
 
 第 86 轮委托形成期间，已在读取当轮收益前留存条件研究草案，覆盖搭档配比、宽基调整后的股商接棒、内外市场风险偏好、本地开盘承接及跨持有期保护。若本轮未命中，将结合实账复盘决定采用哪些假设。形成预检代码与结果已在 NAS 归档并读回，D 盘 cleanup 仅存这两份本地副本。[条件研究草案](<//fnos/backtesting_archive/quant_research/research/research-80d52156f0aa4e979a87fd06c469407a/round86/conditional-next-ideas.md>) · [副本清单](<//fnos/backtesting_archive/quant_research/research/research-80d52156f0aa4e979a87fd06c469407a/round86/cleanup-preflight-copies.json>)
+
+八份 Rust 订单计划已登记，并绑定至中央趋势合同版本 132。恢复入口首次读取周期时误用旧计划字段，在提交首笔作业前退出。修复后沿原计划恢复，19 项编排回归通过，覆盖真实 Rust 计划的周期位置及周期错配。计划摘要为 `525464fa48e353dfa8d82b246a5f5720ecc5f073039d6cb87788f9199efcc2ad`，工程构建为 `350a9553e667`。[八周期计划索引](<//fnos/backtesting_archive/quant_research/research/research-80d52156f0aa4e979a87fd06c469407a/round86/service-transport-v1.json>)
+
+混合 ETF 股票池的来源核验曾将订单计划 SHA 与策略定义 SHA 直接比较，导致 40 份计划登记后，工作量登记被拒绝。现按冻结的计划 SHA 找回原服务计划，并核对其中的策略及行情引用。原 40 份计划和工作量均已沿原件登记，八个作业已提交；连续账户对应运行 `3cf1f2e1baf84c1c9f5b6ca2c84f6eb5`。[八个运行编号](<//fnos/backtesting_archive/quant_research/research/research-80d52156f0aa4e979a87fd06c469407a/round86/service-runs.json>)
