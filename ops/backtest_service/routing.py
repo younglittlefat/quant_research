@@ -59,9 +59,21 @@ def read_default(base, action, run):
 
 
 if __name__ == '__main__':
+    clock_start = None
+    if sys.argv[1] == '--clock-start':
+        clock_start = sys.argv[2]
+        del sys.argv[1:3]
     base, args = Path(sys.argv[1]), sys.argv[2:]
     if sys.argv[1] == 'research-submit':
         print(json.dumps(research_submit(*args)))
+    elif sys.argv[1] == 'registered-submit':
+        import argparse
+        from quant_research.adapters.order_timing import submit_timed
+        from quant_research_backtest_service.cli import configure, dispatch
+        parser = argparse.ArgumentParser()
+        configure(parser.add_subparsers(required=True))
+        submission = parser.parse_args(['backtest', *args[1:]])
+        print(json.dumps(submit_timed(Path(args[0]), submission, dispatch, clock_start)))
     elif args[0] in ('status', 'result') and len(args) == 2:
         print(json.dumps(read_default(base, args[0], args[1])[1]))
     elif args[0] == 'verify' and (len(args) == 4 or len(args) == 5 and args[4] == '--tables'):
@@ -69,7 +81,7 @@ if __name__ == '__main__':
         from verify import verified_result
         release, response = read_default(base, 'result', args[1])
         print(json.dumps(verified_result(release, response, Namespace(run_id=args[1], trial_id=args[2],
-                                                                     definition_sha256=args[3], tables=len(args)==5),
+                                                                     definition_sha256=args[3], tables=len(args)==5, clock_start=clock_start),
                                          live_settings=json.loads((release / "installation.json").read_bytes()))))
     elif args[0] in ('status', 'result', 'verify'):
         raise ValueError('Invalid read command arguments')

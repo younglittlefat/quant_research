@@ -72,21 +72,23 @@ def validate_delivery(prepare, *, root, reference_root, reference_account,
                                  'reference_account': reference_account, 'cost': cost, 'delay': delay})
     receipt_path = root/'representative.json'
     if receipt_path.exists():
-        receipt = validate_representative(reference(receipt_path), root)
-        require(receipt['bindings'] == bindings, 'representative bindings changed')
-        return reference(receipt_path)
+        with output.timed('representative_reuse'):
+            receipt = validate_representative(reference(receipt_path), root)
+            require(receipt['bindings'] == bindings, 'representative bindings changed')
+            return reference(receipt_path)
     with output.timed('representative_prepare'):
         prepared = prepare()
         adapter, targets, details = (prepared[k] for k in ('adapter','targets','details'))
         adapter.preflight(targets, details)
-    identity = account_identity(adapter, targets, details, cost=cost, delay=delay, withdrawal=False,
-                                computation_files=computation_files)
-    account_id = canonical_hash(identity)
-    cache = RunStore(root/'accounts')
-    _, account = execute_account(adapter, cache, output, account_id, identity, targets, details,
-                                 cost=cost, delay=delay, withdrawal=False)
-    current, account_manifest = cache.load_account(account_id, identity, required=True)
-    previous, _ = RunStore(reference_root).load_account(reference_account['account_id'], reference_account['identity'], required=True)
+    with output.timed('representative_account'):
+        identity = account_identity(adapter, targets, details, cost=cost, delay=delay, withdrawal=False,
+                                    computation_files=computation_files)
+        account_id = canonical_hash(identity)
+        cache = RunStore(root/'accounts')
+        _, account = execute_account(adapter, cache, output, account_id, identity, targets, details,
+                                     cost=cost, delay=delay, withdrawal=False)
+        current, account_manifest = cache.load_account(account_id, identity, required=True)
+        previous, _ = RunStore(reference_root).load_account(reference_account['account_id'], reference_account['identity'], required=True)
     with output.timed('representative_comparison'):
         comparison = compare_account_tables(current, previous, account_id=account_id, identity=identity,
             reference_id=reference_account['account_id'], reference_identity=reference_account['identity'])

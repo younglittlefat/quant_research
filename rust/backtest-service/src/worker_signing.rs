@@ -26,6 +26,7 @@ pub(crate) struct VerifiedReceipt<'a> {
     job_sha256: String,
     owner: Owner,
     files: Value,
+    pub(crate) archive_spans: Vec<Value>,
     envelope: Value,
 }
 
@@ -49,13 +50,15 @@ pub(crate) fn prepare<'a>(archive: &'a Archive, output: &Path, plan: &Value, job
     if !cfg!(test) || saved_audit["report"]["evaluation"]["delivery_compatibility"]["scope"] != "engineering_fixture" {
         NativeRunner::select(plan)?.check_delivery(plan, &saved_audit["report"], &saved_audit["files"])?;
     }
+    let mut archive_spans = Vec::new();
     let (bundle_ref, bundle) = archive.put_audited_tree(output, &saved_audit["files"],
-        |name| plan["execution"]["schema"] == "qr-cash-orders-v1" && crate::worker_orders::archived_member(name, plan))?;
+        |name| plan["execution"]["schema"] == "qr-cash-orders-v1" && crate::worker_orders::archived_member(name, plan),
+        &mut archive_spans)?;
     let envelope = native_sealing::receipt(plan, job, saved_audit, &bundle, &bundle_ref)?;
     let settings = json!({"environment":environment, "build_sha256":plan["build_sha256"]});
     attestation::verify_manifest(&envelope, &settings, plan, wire::text(job, "run_id"))?;
     Ok(VerifiedReceipt { archive, job_sha256:wire::hash(job)?, owner:owner.clone(),
-        files:saved_audit["files"].clone(), envelope })
+        files:saved_audit["files"].clone(), envelope, archive_spans })
 }
 
 /// Connect the checked normal path to the fenced success transaction.

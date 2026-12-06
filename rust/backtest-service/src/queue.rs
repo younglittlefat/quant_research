@@ -185,8 +185,11 @@ impl Store {
     }
 
     fn event(&self, conn: &mut impl Queryable, job: &Value) -> Result<()> {
-        let event = json!({"sequence":job["sequence"], "state":job["state"],"updated_at":job["updated_at"],
+        let mut event = json!({"sequence":job["sequence"], "state":job["state"],"updated_at":job["updated_at"],
                            "failure":job["failure"],"stage_seconds":job["stage_seconds"]});
+        if let Some(spans) = job.get("archive_spans") {
+            event["archive_spans"] = spans.clone();
+        }
         conn.exec_drop(
             format!(
                 "INSERT INTO {} VALUES (?,?,?,?,?)",
@@ -430,7 +433,9 @@ impl WorkerConnection<'_> {
             return Err(Error::bad("invalid_normal_completion"));
         }
         let owner = self.new_job_owner(job)?;
-        let envelope = receipt.revalidate(self.store, job, &owner)?;
+        let mut spans = receipt.archive_spans.clone();
+        let envelope = crate::worker_archive::timed(&mut spans, "order_archive_readback",
+            || receipt.revalidate(self.store, job, &owner))?;
         let mut tx = self.conn.start_transaction(TxOpts::default())?;
         Self::check_lock(&mut tx, &self.lock)?;
         let run = wire::text(job, "run_id");
@@ -445,6 +450,7 @@ impl WorkerConnection<'_> {
         let mut completed = current;
         completed["state"] = json!("succeeded");
         completed["attestation"] = envelope;
+        completed["archive_spans"] = json!(spans);
         completed["stage_seconds"] = json!(stage_started.map(|started| started.elapsed().as_secs_f64()));
         self.store.update(&mut tx, &mut completed)?;
         tx.commit()?;

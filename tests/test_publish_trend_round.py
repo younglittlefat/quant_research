@@ -520,10 +520,11 @@ def test_signed_suite_rejects_missing_role_before_archive_access(monkeypatch):
                 'build_sha256': 'b' * 64, 'artifact_ref': {'sha256': 'c' * 64, 'bytes': 1},
                 'accounts': [{**row, 'computation_id': 'd' * 64, 'evidence': []}
                              for row in plan['accounts'][:-1]]}
-    proof = {'verified_accounts': 54, 'scope': 'engineering', 'run_id': 'r' * 32,
-             'trial_id': 'suite', 'artifact': manifest['artifact_ref']}
-    replies = [(publisher.canonical_bytes(value), value) for value in (proof, {'manifest': manifest})]
-    monkeypatch.setattr(publisher, '_client', lambda *args: replies.pop(0))
+    def result_only(instance, build, action, run):
+        assert action == 'result'
+        envelope = {'manifest': manifest}
+        return publisher.canonical_bytes(envelope), envelope
+    monkeypatch.setattr(publisher, '_client', result_only)
     with pytest.raises(Exception, match='trend_signed_suite_incomplete'):
         publisher._service_receipt('engineering', plan, 'r' * 32, object(), {})
 

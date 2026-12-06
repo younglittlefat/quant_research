@@ -1,5 +1,6 @@
 """Form a registered study and install its immutable order admission in an engineering release."""
 import argparse
+import json
 from hashlib import sha256
 import os
 from pathlib import Path
@@ -9,6 +10,9 @@ import sys
 from quant_research.adapters.central import CentralStore
 from quant_research_backtest_service.admission import publish_once
 from quant_research_backtest_service.protocol import PlanRegistry, canonical_bytes, parse_json, plan_filename, require, token
+
+from quant_research.adapters.order_timing import task_timer, stage
+from quant_research.adapters.storage import ResearchTiming
 
 from .form_stock_orders import freeze_projection
 from .form_trend_orders import freeze
@@ -67,6 +71,7 @@ def publish_spec(release, output, admission, rows):
 
 
 def prepare(args):
+    mark = ResearchTiming.mark()
     require(token(args.order_trial), 'invalid_order_trial_id')
     source, target, output = (path.resolve() for path in (args.source_release, args.release, args.output))
     settings = parse_json((target / 'installation.json').read_bytes())
@@ -79,7 +84,7 @@ def prepare(args):
         from .formed_research_orders import external_study
         require(not (args.trial_id or args.definition_sha256 or args.candidate or args.cohort),
                 'formed_study_selects_its_own_matrix')
-        study, proof_ref, cutoff, rows = external_study(original, store, formed_study, output / 'formation', binary)
+        study, proof_ref, cutoff, rows = external_study(original, store, formed_study, output / 'formation', binary, trial=args.order_trial, observed_start=mark)
         admission = {k: study[k] for k in ('formation_contract', 'task_id', 'lane', 'strategy_ref', 'market_ref', 'accounts')}
         if 'source_execution' in study:
             admission['source_execution'] = study['source_execution']
@@ -90,6 +95,12 @@ def prepare(args):
     require(args.trial_id and args.definition_sha256, 'registered_trial_and_definition_required')
     plan = PlanRegistry([], plan_dir=source / 'plans').get(args.trial_id, args.definition_sha256, 'research')
     require(plan['build_sha256'] == old['build_sha256'], 'registered_order_source_build_differs')
+    timer = task_timer(plan['task_id'], plan['lane'], args.order_trial)
+    with stage(timer, 'order_form', observed_start=mark):
+        return _form_registered(args, plan, source, target, output, binary, settings, original, store, timer)
+
+
+def _form_registered(args, plan, source, target, output, binary, settings, original, store, timer):
     runner, execution = plan['runner'], plan['execution']
     destination = output / 'formation'
     output.mkdir(parents=True, exist_ok=False)
@@ -102,6 +113,8 @@ def prepare(args):
         require(source_tree.is_dir(), 'registered_trend_formation_source_unavailable')
         repo = Path(__file__).resolve().parents[2]
         env = dict(os.environ, PYTHONPATH=os.pathsep.join((str(source_tree),str(repo))), PYTHONDONTWRITEBYTECODE='1')
+        if timer:
+            env['QR_RESEARCH_CONTEXT'] = json.dumps(timer.context)
         strategy = original.resolve(execution['definition_ref']['sha256'])
         market = original.resolve(execution['runtime_ref']['sha256'])
         runtime_sources = trend_sources(original, parse_json(market.read_bytes()))
@@ -121,11 +134,14 @@ def prepare(args):
             strategy = original.resolve(execution['definition_ref']['sha256'])
             market = output / 'market.json'
             freeze(market, execution['sources'])
-        subprocess.run([*argv, source, args.trial_id, args.definition_sha256, destination], check=True)
+        with stage(timer, 'order_native_formation'):
+            subprocess.run([*argv, source, args.trial_id, args.definition_sha256, destination], check=True)
     elif stock:
         projection = output / 'projected-stock-input.json'
-        digest = freeze_projection(plan, original, projection, candidate=args.candidate, cohort=args.cohort)
-        subprocess.run([*argv,'form-stock-orders',projection,digest,destination], check=True)
+        with stage(timer, 'order_signals'):
+            digest = freeze_projection(plan, original, projection, candidate=args.candidate, cohort=args.cohort)
+        with stage(timer, 'order_native_formation'):
+            subprocess.run([*argv,'form-stock-orders',projection,digest,destination], check=True)
         market = output / 'market.json'
         if runner == 'dividend_search':
             strategy = original.resolve(execution['definition_ref']['sha256'])
@@ -153,10 +169,11 @@ def prepare(args):
         files.update(runtime_sources.values())
     if runner == 'dividend_search':
         files.add(original.resolve(execution['freeze_ref']['sha256']))
-    objects = [store.stage_object(path, reference(path)['sha256']) for path in files]
-    store.register_objects(objects)
-    sizes = {ref['sha256']: ref['byte_size'] for ref in objects}
-    store.resolve_many(sizes, expected_sizes=sizes)
+    with stage(timer, 'order_input_archive'):
+        objects = [store.stage_object(path, reference(path)['sha256']) for path in files]
+        store.register_objects(objects)
+        sizes = {ref['sha256']: ref['byte_size'] for ref in objects}
+        store.resolve_many(sizes, expected_sizes=sizes)
     admission = dict(schema='qr-research-order-admission-v2', formation_contract=runner, trial_id=args.order_trial,
                      task_id=plan['task_id'], lane=plan['lane'], principal='research', build_sha256=settings['build_sha256'],
                      strategy_ref=reference(strategy), market_ref=reference(market), formation_ref=reference(proof),

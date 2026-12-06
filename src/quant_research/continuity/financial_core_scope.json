@@ -165,6 +165,7 @@
     "adapters/central_learning.py",
     "adapters/learning.py",
     "adapters/placement.py",
+    "adapters/order_timing.py",
     "adapters/research_efficiency.py",
     "adapters/storage_cli.py",
     "cli.py",

@@ -8,7 +8,6 @@ use crate::{
 use serde_json::{json, Map, Value};
 use std::{collections::{BTreeMap, BTreeSet}, fs::{self, OpenOptions}, io::Write, path::Path, sync::Arc};
 use parquet::file::reader::{FileReader, SerializedFileReader};
-use bytes::Bytes;
 
 pub(crate) const SCHEMA: &str = "qr-cash-orders-v1";
 const ETF_RULE: &str = "etf_cash_v1";
@@ -505,8 +504,8 @@ fn create(path: &Path, bytes: &[u8]) -> Result<Value> {
     Ok(json!({"sha256":wire::sha256(bytes),"bytes":bytes.len()}))
 }
 
-fn table_schema(bytes: &[u8]) -> Result<Value> {
-    let reader = SerializedFileReader::new(Bytes::copy_from_slice(bytes)).map_err(|_| invalid())?;
+fn table_schema(path: &Path) -> Result<Value> {
+    let reader = SerializedFileReader::new(fs::File::open(path).map_err(|_| invalid())?).map_err(|_| invalid())?;
     let metadata = reader.metadata().file_metadata();
     Ok(json!({"rows":metadata.num_rows(),"columns":metadata.schema_descr().columns().iter()
         .map(|column| column.name()).collect::<Vec<_>>() }))
@@ -624,9 +623,6 @@ pub(crate) fn audit(packet: &Value, release: &Path, source: &Path, destination: 
     }
     let mut rows = rows.iter();
     let trend_round = plan["execution"]["formation_contract"] == "trend_round";
-    if trend_round {
-        fs::create_dir(destination.join("accounts")).map_err(|_| invalid())?;
-    }
     prepared.for_each_account(plan, |account, binding| {
         let row = rows.next().ok_or_else(invalid)?;
         if row["account"] != account.row || row["computation_id"] != account.id { return Err(invalid()); }
@@ -695,7 +691,6 @@ pub(crate) fn audit(packet: &Value, release: &Path, source: &Path, destination: 
         };
         let relative = signed_account_dir(&account.id, trend_round);
         let folder = destination.join(&relative);
-        fs::create_dir(&folder).map_err(|_| invalid())?;
         let mut evidence: Vec<_> = research_refs.keys().cloned().collect();
         if plan["execution"]["formation_contract"] == "fire_historical_cost" {
             for table in crate::stock_order_formation::FIRE_TABLES {
@@ -715,12 +710,9 @@ pub(crate) fn audit(packet: &Value, release: &Path, source: &Path, destination: 
         let mut table_schemas = Map::new();
         for (name, reference) in refs {
             let file = format!("{name}.parquet");
-            let raw = fs::read(source.join(&account.id).join(&file)).map_err(|_| invalid())?;
-            let written = create(&folder.join(&file),&raw)?;
-            if written != *reference { return Err(Error::bad("verified_evidence_changed")); }
-            files.insert(format!("{relative}/{file}"), written);
+            files.insert(format!("{relative}/{file}"), reference.clone());
             if trend_round {
-                let shape = table_schema(&raw)?;
+                let shape = table_schema(&folder.join(&file))?;
                 table_schemas.insert(name.clone(), json!({"file":file,"sha256":reference["sha256"],
                     "rows":shape["rows"],"columns":shape["columns"]}));
             }
@@ -1182,9 +1174,10 @@ mod tests {
         let two = full_cache.load(&archive, &input, false, true).unwrap();
         assert!(!Arc::ptr_eq(&one.1, &two.1) && one.0 == two.0 && full_cache.entries.is_empty());
         let packet = json!({"plan":plan,"origin":origin,"replay_receipt":receipt,"replay_files":worker::evidence_files(&source).unwrap()});
-        let (report,files) = audit(&packet,&release,&source,&destination).unwrap();
+        let (report,files) = audit(&packet,&release,&source,&source).unwrap();
         assert_eq!(report["accounts"].as_array().unwrap().len(),4);
-        assert!(!destination.join("inputs").exists());
+        assert!(!source.join("inputs").exists());
+        assert!(destination.read_dir().unwrap().next().is_none());
         assert!(files.as_object().unwrap().keys().any(|name| name.starts_with("inputs/")));
         let mut damaged_files = files.clone();
         let id = wire::text(&receipt["accounts"][0], "computation_id");

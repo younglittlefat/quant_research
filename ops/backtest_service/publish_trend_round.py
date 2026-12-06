@@ -49,8 +49,10 @@ from quant_research_backtest_service.trend_round import (COHORTS, COMMON_ROLES, 
                                                           computation_files, execution_identity_fields,
                                                           matrix, suite_roles)
 try:  # Direct script invocation and package import use different module roots.
+    from .verify import verification_summary
     from .verify_trend_drawdown import check_metrics as check_drawdown_metrics, _verify_incumbent
 except ImportError:
+    from verify import verification_summary
     from verify_trend_drawdown import check_metrics as check_drawdown_metrics, _verify_incumbent
 
 
@@ -391,30 +393,26 @@ def _client(instance, build, *arguments):
     return raw, parse_json(raw)
 
 
-def _service_receipt(instance, service_plan, run_id, archive, trust):
-    trial, definition_sha = service_plan['trial_id'], service_plan['definition_sha256']
-    build = service_plan['build_sha256']
-    verify_raw, _ = _client(instance, build, 'verify', run_id, trial, definition_sha)
-    envelope_raw, _ = _client(instance, build, 'result', run_id)
-    return checked_service_receipt(service_plan, run_id, archive, trust, verify_raw, envelope_raw)
+def _service_receipt(instance, service_plan, run_id, archive, trust, verify_raw=None):
+    from quant_research.adapters.order_timing import task_timer, stage
+    timer = task_timer(service_plan.get('task_id'), LANE, service_plan['trial_id'])
+    with stage(timer, 'order_readback', service_run_id=run_id):
+        envelope_raw, _ = _client(instance, service_plan['build_sha256'], 'result', run_id)
+        return checked_service_receipt(service_plan, run_id, archive, trust, verify_raw, envelope_raw)
 
 
 def checked_service_receipt(service_plan, run_id, archive, trust, verify_raw, envelope_raw):
     """Verify the saved client responses and their full archive using the enrolled release."""
     trial, definition_sha = service_plan['trial_id'], service_plan['definition_sha256']
     build = service_plan['build_sha256']
-    proof, envelope = parse_json(verify_raw), parse_json(envelope_raw)
-    require(isinstance(envelope, dict) and isinstance(envelope.get('manifest'), dict)
-            and isinstance(proof, dict), 'trend_signed_suite_incomplete')
+    envelope = parse_json(envelope_raw)
+    require(isinstance(envelope, dict) and isinstance(envelope.get('manifest'), dict), 'trend_signed_suite_incomplete')
     manifest = envelope['manifest']
     expected = {(row['role'], row['cohort'], row['scenario']) for row in service_plan['accounts']}
     actual = {(row['role'], row['cohort'], row['scenario']) for row in manifest['accounts']}
     require(actual == expected and len(actual) == len(service_plan['accounts']) and
-            proof['verified_accounts'] == len(service_plan['accounts']) and
-            proof['scope'] == manifest['environment'] == 'engineering' and
-            proof['run_id'] == manifest['run_id'] == run_id and
-            proof['trial_id'] == manifest['trial_id'] == trial and
-            proof['artifact'] == manifest['artifact_ref'] and
+            manifest['environment'] == 'engineering' and manifest['run_id'] == run_id and
+            manifest['trial_id'] == trial and
             manifest['definition_sha256'] == definition_sha and
             manifest['plan_sha256'] == canonical_hash(service_plan) and
             manifest['build_sha256'] == build,
@@ -432,6 +430,11 @@ def checked_service_receipt(service_plan, run_id, archive, trust, verify_raw, en
                        run_id=run_id, plan_sha256=canonical_hash(service_plan),
                        resolve_expected=lambda sizes: archive.resolve_many(sizes, expected_sizes=sizes),
                        verified_bundle_bytes=bundle_raw)
+    summary = verification_summary(manifest)
+    if verify_raw is None:
+        verify_raw = canonical_bytes(summary)
+    else:
+        require(parse_json(verify_raw) == summary, 'trend_collected_verification_differs')
     check_cost_attestation(financial_execution(service_plan), manifest)
     bundle = parse_json(bundle_raw)
     require(bundle['schema'] == 1 and isinstance(bundle['files'], dict), 'trend_signed_bundle_invalid')
@@ -575,8 +578,10 @@ def collect(ledger, archive, production, rows, runs, instance, trust, *, apply, 
             outputs.append({'cohort': cohort, 'run_id': runs[cohort],
                             'verified_accounts': len(service_plan['accounts'])})
             continue
-        signed = _service_receipt(instance, service_plan, runs[cohort], archive, trust)
         account_root = group[0]['account_root']
+        saved = account_root.parent / 'signed-service' / 'verification.json'
+        signed = _service_receipt(instance, service_plan, runs[cohort], archive, trust,
+                                  saved.read_bytes() if saved.exists() else None)
         for row in group:
             for name, job in row['workload']['native_accounts'].items():
                 target = next(j[1] for j in row['plan']['account_jobs'] if j[0] == name)

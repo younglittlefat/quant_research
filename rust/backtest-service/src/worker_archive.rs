@@ -4,6 +4,8 @@ use crate::{error::{Error, Result}, queue::Store, wire, worker_isolation::is_lin
 use mysql::prelude::Queryable;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use chrono::{SecondsFormat, Utc};
+use std::time::Instant;
 use std::{collections::BTreeMap, fs::{self, File, OpenOptions}, io::{self, Read, Write}, path::{Path, PathBuf}, sync::Arc};
 
 #[derive(Clone)]
@@ -12,6 +14,15 @@ pub struct Archive {
     store: Arc<Store>,
     #[cfg(test)]
     readback_count: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+pub(crate) fn timed<T>(spans: &mut Vec<Value>, phase: &str, op: impl FnOnce() -> Result<T>) -> Result<T> {
+    let utc = Utc::now();
+    let start = Instant::now();
+    let result = op();
+    spans.push(json!({"phase":phase,"started_at":utc.to_rfc3339_opts(SecondsFormat::Micros,false),
+        "finished_at":Utc::now().to_rfc3339_opts(SecondsFormat::Micros,false),"wall_seconds":start.elapsed().as_secs_f64()}));
+    result
 }
 
 impl Archive {
@@ -70,11 +81,11 @@ impl Archive {
 
     #[cfg(test)]
     pub fn put_verified_tree(&self, root: &Path, expected: &Value) -> Result<(Value, Vec<u8>)> {
-        self.put_audited_tree(root, expected, |_| false)
+        self.put_audited_tree(root, expected, |_| false, &mut Vec::new())
     }
 
     pub fn put_audited_tree(&self, root: &Path, expected: &Value,
-        in_archive: impl Fn(&str) -> bool) -> Result<(Value, Vec<u8>)> {
+        in_archive: impl Fn(&str) -> bool, spans: &mut Vec<Value>) -> Result<(Value, Vec<u8>)> {
         let bundle = crate::native_sealing::bundle(expected)?;
         let wanted = expected.as_object().ok_or_else(|| Error::bad("invalid_verified_inventory"))?;
         let sources = tree_paths(root)?;
@@ -88,16 +99,16 @@ impl Archive {
             let (digest, size) = self.reference(&wanted[name])?;
             Ok((path, digest, size, staged.insert(digest)))
         }).collect::<Result<Vec<_>>>()?;
-        for_each_bounded(&jobs, |(path,digest,size,first)| {
+        timed(spans, "order_archive_files", || for_each_bounded(&jobs, |(path,digest,size,first)| {
             if !first { return verify_source(path, digest, *size); }
             let mut file = File::open(path).map_err(|_| Error::bad("verified_evidence_changed"))?;
             self.stage(digest, *size, &mut file)
-        })?;
+        }))?;
         // References reused from CAS already have a catalog entry. Only publish entries
         // for physical sources staged by this operation.
         let written: BTreeMap<_,_> = sources.keys().map(|name| self.reference(&wanted[name])).collect::<Result<_>>()?;
-        self.catalog(&written, true)?;
-        let reference = self.put_bytes(&bundle)?;
+        timed(spans, "order_archive_catalog", || self.catalog(&written, true))?;
+        let reference = timed(spans, "order_archive_bundle", || self.put_bytes(&bundle))?;
         Ok((reference, bundle))
     }
 

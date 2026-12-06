@@ -6,6 +6,8 @@ import json
 from pathlib import Path
 import subprocess
 from collections import Counter
+from contextlib import nullcontext
+from quant_research.adapters.storage import ResearchTiming, timing_context
 
 import pandas as pd
 
@@ -139,7 +141,13 @@ def stress_orders(book, binary, path, digest, account, targets):
 def form(execution, archive, binary, destination, *, task, trial):
     if execution.get('cost_policy') != trend_round.LIVE_DAILY_COST or 'minimum_rebalance_notional' in execution:
         raise ValueError('The Rust order contract requires the frozen 25/50/25 bps round without a notional floor')
-    runtime, definition, formed = trend_round._prepare(execution, archive)
+    context = timing_context()
+    timed = nullcontext
+    if context.get('run_id') == task and context.get('timing_path'):
+        timer = ResearchTiming(context['timing_path'], run_id=task, lane='trend_following', trial_id=trial)
+        timed = timer.stage
+    with timed('order_signals'):
+        runtime, definition, formed = trend_round._prepare(execution, archive)
     destination.mkdir()
     formations = trend_round._formations(destination, formed, verify=False)
     traces, accounts, bindings, stress = {}, [], [], {}
@@ -159,9 +167,11 @@ def form(execution, archive, binary, destination, *, task, trial):
             inputs[digest] = path, freeze(path, wrapper)
         path, input_ref = inputs[digest]
         trace = {}
-        book = run_live(binary, path, digest, account._decision(targets), trace)
+        with timed('order_stateful_decisions'):
+            book = run_live(binary, path, digest, account._decision(targets), trace)
         if cohort == 'cash_start_2026' and scenario == 'normal':
-            stress[role] = stress_orders(book, binary, path, digest, account, targets)
+            with timed('order_stress_samples'):
+                stress[role] = stress_orders(book, binary, path, digest, account, targets)
         orders = standard_orders(trace, data['sessions'], data['delay'])
         traces[f'{role}/{cohort}/{scenario}'] = trace
         account_identity = {'identity': identity, 'account_id': sha256(canonical_bytes(identity)).hexdigest()}

@@ -611,8 +611,10 @@ def stage_session(ledger, *, phase=None, span_id=None, status='completed'):
         return {'span_id': timer.start_stage(phase)}
 
 
-def task_logs(body, path):
+def task_logs(body, path, *, refresh_orders=False):
+    from ..adapters.order_timing import job_logs
     paths = {body['timing_path']}
+    paths.update(job_logs(Path(path).parent, body['run_id'], body.get('lane'), refresh=refresh_orders))
     links = Path(path).parent/'timing-links.jsonl'
     if links.exists():
         paths.add(str(links))  # Preserve incomplete mapping records in observation QA.
@@ -754,14 +756,16 @@ def validate_representative(ref, workspace, *, adapter=None):
 
 
 def record_validation(ledger, ref):
+    mark = ResearchTiming.mark()
     body, path, revision = load_session(ledger)
-    receipt = validate_representative(ref, ledger.workspace)
-    if getattr(ledger, 'store', None):
-        ledger.store.archive_evidence([ref, *[item for step in receipt['steps'].values()
-                                            for item in step['evidence_refs']]], ledger.workspace)
-    body['validation_ref'] = ref
-    _save(ledger, body, path, expected=revision)
-    return ref
+    with _operation_timer(body, path).stage('representative_register', observed_start=mark):
+        receipt = validate_representative(ref, ledger.workspace)
+        if getattr(ledger, 'store', None):
+            ledger.store.archive_evidence([ref, *[item for step in receipt['steps'].values()
+                                                for item in step['evidence_refs']]], ledger.workspace)
+        body['validation_ref'] = ref
+        _save(ledger, body, path, expected=revision)
+        return ref
 
 
 def record_review(ledger, *, trigger, reason, gap, alternative):
@@ -1035,7 +1039,7 @@ def replace_campaign_items(ledger, *, old_plan_ref, new_plan_ref, item_ids, reas
     return row
 
 
-def task_progress(ledger):
+def task_progress(ledger, *, clock=False):
     from .delivery import progress
     mark = ResearchTiming.mark()
     state = ledger.status()['state']; body, path, _ = load_session(ledger, state=state)
@@ -1046,6 +1050,10 @@ def task_progress(ledger):
             result = progress(body, state, ledger.workspace, store=getattr(ledger, 'store', None))
     else:
         result = progress(body, state, ledger.workspace, store=getattr(ledger, 'store', None))
+    if clock:
+        measured = summarize(task_logs(body, path, refresh_orders=True), as_of=datetime.now(timezone.utc).timestamp())
+        result['wall_breakdown'] = next((row['wall_breakdown'] for row in measured['overview']
+            if row['run_id'] == body['run_id'] and row['lane'] == body['lane']), None)
     return {k:v for k,v in result.items() if k != 'evidence_refs'}
 
 
@@ -1172,9 +1180,10 @@ def economic_reviews(ledger, *, reviews):
     # A direct empty sequence is a no-op, just like zero pending deliveries.
     if not reviews:
         return []
+    mark = ResearchTiming.mark()
     with readonly_session_reads():
         state = ledger.status()['state']
-        body, _, _ = load_session(ledger, state=state)
+        body, path, _ = load_session(ledger, state=state)
         period = None
         if body.get('period_coverage_policy') and body.get('period_plan_ref'):
             from .period_coverage import load_plan
@@ -1188,7 +1197,7 @@ def economic_reviews(ledger, *, reviews):
                    if isinstance(entry.get('comparison_id'), str)}
             reads = account_projections(
                 (spec for spec in body['comparisons'] if spec['comparison_id'] in ids), single_root=True)
-        with reads:
+        with reads, _operation_timer(body, path).stage('economic_review_register', observed_start=mark):
             results = []
             for entry in reviews:
                 trial_id, comparison_id = entry.get('trial_id'), entry.get('comparison_id')
@@ -1249,25 +1258,27 @@ def record_deliveries(ledger, *, deliveries):
     """
     require(isinstance(deliveries, (list, tuple)) and deliveries,
             'delivery batch must be a nonempty finite list or tuple')
+    mark = ResearchTiming.mark()
     verify_workspace_runtime(ledger.workspace)
     state = ledger.status()['state']
     body, path, revision = load_session(ledger, state=state)
     require(body['status'] == 'active', 'completed task cannot accept deliveries')
-    signed = (body['lane'] == 'trend_following' and
-              any(isinstance(item, dict) and (item.get('comparison_id') or item.get('trial_id'))
-                  for item in deliveries) and
-              ledger.mandate(state).get('efficiency_policy', {}).get('execution_mode') ==
-              'signed_service_batch_v1')
-    if not signed:
-        return _record_deliveries(ledger, deliveries, state, body, path, revision)
-    from .delivery import account_projections
-    ids = {entry.get('comparison_id') for entry in deliveries
-           if isinstance(entry, dict) and isinstance(entry.get('comparison_id'), str)}
-    specs = [spec for spec in body['comparisons'] if spec['comparison_id'] in ids]
-    # Each newly sealed campaign is inspected before and after attaching the
-    # delivery. Eligibility and evidence are still computed for both states.
-    with account_projections(specs + specs, single_root=True):
-        return _record_deliveries(ledger, deliveries, state, body, path, revision, signed=True)
+    with _operation_timer(body, path).stage('delivery_register', observed_start=mark):
+        signed = (body['lane'] == 'trend_following' and
+                  any(isinstance(item, dict) and (item.get('comparison_id') or item.get('trial_id'))
+                      for item in deliveries) and
+                  ledger.mandate(state).get('efficiency_policy', {}).get('execution_mode') ==
+                  'signed_service_batch_v1')
+        if not signed:
+            return _record_deliveries(ledger, deliveries, state, body, path, revision)
+        from .delivery import account_projections
+        ids = {entry.get('comparison_id') for entry in deliveries
+               if isinstance(entry, dict) and isinstance(entry.get('comparison_id'), str)}
+        specs = [spec for spec in body['comparisons'] if spec['comparison_id'] in ids]
+        # Each newly sealed campaign is inspected before and after attaching the
+        # delivery. Eligibility and evidence are still computed for both states.
+        with account_projections(specs + specs, single_root=True):
+            return _record_deliveries(ledger, deliveries, state, body, path, revision, signed=True)
 
 
 def _record_deliveries(ledger, deliveries, state, body, path, revision, *, signed=False):
@@ -1612,7 +1623,7 @@ def _prepare_closeout(ledger, body, path, timer, evidence_refs, log_paths, concl
             return receipt_path, {**receipt, 'already_published': True}
         return receipt_path, receipt
     require(body['status'] == 'active', 'new deliverables after closeout require a linked new task, not a reset clock')
-    logs = sorted({str(Path(p).resolve()) for p in [*task_logs(body, path), *log_paths]})
+    logs = sorted({str(Path(p).resolve()) for p in [*task_logs(body, path, refresh_orders=True), *log_paths]})
     if not (root/'result.json').exists():
         summary = summarize(logs)
         export(summary, root/'timing')
@@ -1678,7 +1689,7 @@ def _publish_final_clock(ledger, body, path, revision, receipt_path, receipt, ti
     # Final clock is a separate operational record, never a rewrite of frozen evidence.
     frozen_logs = read_json(verify_ref(receipt['result_ref'], ledger.workspace))['timing_logs']
     # A resumed closeout can have new attempts after result.json was frozen.
-    logs = set(frozen_logs) | set(task_logs(body, path))
+    logs = set(frozen_logs) | set(task_logs(body, path, refresh_orders=True))
     summary = summarize(logs - {str(tail_path.resolve())})
     receipt['task_status'] = 'completed'
     receipt['final_timing'] = {'overview': summary['overview'], 'incomplete': summary['incomplete'],

@@ -15,8 +15,7 @@ from types import SimpleNamespace
 import pandas as pd
 import pyarrow.parquet as pq
 from quant_research.core.experiment import canonical_hash
-from quant_research.adapters.central import CentralStore
-from quant_research_backtest_service.jobs import MySQLJobs
+from quant_research.adapters.order_timing import job_event_rows, checked_events
 from ops.backtest_service.admit_research_orders import prepare
 from ops.backtest_service.compare_signed_books import compare_table
 from ops.backtest_service.compare_trend_execution_cost import account_rows, issued_round
@@ -156,10 +155,7 @@ def worker_stages(events):
               'sealing': 'audit', 'verification_failed': 'audit',
               'succeeded': 'seal', 'seal_failed': 'seal'}
     durations = dict.fromkeys(('replay', 'audit', 'seal'))
-    for i, (number, digest, body) in enumerate(events):
-        event = json.loads(body)
-        if number != i or event['sequence'] != i or canonical_hash(event) != digest:
-            raise ValueError('Worker timing event sequence or digest differs')
+    for event in checked_events(events):
         duration = event['stage_seconds']
         if duration is not None:
             if type(duration) not in (float, int) or not math.isfinite(duration) or duration < 0:
@@ -170,12 +166,7 @@ def worker_stages(events):
 
 
 def read_worker_stages(settings, run):
-    jobs = MySQLJobs(CentralStore(prefix=settings['store_prefix'], archive_root=settings['archive_root']),
-                     settings['environment'])
-    with jobs.store.connection() as con, con.cursor() as cursor:
-        cursor.execute(f'SELECT event_no,sha256,body FROM {jobs.event_table} '
-                       'WHERE environment=%s AND run_id=%s ORDER BY event_no', (jobs.environment, run))
-        return worker_stages(cursor.fetchall())
+    return worker_stages(job_event_rows(settings, run))
 
 
 def fresh(case, release, source, digest, output, client, trial, measured, clock):

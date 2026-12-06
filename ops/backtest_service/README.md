@@ -12,6 +12,14 @@
 
 ## 研究客户端
 
+活动任务运行 `python -m quant_research.cli research task-progress --lane LANE --clock` 可查看截至查询时的墙钟，结案回执在 `final_timing.overview[].wall_breakdown` 保存最终汇总。在任务工作区运行形成和客户端命令，冻结计划中的任务编号、lane 与本地任务时钟匹配时自动关联。独立工程回放沿用工程计时。
+
+任务上下文中的 `storage search` 自动记录查询时间。在独立终端替本轮查历史，可加 `--lane LANE --clock-task 当前任务编号`。`order_register_setup`、`order_submit_setup` 和 `order_readback_setup` 记录启动、路由和准备耗时。通过 `pwsh -File client.ps1` 启动专用进程时从进程创建起计，在已有终端调用时从进入脚本起计。
+
+- `workflow_step_seconds` 给出开任务查历史、冻结、代表验证、订单形成、登记排队、正式回放、审核归档、复盘和交付九项独占秒数。同时发生且无法拆分的步骤列入 `overlap`，未归属区间列入 `unattributed`。空值表示没有观测。
+- `by_category_seconds` 区分机器、明确登记的研究活动或等待、未分类区间。阅读、设计、沟通和经济复盘可沿用 `task-stage --phase reading|design|communication|research_review` 开始、用返回的 span ID 结束。程序调用的 CPU 只计当前进程，Rust 队列记录阶段墙钟。
+- `exclusive_machine_stages` 可定位订单形成、依赖账户状态的逐日决策、额外压力样本、核账及封存。队列事件给出入队到领取的驻留时间、领取后的阶段区间和 worker 自报秒数。新构建在成功封存事件中另记归档文件、目录登记、归档清单和最终读回。客户端等待与 worker 执行会重叠。重试按原作业累计已观测的尝试，未结束区间在取得结束记录后归因。
+
 默认状态与结果查询直接访问当前 Rust 实例；运行不存在时查询旧默认实例。其他历史实例按原名称显式选取。四线原位升级沿同一日常指针、队列和 NAS 根激活新构建，旧安装继续提供原始计划和构建信息。已登记到目标归档的新研究订单可以传 `orders_ref`，首次上传沿用 `orders`。[修复与验收](../../docs/research-framework/rust-order-service-simplification.md)
 
 在主仓库使用下面的命令。客户端自动定位安装版本、端口和本机用户的令牌文件。首个命令列出当前准入的试验和定义摘要。

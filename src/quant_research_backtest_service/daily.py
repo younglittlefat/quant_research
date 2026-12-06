@@ -34,6 +34,15 @@ def request(release, action, **params):
 
 
 def research_submit(lane, task, trial, definition, key):
+    from quant_research.adapters.order_timing import stage, task_timer, link_job
+    timer = task_timer(task, lane, trial)
+    with stage(timer, 'order_submit'):
+        native, job = _submit(lane, task, trial, definition, key)
+        link_job(timer, native, job['run_id'])
+        return job
+
+
+def _submit(lane, task, trial, definition, key):
     from quant_research_backtest_service.protocol import PlanRegistry
     native = daily_release()
     config = json.loads((native / 'installation.json').read_bytes())
@@ -41,4 +50,4 @@ def research_submit(lane, task, trial, definition, key):
     if (lane not in RUST_LANES or (plan['lane'], plan['task_id'], plan['build_sha256']) !=
             (lane, task, config['build_sha256']) or not plan['execution'].get('formation_contract')):
         raise ValueError('Rust order plan differs from active lane, task, build or formation contract')
-    return request(native, 'submit', trial_id=trial, definition_sha256=definition, idempotency_key=key)
+    return native, request(native, 'submit', trial_id=trial, definition_sha256=definition, idempotency_key=key)

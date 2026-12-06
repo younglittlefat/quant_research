@@ -74,7 +74,7 @@ pub(crate) struct NormalWorker<'a> {
     pub build: &'a str,
 }
 
-fn fresh_directories(work: &Path, run: &str) -> Result<(PathBuf, PathBuf)> {
+fn fresh_directories(work: &Path, run: &str, orders: bool, trend: bool) -> Result<(PathBuf, PathBuf)> {
     if !wire::run_id(run) || !work.is_absolute() || !fs::symlink_metadata(work)
         .is_ok_and(|m| m.is_dir() && !is_link_or_reparse(&m)) { return Err(Error::bad("unsafe_work_directory")); }
     let work = work.canonicalize().map_err(|_| Error::bad("unsafe_work_directory"))?;
@@ -90,9 +90,14 @@ fn fresh_directories(work: &Path, run: &str) -> Result<(PathBuf, PathBuf)> {
     }
     let root = environment.join(run);
     fs::create_dir(&root).map_err(|_| Error::bad("work_directory_already_exists"))?;
-    let replay = root.join("replay");
     let audited = root.join("audited");
-    fs::create_dir(&replay).and_then(|_| fs::create_dir(&audited)).map_err(|_| Error::bad("unsafe_work_directory"))?;
+    fs::create_dir(&audited).map_err(|_| Error::bad("unsafe_work_directory"))?;
+    let replay = if orders {
+        if trend { audited.join("accounts") } else { audited.clone() }
+    } else { root.join("replay") };
+    if replay != audited {
+        fs::create_dir(&replay).map_err(|_| Error::bad("unsafe_work_directory"))?;
+    }
     Ok((replay, audited))
 }
 
@@ -116,9 +121,10 @@ impl NormalWorker<'_> {
         };
         let mut started = Instant::now();
         let outcome = (|| -> Result<Value> {
-            let (replay, audited) = fresh_directories(self.work_root, wire::text(&job, "run_id"))?;
-            started = Instant::now();
             let runner = NativeRunner::select(&plan)?;
+            let (replay, audited) = fresh_directories(self.work_root, wire::text(&job, "run_id"),
+                matches!(runner, NativeRunner::CashOrders), plan["execution"]["formation_contract"] == "trend_round")?;
+            started = Instant::now();
             let receipt = runner.replay(&plan, release, &origin, &replay)?;
             let seconds = started.elapsed().as_secs_f64();
             job = queue.transition(&job, "verifying", None, Some(seconds))?;

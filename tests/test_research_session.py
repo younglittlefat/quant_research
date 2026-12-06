@@ -315,7 +315,7 @@ def test_first_closeout_opts_into_parallel_archive_only_for_signed_trend(tmp_pat
     ledger = SimpleNamespace(workspace=tmp_path, store=SimpleNamespace(archive_evidence=archive),
                              status=lambda: {'state': {'lease': None, 'trials': {}}},
                              mandate=lambda state: {'efficiency_policy': {'execution_mode': mode}})
-    monkeypatch.setattr(session, 'task_logs', lambda *args: ())
+    monkeypatch.setattr(session, 'task_logs', lambda *args, **kwargs: ())
     monkeypatch.setattr(session, 'export', lambda *args: None)
     with pytest.raises(ArchiveReached):
         session._prepare_closeout(ledger, body, tmp_path / 'session.json',

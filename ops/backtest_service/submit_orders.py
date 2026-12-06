@@ -23,6 +23,8 @@ def main():
     parser.add_argument('--spec', required=True, type=Path)
     parser.add_argument('--idempotency-key', default=None)
     parser.add_argument('--prepare-only', action='store_true', help='Register the immutable order plan before queuing an account')
+    parser.add_argument('--clock-release', type=Path, help=argparse.SUPPRESS)
+    parser.add_argument('--clock-start', help=argparse.SUPPRESS)
     args = parser.parse_args()
     endpoint = os.environ.get('QR_BACKTEST_URL', 'http://127.0.0.1:8765')
     parsed = urlsplit(endpoint)
@@ -38,6 +40,29 @@ def main():
     required = {'trial_id', 'task_id', 'lane', 'accounts'}
     if not isinstance(spec, dict) or not required <= set(spec) <= required | {'admission_sha256', 'use_admitted_inputs'}:
         raise ValueError('Specify trial_id, task_id, lane and accounts')
+    from contextlib import nullcontext
+    register_clock, submit_clock = nullcontext(), nullcontext()
+    release = args.clock_release
+    if release:
+        from quant_research.adapters.order_timing import task_timer, link_job, stage, client_setup
+        timer = task_timer(spec['task_id'], spec['lane'], spec['trial_id'])
+        client_setup(timer, 'order_register_setup', args.clock_start)
+        register_clock, submit_clock = stage(timer, 'order_register'), stage(timer, 'order_submit')
+    with register_clock:
+        plan = register(endpoint, token, spec, args.spec)
+    if args.prepare_only:
+        print(json.dumps(plan, ensure_ascii=False))
+        return
+    default_key = 'orders-' + sha256(canonical_bytes([plan['trial_id'], plan['definition_sha256'], spec['task_id']])).hexdigest()
+    with submit_clock:
+        result = post(endpoint, token, '/runs', {'trial_id': plan['trial_id'], 'definition_sha256': plan['definition_sha256'],
+                            'idempotency_key': args.idempotency_key or default_key}, timeout=600 if 'admission_sha256' in spec else 90)
+        if release:
+            link_job(timer, release, result['run_id'])
+    print(json.dumps({**result, 'trial_id': plan['trial_id'], 'definition_sha256': plan['definition_sha256']}, ensure_ascii=False))
+
+
+def register(endpoint, token, spec, spec_path):
     admission = {}
     if 'admission_sha256' in spec:
         digest = spec['admission_sha256']
@@ -49,15 +74,6 @@ def main():
     use_admitted_inputs = spec.get('use_admitted_inputs', False)
     if type(use_admitted_inputs) is not bool or use_admitted_inputs and not admission:
         raise ValueError('use_admitted_inputs requires an operator admission')
-    opener = build_opener(ProxyHandler({}), NoRedirect())
-
-    def post(path, value, *, timeout=90):
-        raw = canonical_bytes(value)
-        req = Request(endpoint.rstrip('/') + path, data=raw,
-                      headers={'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json'})
-        with opener.open(req, timeout=timeout) as response:
-            return json.load(response)
-
     bindings = []
     inputs = {}
     input_names = {}
@@ -88,7 +104,7 @@ def main():
             continue
         if not isinstance(account['input_file'], str) or not account['input_file']:
             raise ValueError('input_file must be a path')
-        input_path = (args.spec.parent / account['input_file']).resolve()
+        input_path = (spec_path.parent / account['input_file']).resolve()
         if input_path not in input_paths:
             raw = input_path.read_bytes()
             content = parse_json(raw)
@@ -107,7 +123,7 @@ def main():
         if 'legacy_file' in account:
             if not isinstance(account['legacy_file'], str) or not account['legacy_file']:
                 raise ValueError('legacy_file must be a path')
-            path = (args.spec.parent / account['legacy_file']).resolve()
+            path = (spec_path.parent / account['legacy_file']).resolve()
             if path not in legacy_paths:
                 raw = path.read_bytes()
                 legacy_paths[path] = (parse_json(raw), sha256(raw).hexdigest())
@@ -118,15 +134,16 @@ def main():
     plan_request = {key: spec[key] for key in ('trial_id', 'task_id', 'lane')} | {'accounts': bindings} | admission
     if not use_admitted_inputs:
         plan_request['inputs'] = inputs
-    plan = post('/order-plans', plan_request, timeout=600 if admission else 90)
-    if args.prepare_only:
-        print(json.dumps(plan, ensure_ascii=False))
-        return
-    default_key = 'orders-' + sha256(canonical_bytes([plan['trial_id'], plan['definition_sha256'], spec['task_id']])).hexdigest()
-    result = post('/runs', {'trial_id': plan['trial_id'], 'definition_sha256': plan['definition_sha256'],
-                            'idempotency_key': args.idempotency_key or default_key}, timeout=600 if admission else 90)
-    print(json.dumps({**result, 'trial_id': plan['trial_id'], 'definition_sha256': plan['definition_sha256']}, ensure_ascii=False))
+    return post(endpoint, token, '/order-plans', plan_request, timeout=600 if admission else 90)
 
+
+def post(endpoint, token, path, value, *, timeout):
+    opener = build_opener(ProxyHandler({}), NoRedirect())
+    raw = canonical_bytes(value)
+    req = Request(endpoint.rstrip('/') + path, data=raw,
+                  headers={'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json'})
+    with opener.open(req, timeout=timeout) as response:
+        return json.load(response)
 
 if __name__ == '__main__':
     try:

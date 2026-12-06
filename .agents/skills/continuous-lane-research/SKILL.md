@@ -41,7 +41,7 @@ description: Start or continue one round or sustained research in any registered
    用户要求“一轮”时，在经济登记前用同一task/continue的`--input`保存简短`round_scope`：研究问题、筛选范围、交付及结束条件。范围变化在报告解释，中心保留原session版本。范围不能降低5候选/全复盘要求，也不是资源或最多尝试次数；达到交付下限后按本轮目标收尾，没有替代也可得出完整结论。“持续到找到”沿用其持续目标，真实受阻时说明未完成部分。
    新用户目标授权的是本次lane研究；已暂停或已结案的旧任务不能继续其时钟。处理真实pending后，从全lane相关历史与可用输入确定新一轮范围，不机械照抄旧next_action：某个旧方向的重开条件只约束该方向，不意味着其他独立方向都被禁止。在既有范围/报告中说明为何选这些路径、排除什么以及为何足以结束本轮；未完成的旧任务才用continue恢复。
    从本session绑定的mandate核对`target/benchmarks`、真实`strategy_id/reference_refs`、资金及费用；用现有合同验证入口，不另填Base登记表。研究最佳与部署策略分别标明，同cohort独立起账比较。缺失或冲突据实受阻，不能挑较弱快照。新方案／报告放返回的`report_directory`，数据和日志留artifacts/NAS；冻结方案仍须在看目标与收益前按原流程登记。
-2. 设计、历史阅读、沟通或等待开始时使用 `research task-stage --lane LANE --phase reading` 等命令；结束时提交返回的span-id。没有记录的过去时间保持未知。新子进程在 `session_scope` 内启动，自动继承根任务和日志清单。
+2. 设计、历史阅读、沟通或等待开始时使用 `research task-stage --lane LANE --phase reading` 等命令，结束时提交返回的 span-id。阶段可用 `design`、`reading`、`communication`、`research_review`、`user_wait` 或 `resource_wait`。没有记录的过去时间保持未知。新子进程在 `session_scope` 内启动，自动继承根任务和日志清单。四线日常 Rust 作业自动关联，运行 `research task-progress --lane LANE --clock` 查看九步墙钟、机器阶段和实际队列区间。
    新 task 会从中心同 lane 已结案研究自动接续同计划、同经济口径的完整长期参考，检查返回的 `reference_inheritance`；继承结果不计入本轮候选数。未继承时读原因并处理实际缺口，不能重跑旧结果凑数。`task-progress` 和 closeout 仍重新核验真实原件/账户/复盘，旧 ready 不豁免证据损坏。
 3. 选题先执行 `storage search --lane LANE`，读取精确旧文档和原件。研究卡写历史引用及分类：new、inherited、variant、reopening、duplicate或unknown；同时评估数据、时点、有效样本及原功效门槛。代码只核查引用和分类存在，经济差异必须由研究者解释。旧机制换名不算新机制；数据未就绪不先凑满候选数。
    在已有`round_scope`中默认安排2个已有方向改进、2个独立探索（尽量不同机制）、1个灵活候选。这不是最优比例或尝试上限；有证据可增加探索，受历史/数据限制的调整在看候选收益前说明，不事后把变体改名填位。完整探索失败可以计数，预筛不能；不足五个完整候选仍继续寻找方向。

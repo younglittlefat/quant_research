@@ -57,6 +57,8 @@ FIRE 用已支付分红选股时，按[公共信号组件](docs/research-framewo
 - 同类错误第二次出现时，在相应src预检或机制中解决；保留原错误与修复关联，不用临时脚本反复撞同一错误。
 - 性能持续纠正：先读统一入口的机器阶段、工作量及复用计数，区分规模增长、重复计算、单次算法和IO；仅对已定位热点做有界采样。固定输入/代码/缓存条件做A/B及适用账表exact，把有效优化放回现有公共组件，新增失效类型才增加代表基准。提示不新增研究门禁，不自动改公式、预算、并发或运行中冻结代码；提交并完成适用准入后才供后续研究使用。通过 batch-freeze 核 Base 版本及预计首算数，前两候选读 batch-run 的复用提示，结案把最大机器阶段带入同 lane 下一轮。[三步入口与字段](reports/research-clock-20261119/README.md)。方法与证据见[机器优化需求](docs/research-framework/machine-performance-evolution-20261116.md)。
 
+四线研究查耗时用 `research task-progress --lane LANE --clock`；结案读 `final_timing.overview[].wall_breakdown`。先区分排队、机器执行和已登记的研究活动，再定位耗时步骤。[计时口径](ops/backtest_service/README.md#研究客户端)
+
 四线通用订单、Rust worker 或共用行情准备发生变更时，按改动路径选择[工程回归入口](tests/engineering/README.md#四条研究线的-rust-通用订单回归)。历史性能和正确性问题按失效机制映射到[原提交及对应测试](reports/rust-backtest-migration-20261205/project-history-test-audit.md)。
 
 ## 存储、交付与清理

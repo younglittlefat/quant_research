@@ -66,33 +66,19 @@ def configure(sub):
     p.add_argument('--lane'); p.add_argument('--query',default=''); p.add_argument('--limit',type=int,default=10)
     p.add_argument('--run'); p.add_argument('--name'); p.add_argument('--sha256')
     p.add_argument('--out',type=Path)
+    p.add_argument('--clock-task', help='Attribute this search to an active local research task')
 
 
 def dispatch(args):
     store = CentralStore()
     if args.action == 'search':
-        memory = published_memory(offline=False)
-        result = {'source':'shared_mysql','current':search_memory(memory,query=args.query,lane=args.lane,limit=args.limit),
-                'legacy':store.legacy_search(query=args.query,lane=args.lane,limit=args.limit),
-                'continuous':continuous_trial_search(store,args.lane,query=args.query,limit=args.limit),
-                'documents':store.search_documents(query=args.query,lane=args.lane,run_id=args.run,limit=args.limit),
-                'continuity_context':continuity_context(store,args.lane),
-                'memory_revision':memory['source_sha256']}
-        if args.out:
-            write_json(args.out, result)
-            context = result['continuity_context']
-            if context is not None:
-                # Full outcomes remain in the referenced file. In AER these
-                # can contain entire account targets, so even five are large.
-                context = {**context, 'last_outcomes': [
-                    {'trial_id': row['trial_id'],
-                     'status': (row.get('outcome') or {}).get('status'),
-                     'finding_status': ((row.get('outcome') or {}).get('finding') or {}).get('status')}
-                    for row in context.get('last_outcomes', [])]}
-            return {'source': result['source'], 'result_ref': {'path': str(args.out.resolve()),
-                    'sha256': file_hash(args.out)}, 'memory_revision': result['memory_revision'],
-                    'continuity_context': context}
-        return result
+        from .order_timing import stage, task_timer
+        from .storage import timing_context
+        context = timing_context()
+        task = getattr(args, 'clock_task', None) or context.get('root_run_id')
+        lane = context.get('root_lane') or args.lane
+        with stage(task_timer(task, lane), 'history_search'):
+            return _search(args, store)
     if args.action == 'document':
         check(args.run and args.name,'document needs --run and --name')
         return store.legacy_document(args.run,args.name)
@@ -113,3 +99,28 @@ def dispatch(args):
     data = store.export()
     return {'source':'shared_mysql','tables':{k:len(v) for k,v in data['tables'].items()},
             'archive_root':str(store.archive_root),'snapshot_sha256':data['sha256']}
+
+
+def _search(args, store):
+    memory = published_memory(offline=False)
+    result = {'source':'shared_mysql','current':search_memory(memory,query=args.query,lane=args.lane,limit=args.limit),
+            'legacy':store.legacy_search(query=args.query,lane=args.lane,limit=args.limit),
+            'continuous':continuous_trial_search(store,args.lane,query=args.query,limit=args.limit),
+            'documents':store.search_documents(query=args.query,lane=args.lane,run_id=args.run,limit=args.limit),
+            'continuity_context':continuity_context(store,args.lane),
+            'memory_revision':memory['source_sha256']}
+    if args.out:
+        write_json(args.out, result)
+        context = result['continuity_context']
+        if context is not None:
+            # Full outcomes remain in the referenced file. In AER these
+            # can contain entire account targets, so even five are large.
+            context = {**context, 'last_outcomes': [
+                {'trial_id': row['trial_id'],
+                 'status': (row.get('outcome') or {}).get('status'),
+                 'finding_status': ((row.get('outcome') or {}).get('finding') or {}).get('status')}
+                for row in context.get('last_outcomes', [])]}
+        return {'source': result['source'], 'result_ref': {'path': str(args.out.resolve()),
+                'sha256': file_hash(args.out)}, 'memory_revision': result['memory_revision'],
+                'continuity_context': context}
+    return result

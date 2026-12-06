@@ -54,6 +54,7 @@ def main():
     parser.add_argument("definition_sha256")
     parser.add_argument("--tables", action="store_true", help="Return paths of verified account Parquet tables")
     parser.add_argument("--archived", action="store_true", help="Read the original queue of a retired Python service")
+    parser.add_argument('--clock-start', help=argparse.SUPPRESS)
     args = parser.parse_args()
     root = args.release.resolve(strict=True)
     settings = json.loads((root / "installation.json").read_bytes())
@@ -94,17 +95,22 @@ def verified_result(root, response, args, *, live_settings=None):
         authority = receipt_authority(settings, archive, job=job)
     else:
         authority = {settings['key_id']: settings['public_key_hex']}
-    manifest = verify_attestation(response, authority,
-        environment=settings["environment"], trial_id=args.trial_id, definition_sha256=args.definition_sha256,
-        task_id=plan["task_id"], lane=plan["lane"], plan_revision=plan["plan_revision"],
-        expected_accounts=plan["accounts"], resolve_many=archive.resolve_many, build_sha256=settings["build_sha256"],
-        run_id=args.run_id, plan_sha256=canonical_hash(plan), resolve_expected=resolve_expected)
-    qualification = manifest['evaluation'].get('qualification')
-    result = {"run_id": args.run_id, "trial_id": args.trial_id, "scope": manifest["environment"],
-              "build_sha256": manifest["build_sha256"], "artifact": manifest["artifact_ref"],
-              "verified_accounts": len(manifest["accounts"]), "qualification": qualification,
-              "stress_reference": manifest["evaluation"].get("stress_reference", {"status": "not_recorded"}),
-              "qualification_source": ("registered_manifest" if claims["schema"] == "qr-backtest-result-v2" else "signed_manifest") if qualification is not None else "absent_from_older_manifest"}
+    from contextlib import nullcontext
+    read_clock = nullcontext()
+    if 'rust_engineering_root_identity' in settings:
+        from quant_research.adapters.order_timing import task_timer, stage, link_job, client_setup
+        timer = task_timer(plan['task_id'], plan['lane'], args.trial_id)
+        client_setup(timer, 'order_readback_setup', getattr(args, 'clock_start', None))
+        if live_settings and live_settings['store_prefix'] == settings['store_prefix']:
+            link_job(timer, root, args.run_id)
+        read_clock = stage(timer, 'order_readback', service_run_id=args.run_id)
+    with read_clock:
+        manifest = verify_attestation(response, authority,
+            environment=settings["environment"], trial_id=args.trial_id, definition_sha256=args.definition_sha256,
+            task_id=plan["task_id"], lane=plan["lane"], plan_revision=plan["plan_revision"],
+            expected_accounts=plan["accounts"], resolve_many=archive.resolve_many, build_sha256=settings["build_sha256"],
+            run_id=args.run_id, plan_sha256=canonical_hash(plan), resolve_expected=resolve_expected)
+    result = verification_summary(manifest)
     if args.tables:
         result["accounts"] = [
             {**{key: account[key] for key in ("role", "cohort", "scenario", "computation_id")},
@@ -114,6 +120,15 @@ def verified_result(root, response, args, *, live_settings=None):
             for account in manifest["accounts"]
         ]
     return result
+
+
+def verification_summary(manifest):
+    qualification = manifest['evaluation'].get('qualification')
+    return {"run_id": manifest["run_id"], "trial_id": manifest["trial_id"], "scope": manifest["environment"],
+              "build_sha256": manifest["build_sha256"], "artifact": manifest["artifact_ref"],
+              "verified_accounts": len(manifest["accounts"]), "qualification": qualification,
+              "stress_reference": manifest["evaluation"].get("stress_reference", {"status": "not_recorded"}),
+              "qualification_source": ("registered_manifest" if manifest["schema"] == "qr-backtest-result-v2" else "signed_manifest") if qualification is not None else "absent_from_older_manifest"}
 
 
 if __name__ == "__main__":

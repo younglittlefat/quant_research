@@ -1,4 +1,12 @@
 param([Parameter(ValueFromRemainingArguments=$true)][string[]]$Arguments)
+$entryTime = [DateTimeOffset]::UtcNow
+$processArgs = [Environment]::GetCommandLineArgs()
+$fileIndex = [Array]::FindIndex($processArgs, [Predicate[string]]{param($arg) $arg -ieq '-File'})
+if ($fileIndex -ge 0 -and $fileIndex + 1 -lt $processArgs.Length -and
+    [IO.Path]::GetFullPath($processArgs[$fileIndex + 1]) -eq $PSCommandPath) {
+    $entryTime = [DateTimeOffset]([Diagnostics.Process]::GetCurrentProcess().StartTime.ToUniversalTime())
+}
+$clockStart = $entryTime.ToString('yyyy-MM-ddTHH:mm:ss.ffffffzzz')
 $ErrorActionPreference = 'Stop'
 $serviceRoot = Join-Path $env:LOCALAPPDATA 'QuantResearch/BacktestEngineering'
 if ($env:QR_BACKTEST_INSTANCE -and $env:QR_BACKTEST_RELEASE_NAME) {
@@ -18,7 +26,7 @@ if ($env:QR_BACKTEST_RELEASE_NAME) {
 } else {
     $env:PYTHONPATH = (Resolve-Path (Join-Path $PSScriptRoot '../../src')).Path
     if ($Arguments[0] -in @('status','result','verify')) {
-        & D:/miniconda3/envs/backtesting/python.exe -s -B (Join-Path $PSScriptRoot 'routing.py') $serviceRoot @Arguments
+        & D:/miniconda3/envs/backtesting/python.exe -s -B (Join-Path $PSScriptRoot 'routing.py') --clock-start $clockStart $serviceRoot @Arguments
         exit $LASTEXITCODE
     }
     if ($Arguments[0] -eq 'plans') {
@@ -63,6 +71,11 @@ if ($null -ne $settings.client_release) {
     }
 }
 $env:PYTHONPATH = $clientSource
+$clockArgs = @()
+if ($Arguments[0] -in @('prepare-orders','submit-orders','submit') -and (Test-Path -LiteralPath (Join-Path $release 'qr-backtest.exe'))) {
+    $env:PYTHONPATH = (Resolve-Path (Join-Path $PSScriptRoot '../../src')).Path
+    $clockArgs = @('--clock-release', $release, '--clock-start', $clockStart)
+}
 $env:PYTHONUTF8 = '1'
 $python = 'D:/miniconda3/envs/backtesting/python.exe'
 $retiredList = Join-Path $serviceRoot 'retired-python-queues.json'
@@ -82,14 +95,18 @@ if ($Arguments.Count -ge 1 -and $Arguments[0] -eq 'plans') {
     exit $LASTEXITCODE
 } elseif (($Arguments.Count -eq 4 -or ($Arguments.Count -eq 5 -and $Arguments[4] -eq '--tables')) -and $Arguments[0] -eq 'verify') {
     $verifyArgs = @($Arguments | Select-Object -Skip 1)
+    $verifyArgs += @('--clock-start', $clockStart)
     if ($archived) { $verifyArgs += '--archived' }
     & $python -B (Join-Path $PSScriptRoot 'verify.py') $release @verifyArgs
     exit $LASTEXITCODE
 } elseif ($Arguments.Count -gt 0 -and $Arguments[0] -eq 'prepare-orders') {
-    & $python -s -B (Join-Path $PSScriptRoot 'submit_orders.py') --prepare-only @($Arguments | Select-Object -Skip 1)
+    & $python -s -B (Join-Path $PSScriptRoot 'submit_orders.py') --prepare-only @clockArgs @($Arguments | Select-Object -Skip 1)
     exit $LASTEXITCODE
 } elseif ($Arguments.Count -gt 0 -and $Arguments[0] -eq 'submit-orders') {
-    & $python -s -B (Join-Path $PSScriptRoot 'submit_orders.py') @($Arguments | Select-Object -Skip 1)
+    & $python -s -B (Join-Path $PSScriptRoot 'submit_orders.py') @clockArgs @($Arguments | Select-Object -Skip 1)
+    exit $LASTEXITCODE
+} elseif ($Arguments[0] -eq 'submit' -and $clockArgs.Count) {
+    & $python -s -B (Join-Path $PSScriptRoot 'routing.py') --clock-start $clockStart registered-submit $release @Arguments
     exit $LASTEXITCODE
 } elseif ($archived -and $Arguments[0] -in @('status','result')) {
     & $python -s -B (Join-Path $PSScriptRoot 'legacy_service.py') $release @Arguments

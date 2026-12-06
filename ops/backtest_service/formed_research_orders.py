@@ -4,6 +4,7 @@ import subprocess
 
 import pandas as pd
 
+from quant_research.adapters.order_timing import task_timer, stage
 from quant_research.adapters.central import CentralStore, ordered_evidence_reads, read_evidence_operation
 from quant_research.core.fire_evaluation import VARIANTS as FIRE_SCENARIOS
 from quant_research_backtest_service.protocol import account_matrix, canonical_bytes, digest, parse_json, require, token
@@ -137,8 +138,7 @@ def check_stock_targets(account, table, role, *, dividend):
     pd.testing.assert_frame_equal(compare(actual), compare(table), check_exact=True, check_dtype=False)
 
 
-def external_study(source, target, digest_value, output, binary):
-    from .admit_research_orders import immutable, reference
+def external_study(source, target, digest_value, output, binary, *, trial=None, observed_start=None):
     require(digest(digest_value), 'invalid_formed_study_sha256')
     source_file = source.resolve(digest_value)
     study = parse_json(source_file.read_bytes())
@@ -146,6 +146,13 @@ def external_study(source, target, digest_value, output, binary):
               'formation_ref', 'accounts', 'candidate_roles', 'base_roles', 'control_roles'}
     require(isinstance(study, dict) and fields <= set(study) <= fields | {'source_execution', 'c889_request_ref'}
             and study['schema'] == 'qr-formed-research-study-v1', 'invalid_formed_research_study')
+    timer = task_timer(study['task_id'], study['lane'], trial)
+    with stage(timer, 'order_form', observed_start=observed_start):
+        return _form(source, target, study, source_file, output, binary, timer)
+
+
+def _form(source, target, study, source_file, output, binary, timer):
+    from .admit_research_orders import immutable, reference
     files = {source_file}
     resolved = {}
 
@@ -224,7 +231,8 @@ def external_study(source, target, digest_value, output, binary):
             require(isinstance(orders, list) and canonical_bytes(orders) == raw_orders, 'invalid_formed_order_bytes')
         else:
             if key not in formed_orders:
-                raw = subprocess.check_output([binary, 'form-target-orders', input_path, key])
+                with stage(timer, 'order_stateful_decisions', role=binding['role']):
+                    raw = subprocess.check_output([binary, 'form-target-orders', input_path, key])
                 orders = parse_json(raw)
                 order_file = output / (key + '-orders.json')
                 immutable(order_file, orders)
@@ -250,8 +258,9 @@ def external_study(source, target, digest_value, output, binary):
     formation['order_formation_build'] = reference(binary)['sha256']
     immutable(proof_file, formation)
     files.add(proof_file)
-    objects = [target.stage_object(path, reference(path)['sha256']) for path in files]
-    target.register_objects(objects)
-    sizes = {r['sha256']:r['byte_size'] for r in objects}
-    target.resolve_many(sizes, expected_sizes=sizes)
+    with stage(timer, 'order_input_archive'):
+        objects = [target.stage_object(path, reference(path)['sha256']) for path in files]
+        target.register_objects(objects)
+        sizes = {r['sha256']:r['byte_size'] for r in objects}
+        target.resolve_many(sizes, expected_sizes=sizes)
     return {**study, 'accounts': bindings}, reference(proof_file), max(cutoffs), rows

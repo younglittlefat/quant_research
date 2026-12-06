@@ -25,6 +25,7 @@ def configure(sub):
     p.add_argument('--span-id')
     p.add_argument('--status', default='completed')
     p.add_argument('--compact', action='store_true', help='One-page handoff; full state remains authoritative')
+    p.add_argument('--clock', action='store_true', help='Include elapsed workflow and machine time in task-progress')
 
 
 @observe_machine_operation('batch_input_validation')
@@ -47,7 +48,7 @@ def dispatch(args):
         ledger = ResearchLedger(args.ledger, workspace=args.workspace)
     if args.action == 'handoff': return ledger.handoff(compact=args.compact)
     if args.action in ['status', 'preflight']: return getattr(ledger,args.action)()
-    if args.action == 'task-progress': return session.task_progress(ledger)
+    if args.action == 'task-progress': return session.task_progress(ledger, clock=getattr(args, 'clock', False))
     if args.action in ('task', 'continue'):
         return session.prepare_session(ledger, goal=args.goal, run_id=args.run_id,
                                        scope=args.scope, resume=args.action == 'continue',
@@ -86,6 +87,15 @@ def dispatch(args):
         return retire_session(ledger, **data)
     if args.action in actions: return actions[args.action](ledger, **data)
     state = ledger.status()['state'] if args.action != 'init' else None
+    if state and args.action in ('direction', 'plan', 'claim') and ledger.mandate(state)['purpose'] == 'research':
+        from ..adapters.order_timing import task_timer, stage
+        pointer = session._pointer(ledger, state['lane'])
+        try:
+            current = read_json(pointer)['run_id']
+        except (OSError, ValueError, KeyError):
+            current = None
+        with stage(task_timer(current, state['lane'], workspace=ledger.workspace), 'research_plan'):
+            return dispatch_data(args, ledger, data)
     if state and ledger.mandate(state)['purpose'] == 'research' and args.action in ('run','run-sources','source-preflight','resume-publish','finish'):
         with session.session_scope(ledger):
             return dispatch_data(args, ledger, data)

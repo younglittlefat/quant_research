@@ -20,8 +20,28 @@ MACHINE_STAGES = frozenset({
     'public_closeout_command', 'public_batch_command', 'public_progress_command', 'task_startup', 'batch_input_validation', 'base_stream', 'source_requests', 'parallel_audits', 'feasibility', 'archive_publish', 'research_batch',
     'representative_archive_readback', 'representative_comparison', 'representative_report',
     'task_progress', 'closeout_prepare', 'evidence_collect', 'prearchive_verify',
-    'evidence_archive', 'task_archive_readback', 'closeout_finalize'})
+    'evidence_archive', 'task_archive_readback', 'closeout_finalize',
+    'order_form', 'order_signals', 'order_stateful_decisions', 'order_native_formation', 'order_stress_samples',
+    'order_input_archive', 'order_register', 'order_submit', 'order_replay', 'order_audit',
+    'order_seal', 'order_archive_files', 'order_archive_catalog', 'order_archive_bundle',
+    'order_archive_readback', 'order_readback', 'economic_review_register', 'delivery_register', 'representative_register',
+    'representative_account', 'representative_reuse', 'history_search', 'research_plan',
+    'order_submit_setup', 'order_register_setup', 'order_readback_setup'})
 ACCOUNT_STAGES = frozenset({'account', 'parallel_accounts'})
+
+# Workflow attribution and machine/wait attribution are two views of the same seconds.
+WORKFLOW_STAGES = {
+    'task_and_history': 'task_startup history_prepare history_search reading history_reading',
+    'freeze': 'design planning research_plan batch_freeze batch_freeze_template provider_freeze batch_market base_stream feasibility target_preflight',
+    'representative': 'batch_validate representative_prepare representative_account representative_reuse representative_comparison representative_report representative_archive_readback representative_register',
+    'formation': 'order_form order_signals order_stateful_decisions order_native_formation order_stress_samples order_input_archive',
+    'submission': 'order_register_setup order_register order_submit_setup order_submit queue_wait',
+    'replay': 'order_replay',
+    'audit_and_archive': 'order_audit order_seal order_archive_files order_archive_catalog order_archive_bundle order_archive_readback',
+    'review': 'order_readback_setup order_readback batch_collect batch_review research_review economic_review_register',
+    'delivery': 'delivery_register task_progress closeout_prepare evidence_collect prearchive_verify evidence_archive task_archive_readback closeout_finalize',
+}
+STEP_BY_STAGE = {stage: step for step, stages in WORKFLOW_STAGES.items() for stage in stages.split()}
 
 
 def union_seconds(intervals):
@@ -42,7 +62,7 @@ def wall_breakdown(rows, start, end):
         return None
     # Ties between concurrent machine stages describe overlap, never an arbitrary CPU owner.
     broad = {'closeout_prepare', 'batch_dispatch', 'batch_freeze', 'research_batch',
-             'parallel_accounts', 'account', 'task_progress', 'batch_review', 'batch_collect'}
+             'parallel_accounts', 'account', 'task_progress', 'batch_review', 'batch_collect', 'order_form', 'order_seal', 'representative_account'}
     changes = defaultdict(list)
     changes[start] = []
     changes[end] = []
@@ -59,7 +79,8 @@ def wall_breakdown(rows, start, end):
             priority = (1.5 if stage in {'public_closeout_command','public_batch_command','public_progress_command','task_startup'} else
                         2 if stage in {'closeout_prepare', 'research_batch'} else
                         3 if stage in broad else 4)
-        elif stage in ('user_wait', 'resource_wait', 'queue_wait', 'research_review', 'rework'):
+        elif stage in ('user_wait', 'resource_wait', 'queue_wait', 'research_review', 'rework',
+                       'reading', 'history_reading', 'design', 'planning', 'communication', 'root_mechanical'):
             group, priority = stage, 1
         else:
             group, priority = 'unclassified', 0
@@ -68,7 +89,7 @@ def wall_breakdown(rows, start, end):
         changes[hi].append((token, -1))
         if row['status'] == 'failed' or stage == 'rework' or row.get('rework_reason'):
             unsuccessful.append((lo, hi))
-    active, totals, machine = Counter(), Counter(), Counter()
+    active, totals, machine, workflow = Counter(), Counter(), Counter(), Counter()
     previous = start
     for now, updates in sorted(changes.items()):
         seconds = now - previous
@@ -78,6 +99,13 @@ def wall_breakdown(rows, start, end):
             groups = {t[1] for t in labels}
             group = groups.pop() if len(groups) == 1 else 'unclassified'
             totals[group] += seconds
+            # An inner operation such as account_write can belong to representative
+            # validation or real research. Attribute it through its observed wrapper.
+            known = [t for t in active if t[2] in STEP_BY_STAGE]
+            step_rank = max((t[0] for t in known), default=0)
+            steps = {STEP_BY_STAGE[t[2]] for t in known if t[0] == step_rank}
+            workflow[next(iter(steps)) if len(steps) == 1 else
+                     ('overlap' if steps else 'unattributed')] += seconds
             if group == 'machine':
                 label = labels[0][2] if len(labels) == 1 else 'overlapping_machine_stages'
                 machine[label] += seconds
@@ -87,6 +115,7 @@ def wall_breakdown(rows, start, end):
                 del active[token]
         previous = now
     return {'seconds': end-start, 'by_category_seconds': dict(totals),
+            'workflow_step_seconds': {k: workflow.get(k) for k in (*WORKFLOW_STAGES, 'overlap', 'unattributed')},
             'exclusive_machine_stages': dict(machine.most_common()),
             'largest_machine_stage': machine.most_common(1)[0][0] if machine else None,
             'failed_or_rework_overlap_seconds': union_seconds(unsuccessful)}
@@ -103,7 +132,7 @@ def timestamp(value):
     return date.timestamp() if date.tzinfo is not None else None
 
 
-def summarize(paths, *, lanes=(), task_links=None):
+def summarize(paths, *, lanes=(), task_links=None, as_of=None):
     """Durations are inclusive work; coverage is a union of observed UTC intervals."""
     records, incomplete, tasks, outcomes = [], [], defaultdict(list), defaultdict(list)
     task_links = task_links or {}
@@ -231,7 +260,8 @@ def summarize(paths, *, lanes=(), task_links=None):
                 return sum(r[name] for r in accounts) if all(name in r for r in accounts) else None
             values = [r['counters'][name] for r in rows if name in r['counters']]
             return sum(values) if values else None
-        breakdown = wall_breakdown(rows, a, b) if elapsed is not None else None
+        stop = b if elapsed is not None else (as_of if len(starts) == 1 and not finishes else None)
+        breakdown = wall_breakdown(rows, a, stop)
         prior = next((r['prior'] for r in reversed(outcomes[key]) if r.get('event') == 'performance_followup'), None)
         followup = None
         if prior:
