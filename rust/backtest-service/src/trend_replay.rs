@@ -575,13 +575,18 @@ fn validate(input: &Input) -> Result<()> {
                 || (quote.full_session_halt == Some(true) && !quote.valuation_only))))) {
         return Err(Error::bad("invalid_trend_observed_open_contract"));
     }
+    let event_session = |day: &str| day < input.sessions[0].as_str()
+        || day > input.sessions.last().unwrap().as_str() || sessions.contains(day);
+    let mut splits = BTreeSet::new();
+    let mut dividend_terms = BTreeSet::new();
     for action in &input.corporate_actions {
         let valid = match action {
             Action::Split {
                 symbol,
                 ex_date,
                 basis,
-            } => !symbol.is_empty() && date(ex_date) && basis.shares(0).is_ok(),
+            } => !symbol.is_empty() && date(ex_date) && event_session(ex_date)
+                && splits.insert((symbol, ex_date)) && basis.shares(0).is_ok(),
             Action::CashDividend {
                 symbol,
                 ex_date,
@@ -594,7 +599,9 @@ fn validate(input: &Input) -> Result<()> {
                     && [ex_date, record_date, pay_date]
                         .into_iter()
                         .all(|d| date(d))
-                    && pay_date >= ex_date
+                    && record_date < ex_date && pay_date >= ex_date
+                    && event_session(record_date) && event_session(ex_date)
+                    && dividend_terms.insert((symbol, record_date, ex_date, pay_date, cash_per_share.to_bits()))
                     && cash_per_share.is_finite()
                     && *cash_per_share >= 0.0
                     && entitlement_basis
@@ -656,7 +663,7 @@ fn replay_with_callback<'a>(input: &'a Input, native: Option<(&[trend_signal_for
     let mut holdings = Holdings::new();
     let mut costs = BTreeMap::<String, f64>::new();
     let mut entries = BTreeMap::<String, NaiveDate>::new();
-    let mut due = BTreeMap::<(&str, &str), f64>::new();
+    let mut due = vec![0.0; input.corporate_actions.len()];
     let mut queued = BTreeMap::<usize, Vec<Order>>::new();
     let mut cash = input.initial_cash;
     let mut previous_nav: Option<f64> = None;
@@ -667,7 +674,7 @@ fn replay_with_callback<'a>(input: &'a Input, native: Option<(&[trend_signal_for
         let mut fill_quantities = BTreeMap::new();
         let cash_before = cash;
         let (mut flows, mut notional, mut fees) = (0.0, 0.0, 0.0);
-        for action in &input.corporate_actions {
+        for (event, action) in input.corporate_actions.iter().enumerate() {
             match action {
                 Action::Split {
                     symbol,
@@ -702,11 +709,12 @@ fn replay_with_callback<'a>(input: &'a Input, native: Option<(&[trend_signal_for
                     ex_date,
                     pay_date,
                     ..
-                } if day == ex_date || day == pay_date => {
-                    let amount = *due.get(&(symbol, ex_date)).unwrap_or(&0.0);
+                } => {
+                    let pay_now = day == pay_date || (i > 0 && input.sessions[i-1] < *pay_date && pay_date.as_str() < day);
+                    let amount = due[event];
                     for kind in ["dividend_ex", "dividend_pay"] {
                         let accrued = kind == "dividend_ex";
-                        if (accrued && day != ex_date) || (!accrued && day != pay_date) {
+                        if (accrued && day != ex_date) || (!accrued && !pay_now) {
                             continue;
                         }
                         let paid = if accrued { 0.0 } else { amount };
@@ -789,7 +797,7 @@ fn replay_with_callback<'a>(input: &'a Input, native: Option<(&[trend_signal_for
             }
         }
         let mut receivables = 0.0;
-        for action in &input.corporate_actions {
+        for (event, action) in input.corporate_actions.iter().enumerate() {
             if let Action::CashDividend {
                 symbol,
                 ex_date,
@@ -799,16 +807,15 @@ fn replay_with_callback<'a>(input: &'a Input, native: Option<(&[trend_signal_for
                 entitlement_basis,
             } = action
             {
-                let key = (symbol.as_str(), ex_date.as_str());
                 if record_date == day {
                     let held = quantity(&holdings, symbol);
                     let shares = entitlement_basis
                         .as_ref()
                         .map_or(Ok(held), |basis| basis.shares(held))?;
-                    due.insert(key, shares as f64 * cash_per_share);
+                    due[event] = shares as f64 * cash_per_share;
                 }
                 if ex_date.as_str() <= day && day < pay_date.as_str() {
-                    receivables += due.get(&key).copied().unwrap_or(0.0);
+                    receivables += due[event];
                 }
             }
         }
@@ -1301,6 +1308,94 @@ pub(crate) fn from_test_cached_fixture(raw: &[u8], market: Vec<trend_signal_form
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use serde_json::json;
+
+    fn dividend(rate: f64, pay: &str) -> Value {
+        json!({"kind":"cash_dividend","symbol":"A","record_date":"2024-01-04",
+            "ex_date":"2024-01-05","pay_date":pay,"cash_per_share":rate})
+    }
+
+    fn dividend_account(actions: Value) -> Value {
+        let quote = |price: f64| json!({"open":price,"close":price,"pre_close":price,
+            "high":price,"low":price,"volume":10000,"up_limit":11,"down_limit":9,
+            "valuation_only":false,"observed_open":price,"opening_halt":false,"full_session_halt":false});
+        json!({"schema":"qr-trend-v2-close-targets-v1","opening_policy":"trend_observed_open_v1",
+            "corporate_actions":actions,"initial_cash":100000,"delay":1,"slippage_bps":25,"targets":{},
+            "sessions":["2024-01-03","2024-01-04","2024-01-05","2024-01-08","2024-01-09"],
+            "quotes":{"2024-01-03":{"A":quote(10.0)},"2024-01-04":{"A":quote(10.0)},
+                "2024-01-05":{"A":quote(9.5)},"2024-01-08":{"A":quote(9.5)},"2024-01-09":{"A":quote(9.5)}}})
+    }
+
+    fn audit_dividend_payment(actions: Value) {
+        let input = ObservedOrders::decode(dividend_account(actions)).unwrap();
+        let orders: Vec<crate::strategy_order::StrategyOrder> = serde_json::from_value(json!([{
+            "trade_date":"2024-01-04","ts_code":"A","side":"buy","quantity":5000,"price":{"rule":"market_open"}
+        }])).unwrap();
+        let mut book = input.replay_orders(&orders,None).unwrap();
+        let daily = &book["daily_account"];
+        assert_eq!(daily[2]["receivables"],2500.0);
+        assert_eq!(daily[3]["settlement_cashflow"],2500.0);
+        assert_eq!(daily[3]["receivables"],0.0);
+        assert!((daily[3]["cash_after"].as_f64().unwrap() - 52359.9625).abs() < 1e-8);
+        assert_eq!(daily[3]["reported_nav"],daily[2]["reported_nav"]);
+        assert_eq!(daily[4]["settlement_cashflow"],0.0);
+        assert!(input.audit_orders(&orders,&book,"cash_start_2024",None).is_ok());
+        book["daily_account"][3]["settlement_cashflow"] = json!(0.0);
+        assert!(input.audit_orders(&orders,&book,"cash_start_2024",None).is_err());
+    }
+
+    fn split(day: &str, ratio: &str) -> Value {
+        json!({"kind":"split","symbol":"A","ex_date":day,
+            "basis":{"ratio":ratio,"rounding":"floor_integer"}})
+    }
+
+    #[test]
+    fn ambiguous_same_session_splits_are_rejected_before_replay() {
+        let first = split("2024-01-05","1.5");
+        assert!(ObservedOrders::decode(dividend_account(json!([first]))).is_ok());
+        assert!(ObservedOrders::decode(dividend_account(json!([first,split("2024-01-05","2")]))).is_err());
+    }
+
+    #[test]
+    fn a_split_inside_the_window_requires_an_effective_session() {
+        for day in ["2024-01-02","2024-01-05","2024-01-10"] {
+            assert!(ObservedOrders::decode(dividend_account(json!([split(day,"2")]))).is_ok());
+        }
+        assert!(ObservedOrders::decode(dividend_account(json!([split("2024-01-06","2")]))).is_err());
+    }
+
+    #[test]
+    fn dividends_require_record_and_ex_sessions_but_allow_weekend_payment() {
+        let mut event = dividend(0.5,"2024-01-07");
+        assert!(ObservedOrders::decode(dividend_account(json!([event]))).is_ok());
+        event["ex_date"] = json!("2024-01-06");
+        assert!(ObservedOrders::decode(dividend_account(json!([event]))).is_err());
+        event["ex_date"] = json!("2024-01-08");
+        event["pay_date"] = json!("2024-01-09");
+        event["record_date"] = json!("2024-01-07");
+        assert!(ObservedOrders::decode(dividend_account(json!([event]))).is_err());
+    }
+
+    #[test]
+    fn weekend_dividend_becomes_cash_at_the_next_open() {
+        audit_dividend_payment(json!([dividend(0.5,"2024-01-06")]));
+    }
+
+    #[test]
+    fn dividends_with_one_ex_date_preserve_each_entitlement_in_any_order() {
+        for rates in [[0.1,0.4],[0.4,0.1]] {
+            audit_dividend_payment(json!(rates.map(|rate| dividend(rate,"2024-01-08"))));
+        }
+    }
+
+    #[test]
+    fn duplicate_dividend_and_ex_date_purchases_cannot_create_entitlements() {
+        let mut event = dividend(0.5,"2024-01-08");
+        assert!(ObservedOrders::decode(dividend_account(json!([event,event]))).is_err());
+        event["record_date"] = json!("2024-01-05");
+        assert!(ObservedOrders::decode(dividend_account(json!([event]))).is_err());
+    }
 
     #[test]
     fn exact_trend_rounding_and_order_lot_edges() {

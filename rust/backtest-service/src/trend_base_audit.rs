@@ -240,7 +240,25 @@ fn check_contract(book: &Value, source: &SourceProjection, cohort: &str, scenari
     let mut costs = BTreeMap::<String, f64>::new();
     let mut entries = BTreeMap::<String, String>::new();
     let mut history = BTreeMap::<String, BTreeMap<String, i64>>::new();
-    let mut due = BTreeMap::<(String, String), f64>::new();
+    let mut due = vec![0.0; events.len()];
+    let mut dividend_terms = BTreeSet::new();
+    let missing_session = |date: &str| sessions[0].as_str() <= date
+        && date <= sessions.last().unwrap().as_str() && !indices.contains_key(date);
+    let mut splits = BTreeSet::new();
+    for event in events {
+        let symbol = text(event,"symbol")?;
+        let ex = text(event,"ex_date")?;
+        if missing_session(ex) { return Err(bad()); }
+        match text(event,"kind")? {
+            "cash_dividend" => {
+                let record = text(event,"record_date")?;
+                if missing_session(record) || !dividend_terms.insert((symbol, record, ex, text(event,"pay_date")?,
+                    number(event,"cash_per_share")?.to_bits())) { return Err(bad()); }
+            }
+            "split" if splits.insert((symbol,ex)) => {}
+            _ => return Err(bad()),
+        }
+    }
     let (mut cash, mut worst, mut previous_nav) = (100_000.0, 0.0_f64, None::<f64>);
     let (mut fill_count, mut action_count) = (0usize, 0usize);
     for (i, day) in sessions.iter().enumerate() {
@@ -249,7 +267,7 @@ fn check_contract(book: &Value, source: &SourceProjection, cohort: &str, scenari
         let mut adjustments = BTreeMap::<String, i64>::new();
         let mut expected_actions = Vec::new();
         let mut settlement = 0.0;
-        for event in events {
+        for (event_id, event) in events.iter().enumerate() {
             let kind = text(event, "kind")?;
             let symbol = text(event, "symbol")?;
             let ex = text(event, "ex_date")?;
@@ -272,7 +290,6 @@ fn check_contract(book: &Value, source: &SourceProjection, cohort: &str, scenari
                 let record = text(event, "record_date")?;
                 let pay = text(event, "pay_date")?;
                 if !(record < ex && ex <= pay) { return Err(bad()); }
-                let key = (symbol.to_owned(), ex.to_owned());
                 if ex == day {
                     let mut recorded = history.get(record).map_or(0, |h| quantity(h, symbol));
                     if let Some(basis)=event.get("entitlement_basis").filter(|v| !v.is_null()) {
@@ -282,13 +299,13 @@ fn check_contract(book: &Value, source: &SourceProjection, cohort: &str, scenari
                         recorded=rational_units(recorded,&raw,text(basis,"rounding")?)?;
                     }
                     let amount = recorded as f64 * number(event, "cash_per_share")?;
-                    due.insert(key.clone(), amount);
+                    due[event_id] = amount;
                     expected_actions.push(json!({"trade_date":day,"ts_code":symbol,"kind":"dividend_ex",
                         "quantity_before":0,"quantity_after":0,"position_adjustment":0,"share_ratio":1.0,
                         "rounding":"none","cash_paid":0.0,"receivable_delta":amount}));
                 }
-                if pay == day {
-                    let amount = due.get(&key).copied().unwrap_or(0.0);
+                if pay == day || (i > 0 && sessions[i-1].as_str() < pay && pay < day.as_str()) {
+                    let amount = due[event_id];
                     cash += amount;
                     settlement += amount;
                     expected_actions.push(json!({"trade_date":day,"ts_code":symbol,"kind":"dividend_pay",
@@ -392,13 +409,12 @@ fn check_contract(book: &Value, source: &SourceProjection, cohort: &str, scenari
         }
         fill_count += day_fills.len();
         let mut receivable = 0.0;
-        for event in events {
+        for (event_id, event) in events.iter().enumerate() {
             if event.get("kind").and_then(Value::as_str) == Some("cash_dividend") {
-                let symbol = text(event, "symbol")?;
                 let ex = text(event, "ex_date")?;
                 let pay = text(event, "pay_date")?;
                 if ex <= day.as_str() && day.as_str() < pay {
-                    receivable += due.get(&(symbol.to_owned(), ex.to_owned())).copied().unwrap_or(0.0);
+                    receivable += due[event_id];
                 }
             }
         }

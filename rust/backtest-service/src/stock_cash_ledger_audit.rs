@@ -426,6 +426,9 @@ impl<'a> Market<'a> {
             self.input.codes[code].as_str(),
         ))
     }
+    fn is_delisted(&self, index: usize, code: usize) -> bool {
+        self.input.delisted.get(&self.input.codes[code]).is_some_and(|end| end <= &self.input.sessions[index])
+    }
     fn can_fill(&self, index: usize, code: usize, quote: Quote, price: f64) -> bool {
         self.block(index, code, quote, Some(price)).is_none()
     }
@@ -436,6 +439,9 @@ impl<'a> Market<'a> {
         quote: Quote,
         price: Option<f64>,
     ) -> Option<&'static str> {
+        if self.is_delisted(index, code) {
+            return Some("delisted");
+        }
         if self.suspended(index, code) {
             return Some("suspended");
         }
@@ -464,6 +470,9 @@ impl<'a> Market<'a> {
         ((price / reference - 1.0).abs() >= 0.095).then_some("conservative_fund_band")
     }
     fn mark(&self, index: usize, code: usize, previous: Option<f64>) -> Result<f64> {
+        if self.is_delisted(index, code) {
+            return Ok(0.0);
+        }
         if let Some(close) = self.input.quotes[index][code]
             .close
             .filter(|price| positive(*price))
@@ -472,9 +481,6 @@ impl<'a> Market<'a> {
         }
         let symbol = &self.input.codes[code];
         let day = &self.input.sessions[index];
-        if self.input.delisted.get(symbol).is_some_and(|d| d <= day) {
-            return Ok(0.0);
-        }
         if let Some(previous) = previous.filter(|_| {
             self.suspended(index, code) || self.input.pauses.get(symbol).is_some_and(|d| d <= day)
         }) {
@@ -1756,17 +1762,8 @@ fn declared_execution(
     history: &FilledHistory,
     historical: Option<&HistoricalSizing<'_>>,
 ) -> Result<(i64, &'static str)> {
-    let day = &market.input.sessions[index];
     if exchange.is_some_and(|event| event.old_trading_closed(index, market, code)) {
         return Ok((0, "old_share_exchange"));
-    }
-    if market
-        .input
-        .delisted
-        .get(&intent.ts_code)
-        .is_some_and(|end| end <= day)
-    {
-        return Ok((0, "delisted"));
     }
     let quote = market.input.quotes[index][code];
     if let Some(reason) = market.block(index, code, quote, quote.open) {
@@ -2560,10 +2557,8 @@ fn reconcile_positions<'a>(
             value / prior_nav,
             RATE,
         )?;
-        let stale = held > 0
-            && !market.input.quotes[index][code]
-                .close
-                .is_some_and(f64::is_finite);
+        let stale = held > 0 && (market.is_delisted(index, code)
+            || !market.input.quotes[index][code].close.is_some_and(positive));
         if row.yes("stale_valuation")? != stale {
             return Err(mismatch(
                 "stock_cash_audit_positions",
@@ -3130,6 +3125,113 @@ mod explicit_order_tests {
     use super::*;
     use crate::{stock_cash_account, stock_cash_tables};
     use serde_json::{json, Value};
+
+    #[test]
+    fn delisted_target_sale_cannot_convert_a_stale_open_to_cash() {
+        let mut account: Value = serde_json::from_str(include_str!("../examples/order-input.json")).unwrap();
+        account["start"] = json!("2024-01-03");
+        account["delay"] = json!(1);
+        account["delisted"] = json!({"600000.SH":"2024-01-04"});
+        account["quotes"][2][0]["close"] = Value::Null;
+        for day in account["quotes"].as_array_mut().unwrap() { day[0]["adv20"] = json!(2000000); }
+        account["targets"] = json!([
+            {"formation_date":"2024-01-02","ts_code":"600000.SH","target_weight":0.5},
+            {"formation_date":"2024-01-03","ts_code":"600000.SH","target_weight":0.0}
+        ]);
+        let input: Input = serde_json::from_value(account.clone()).unwrap();
+        let orders = stock_cash_account::form_orders(&input).unwrap();
+        let book = stock_cash_account::replay_formed_orders(&input,&orders).unwrap();
+        let rows = serde_json::to_value(&book).unwrap();
+        assert_eq!(rows["orders"][1]["fill_quantity"],0);
+        assert_eq!(rows["orders"][1]["status"],"delisted");
+        assert_eq!(rows["daily_equity"][1]["nav_cny"],5994.96);
+        let audit = |mut files: stock_cash_tables::Members| audit_tables(&input, files.len(),
+            |name| checked_parquet_rows(name, Bytes::from(files.remove(name).unwrap()), None),
+            &|_,_,_|false, None);
+        assert!(audit(stock_cash_tables::encode_book(&book,true).unwrap()).is_ok());
+        account["delisted"] = json!({});
+        account["quotes"][2][0]["close"] = json!(10.0);
+        let tradable: Input = serde_json::from_value(account).unwrap();
+        let wrong = stock_cash_account::replay_formed_orders(&tradable,&orders).unwrap();
+        assert!(audit(stock_cash_tables::encode_book(&wrong,true).unwrap()).is_err());
+    }
+
+    fn two_stock_account(second_price: f64) -> Value {
+        let mut input: Value = serde_json::from_str(include_str!("../examples/order-input.json")).unwrap();
+        let sessions = ["2024-01-02","2024-01-03","2024-01-04","2024-01-05"];
+        let quote = |p: f64| json!({"open":p,"close":p,"pre_close":p,"volume":10000,
+            "adv20":2000000,"up_limit":p*1.1,"down_limit":p*0.9});
+        input["sessions"] = json!(sessions);
+        input["start"] = json!(sessions[1]);
+        input["end"] = json!(sessions[3]);
+        input["delay"] = json!(1);
+        input["codes"] = json!(["600000.SH","600001.SH"]);
+        input["stocks"] = input["codes"].clone();
+        input["quotes"] = json!(vec![json!([quote(10.0),quote(second_price)]);4]);
+        input
+    }
+
+    #[test]
+    fn delisted_close_cannot_fund_the_next_target() {
+        let mut account = two_stock_account(10.0);
+        account["delisted"] = json!({"600000.SH":"2024-01-04"});
+        account["targets"] = json!([
+            {"formation_date":"2024-01-02","ts_code":"600000.SH","target_weight":0.45},
+            {"formation_date":"2024-01-03","ts_code":"600000.SH","target_weight":0.0},
+            {"formation_date":"2024-01-04","ts_code":"600001.SH","target_weight":0.5}
+        ]);
+        let input: Input = serde_json::from_value(account).unwrap();
+        let orders = stock_cash_account::form_orders(&input).unwrap();
+        let next = orders.iter().find(|o| o.ts_code == "600001.SH").unwrap();
+        assert_eq!(next.quantity,200);
+        let book = stock_cash_account::replay_formed_orders(&input,&orders).unwrap();
+        let rows = serde_json::to_value(&book).unwrap();
+        assert_eq!(rows["daily_equity"][1]["nav_cny"],5994.96);
+        let marks: Vec<_> = rows["positions"].as_array().unwrap().iter()
+            .filter(|p| p["ts_code"] == "600000.SH" && p["trade_date"] != "2024-01-03").collect();
+        assert_eq!(marks.len(),2);
+        for p in marks {
+            assert_eq!(p["valuation_price"],0.0);
+            assert_eq!(p["stale_valuation"],true);
+        }
+        let mut tables = stock_cash_tables::encode_book(&book,true).unwrap();
+        audit_tables(&input,tables.len(),|name| checked_parquet_rows(name,
+            Bytes::from(tables.remove(name).unwrap()),None),&|_,_,_|false,None).unwrap();
+    }
+
+    #[test]
+    fn subcent_cash_carries_deferred_dividend_tax_into_the_next_session() {
+        let mut account = two_stock_account(10.52);
+        account["initial_cash"] = json!(10016.49433884);
+        account["slippage_bps"] = json!(5);
+        account["statutory_fixed"] = json!(true);
+        account["dividend_income"] = json!(true);
+        for day in [2,3] {
+            account["quotes"][day][0] = json!({"open":9.5,"close":9.5,"pre_close":9.5,"volume":10000,
+                "adv20":2000000,"up_limit":10.45,"down_limit":8.55});
+        }
+        account["actions"] = json!([{"event_id":"d","ts_code":"600000.SH","record_date":"2024-01-03",
+            "ex_date":"2024-01-04","pay_date":"2024-01-08","pay_session":"2024-01-08",
+            "cash_per_share":0.5,"share_ratio":0.0,"taxable_bonus_per_share":0.0,
+            "distribution_type":"stock_cash","action_type":"cash_dividend"}]);
+        account["targets"] = json!([
+            {"formation_date":"2024-01-02","ts_code":"600000.SH","target_weight":1.0},
+            {"formation_date":"2024-01-03","ts_code":"600000.SH","target_weight":0.0},
+            {"formation_date":"2024-01-03","ts_code":"600001.SH","target_weight":1.0}
+        ]);
+        let input: Input = serde_json::from_value(account).unwrap();
+        let orders = stock_cash_account::form_orders(&input).unwrap();
+        let book = stock_cash_account::replay_formed_orders(&input,&orders).unwrap();
+        let rows = serde_json::to_value(&book).unwrap();
+        let last = &rows["daily_equity"][2];
+        let cash = last["cash_cny"].as_f64().unwrap();
+        assert!(0.0 < cash && cash < 0.01);
+        assert_eq!(last["dividend_tax_payable_cny"],100.0);
+        assert_eq!(last["dividend_tax_paid_cny"],0.0);
+        let mut tables = stock_cash_tables::encode_book(&book,true).unwrap();
+        audit_tables(&input,tables.len(),|name| checked_parquet_rows(name,
+            Bytes::from(tables.remove(name).unwrap()),None),&|_,_,_|false,None).unwrap();
+    }
 
     #[test]
     fn historical_order_rules_recompute_liquidation_and_recent_fills() {

@@ -267,6 +267,7 @@ impl DeclaredOrdersAudit {
     fn day(&mut self, input: &Input, day: usize, requests: &[(usize, &OrderRequest<'_>)], rows: &[&Value],
         mut positions: BTreeMap<usize, i64>, mut cash: f64, checks: &mut Checks) -> Result<BTreeMap<usize, i64>> {
         if requests.len() != rows.len() { return Err("aer_audit_order_sequence"); }
+        let mut available = positions.clone();
         for (&(code, request), row) in requests.iter().zip(rows) {
             if text(row,"ts_code")? != request.ts_code || integer(row,"requested_shares")? != request.quantity {
                 return Err("aer_audit_order_sequence");
@@ -279,6 +280,7 @@ impl DeclaredOrdersAudit {
             let eligible = mark.is_none_or(|mark| mark.eligible);
             let quantity = request.quantity;
             let buy = quantity > 0;
+            let settled = available.get(&code).copied().unwrap_or(0);
             let (filled, reason) = if !eligible {
                 (0, "execution_clock_block")
             } else if let Some(price) = open.filter(|price| *price > 0.0)
@@ -300,6 +302,8 @@ impl DeclaredOrdersAudit {
                     (0, "limit_price_not_met")
                 } else if quantity < -before {
                     (0, "insufficient_position")
+                } else if !buy && settled == 0 {
+                    (0, "t_plus_one_block")
                 } else if enforce_policy && notional < self.policy.min_notional {
                     (0, "policy_below_min_notional")
                 } else if enforce_policy && notional < self.policy.reversal_notional
@@ -308,7 +312,8 @@ impl DeclaredOrdersAudit {
                         .any(|(_, fills)| fills.contains(&(code, !buy))) {
                     (0, "policy_adjacent_reversal_cooldown")
                 } else {
-                    let filled = if buy { affordable_shares(quantity, cash, price, self.fees, self.formed) } else { quantity };
+                    let filled = if buy { affordable_shares(quantity, cash, price, self.fees, self.formed) }
+                        else if -quantity >= settled { -settled } else { quantity / 100 * 100 };
                     let reason = if filled == quantity { "filled" } else if filled == 0 { "cash_or_lot_constraint" }
                         else { "partial_cash_or_lot_constraint" };
                     (filled, reason)
@@ -331,6 +336,7 @@ impl DeclaredOrdersAudit {
                 cash -= filled as f64 * price + fee;
                 let after = before.checked_add(filled).ok_or("aer_audit_positions")?;
                 if after == 0 { positions.remove(&code); } else { positions.insert(code, after); }
+                if !buy { available.insert(code, settled + filled); }
                 self.successful_days.entry(day).or_default().insert((code, buy));
             }
             checks.close(number(row,"commission_cny")?,fee,1e-6)?;
@@ -471,7 +477,7 @@ fn audit_book(input: &Input, declared: Option<&[OrderRequest<'_>]>, formed: bool
         checks.close(fee,expected_fee,1e-6)?;
         let valid_buy_size = quantity % 100 == 0 || (!explicit || formed) && quantity % 100 == requested % 100;
         if (side=="buy" && (quantity <= 0 || !valid_buy_size || requested < quantity))
-            || (side=="sell" && (quantity >= 0 || quantity != requested))
+            || (side=="sell" && (quantity >= 0 || quantity < requested))
             || !matches!(side,"buy"|"sell") { return Err("aer_audit_execution"); }
         if let Some(previous) = raw.pre_close.filter(|v|v.is_finite() && *v > 0.0) {
             let ratio = price / previous;
@@ -688,7 +694,12 @@ fn audit_book(input: &Input, declared: Option<&[OrderRequest<'_>]>, formed: bool
                     if !lots.is_finite() || lots < 0.0 || lots >= (i64::MAX / 100) as f64 { return Err("aer_audit_execution"); }
                     lots as i64 * 100
                 } else { opening };
-                if desired.checked_sub(opening) != Some(*requests.get(&(i,j)).unwrap_or(&0)) { return Err("aer_audit_requested_shares"); }
+                let requested = *requests.get(&(i,j)).unwrap_or(&0);
+                if desired.checked_sub(opening) != Some(requested) { return Err("aer_audit_requested_shares"); }
+                if !explicit && fill < 0 {
+                    let expected = if requested == -opening { requested } else { requested / 100 * 100 };
+                    if fill != expected { return Err("aer_audit_execution"); }
+                }
             }
         }
         previous = current;

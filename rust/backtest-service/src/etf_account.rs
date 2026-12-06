@@ -1219,9 +1219,11 @@ fn replay_account<'a>(
             observer(day, requests);
         }
         prior_orders_start = book.order_ledger.len();
+        let mut bought_today = BTreeMap::<usize, i64>::new();
         for &ScheduledOrder { code, quantity: request, limit_price } in requests {
             let side = if request < 0 { Side::Sell } else { Side::Buy };
             let shares = positions.get(code);
+            let sellable = shares - bought_today.get(&code).copied().unwrap_or(0);
             let (quote, eligible) = input.quote(day_index, code);
             let (quantity, reason) = if !eligible {
                 (0, "execution_clock_block")
@@ -1240,6 +1242,8 @@ fn replay_account<'a>(
                     (0, "limit_price_not_met")
                 } else if request < -shares {
                     (0, "insufficient_position")
+                } else if side == Side::Sell && sellable == 0 {
+                    (0, "t_plus_one_block")
                 } else if let Some(reason) = history.deferral(
                     &book.execution_policy, day_index, code, side, request,
                     side == Side::Sell && request == -shares, price,
@@ -1247,7 +1251,7 @@ fn replay_account<'a>(
                     (0, reason)
                 } else {
                     let fill = if side == Side::Sell {
-                        request
+                        if -request >= sellable { -sellable } else { request / 100 * 100 }
                     } else {
                         // Legacy target quantities are round lots, but the delta
                         // after a fractional split can contain an odd remainder.
@@ -1271,6 +1275,7 @@ fn replay_account<'a>(
                 fee = fees.commission(quantity, price);
                 cash -= notional + fee;
                 positions.apply_fill(code, quantity)?;
+                if quantity > 0 { *bought_today.entry(code).or_default() += quantity; }
                 traded += notional.abs();
                 daily_fee += fee;
                 history.fill(day_index, code, side);

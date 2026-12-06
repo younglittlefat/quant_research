@@ -160,14 +160,36 @@ fn declared_etf_orders_require_the_correct_empty_parquet_schema() {
 }
 
 #[test]
+fn etf_partial_sales_consume_only_settled_board_lots() {
+    let days = ["2024-01-03", "2024-01-04", "2024-01-05"];
+    let quote = json!({"open":4.0,"close":4.0,"pre_close":4.0,"volume":10000});
+    let input = serde_json::from_value(json!({"sessions":days,"codes":["510300.SH"],
+        "quotes":[[quote],[quote],[quote]],"dividends":[],"cost_bps":5,"item_id":"fixture",
+        "initial_cash":10000})).unwrap();
+    let requests = [(0,500),(0,-100),(1,-1),(1,-150),(1,200),(1,-600),(1,-100),(2,-200)]
+        .map(|(day,quantity)| etf_account::OrderRequest { trade_date:days[day],ts_code:"510300.SH",quantity,limit_price:None });
+    let book = serde_json::to_value(etf_account::replay_orders(&input,&requests).unwrap()).unwrap();
+    let rows = book["order_ledger"].as_array().unwrap();
+    for (row,expected) in rows.iter().zip([500,0,0,-100,200,-400,0,-200]) {
+        assert_eq!(row["filled_shares"],expected);
+        if expected == 0 { assert_eq!(row["commission_cny"],0.0); }
+    }
+    assert_eq!(rows[1]["reason"],"t_plus_one_block");
+    assert_eq!(rows[2]["reason"],"cash_or_lot_constraint");
+    assert_eq!(book["daily_equity"][2]["position_count"],0);
+    assert!(audit_split_book(&input,Some(&requests),&book).is_ok());
+}
+
+#[test]
 fn declared_etf_brokerage_and_minimum_drive_fills_and_audit() {
-    let day = "2024-01-03";
+    let days = ["2024-01-03", "2024-01-04"];
+    let quote = json!({"open":10.0,"close":10.0,"pre_close":10.0,"volume":1000.0});
     let mut input: etf_account::Input = serde_json::from_value(json!({
-        "sessions":[day],"codes":["A"],"quotes":[[{"open":10.0,"close":10.0,"pre_close":10.0,"volume":1000.0}]],
+        "sessions":days,"codes":["A"],"quotes":[[quote],[quote]],
         "dividends":[],"cost_bps":8,"item_id":"fixture","initial_cash":2010.0,
         "execution_policy":{"commission_rate":0.0004,"min_fee":10.0}
     })).unwrap();
-    let orders = [200,-100].map(|quantity| etf_account::OrderRequest {
+    let orders = [(days[0],200),(days[1],-100)].map(|(day,quantity)| etf_account::OrderRequest {
         trade_date:day,ts_code:"A",quantity,limit_price:None,
     });
     etf_account::validate_orders(&input,&orders).unwrap();
@@ -176,7 +198,7 @@ fn declared_etf_brokerage_and_minimum_drive_fills_and_audit() {
     assert_eq!(book["order_ledger"][1]["filled_shares"],-100);
     assert_eq!(book["order_ledger"][0]["commission_cny"],10.4);
     assert_eq!(book["order_ledger"][1]["commission_cny"],10.4);
-    assert!((book["daily_equity"][0]["cash_cny"].as_f64().unwrap()-1989.2).abs()<1e-9);
+    assert!((book["daily_equity"][1]["cash_cny"].as_f64().unwrap()-1989.2).abs()<1e-9);
     assert!(audit_split_book(&input, Some(&orders), &book).is_ok());
     let mut tampered = book;
     tampered["order_ledger"][0]["commission_cny"] = json!(10.8);
@@ -253,6 +275,21 @@ fn declared_etf_split_audits_decimal_context_and_source_fields() {
             assert!(audit_split_book(&input,Some(&orders),&tampered).is_err(), "{field}");
         }
     }
+}
+
+#[test]
+fn odd_lot_partial_sale_is_blocked_but_a_full_sale_after_a_split_is_allowed() {
+    let input = split_fixture("1.5","floor_integer");
+    let requests = [(0,100),(1,-1),(1,-150)].map(|(i,quantity)| etf_account::OrderRequest {
+        trade_date:SPLIT_DAYS[i],ts_code:"A",quantity,limit_price:None,
+    });
+    let book = serde_json::to_value(etf_account::replay_orders(&input,&requests).unwrap()).unwrap();
+    let rows = &book["order_ledger"];
+    assert_eq!(rows[1]["filled_shares"],0);
+    assert_eq!(rows[1]["commission_cny"],0.0);
+    assert_eq!(rows[2]["filled_shares"],-150);
+    assert_eq!(book["daily_equity"][1]["position_count"],0);
+    assert!(audit_split_book(&input,Some(&requests),&book).is_ok());
 }
 
 #[test]

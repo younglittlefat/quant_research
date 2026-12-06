@@ -1052,21 +1052,18 @@ impl TaxBook {
         if self.pending.is_empty() {
             return Ok(0.0);
         }
-        let budget = decimal(&cash.to_string())?
-            .checked_add(1_000_000_000_000)
-            .ok_or_else(|| invalid("Stock cash collection budget overflow"))?;
-        let mut collected = 0;
+        let budget = cash + 1e-6;
+        let mut collected = 0_i128;
         let mut remaining = Vec::new();
         for (row, amount) in self.pending.drain(..) {
             let tax = rows[row]
                 .deferred
                 .as_mut()
                 .ok_or_else(|| invalid("Stock cash tax collection row missing"))?;
-            let due = (collected + amount)
-                .checked_mul(CENT)
+            let due = collected.checked_add(amount)
                 .ok_or_else(|| invalid("Stock cash tax collection overflow"))?;
-            if tax.deduction_due_date.is_some_and(|due| due <= date) && due <= budget {
-                collected += amount;
+            if tax.deduction_due_date.is_some_and(|due| due <= date) && cents_value(due) <= budget {
+                collected = due;
                 tax.collection_date = Some(date);
             } else {
                 remaining.push((row, amount));
@@ -1173,7 +1170,14 @@ impl Prepared<'_> {
         Ok(requests)
     }
 
+    fn is_delisted(&self, day: usize, code: usize) -> bool {
+        self.delisted.get(&code).is_some_and(|end| *end <= self.days[day])
+    }
+
     fn block(&self, day: usize, code: usize, quote: Quote) -> &'static str {
+        if self.is_delisted(day, code) {
+            return "delisted";
+        }
         if self.suspended.contains(&(day, code)) {
             return "suspended";
         }
@@ -1213,13 +1217,13 @@ impl Prepared<'_> {
         raw: Option<f64>,
         previous: Option<f64>,
     ) -> Result<f64> {
+        if self.is_delisted(index, code) {
+            return Ok(0.0);
+        }
         if let Some(price) = raw.filter(|price| positive(*price)) {
             return Ok(price);
         }
         let day = self.days[index];
-        if self.delisted.get(&code).is_some_and(|date| *date <= day) {
-            return Ok(0.0);
-        }
         if let Some(price) = previous {
             if self.suspended.contains(&(index, code))
                 || self.pauses.get(&code).is_some_and(|date| *date <= day)
@@ -2194,9 +2198,6 @@ fn replay_account<'a>(
                 previous_quantity
             };
             let mut status = market.block(index, code, quote);
-            if declared.is_some() && market.delisted.get(&code).is_some_and(|end| *end <= day) {
-                status = "delisted";
-            }
             if exchange.as_ref().is_some_and(|state| {
                 state.old == code
                     && date >= state.terms.lock
@@ -2595,7 +2596,7 @@ fn replay_account<'a>(
                         price_pnl
                     },
                 weight: Some(value / last_nav),
-                stale_valuation: current != 0 && !quote.close.is_some_and(f64::is_finite),
+                stale_valuation: current != 0 && (market.is_delisted(index, code) || !quote.close.is_some_and(positive)),
                 execution: explicit_orders.then(|| PositionExecution {
                     signed_fill_notional: fills.map_or(0.0, |item| item.signed_notional),
                     traded_cny: fills.map_or(0.0, |item| item.traded_cny),

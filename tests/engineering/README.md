@@ -18,6 +18,23 @@
 
 在 Windows 上给全新工单增加 `--profile-output NEW_LOCAL_DIR`，沿用工程性能脚本采样。目录中的 `client-tree.json` 记录客户端进程树峰值 RSS 和客户端自身 CPU 秒数，`cpu-smb-samples.jsonl` 记录整机 CPU 与共享 NAS 的流量、操作数及延迟。常驻服务和 worker 的阶段时长从作业事件单列。生产采用的权限核验沿服务部署入口执行。
 
+### 已复现的金融反例
+
+以下用例随默认 Cargo 测试运行。可在仓库根目录用 `ops/backtest_service/cargo.cmd test --offline --locked --manifest-path rust/backtest-service/Cargo.toml --bin qr-backtest --test aer_ledger_audit_check` 集中运行。
+
+| 输入条件 | 手算预期 | 回归用例 |
+| --- | --- | --- |
+| 趋势持有 5,000 股，每股派 0.5 元，周六付款 | 周五应收 2,500 元，周一现金增加 2,500 元，净值持平，周二不再付款 | `weekend_dividend_becomes_cash_at_the_next_open` |
+| 同一证券同日除息，分别每股派 0.1 和 0.4 元 | 两笔合计 2,500 元，交换输入顺序金额相同。完全重复的条款或除息日才登记的输入被拒绝 | `dividends_with_one_ex_date_preserve_each_entitlement_in_any_order`、`duplicate_dividend_and_ex_date_purchases_cannot_create_entitlements` |
+| ETF 同一开盘先买后卖，多笔卖单竞争隔夜份额 | 当天新买份额锁定。可卖份额随每笔成交扣减，次日可卖余下持仓 | `etf_partial_sales_consume_only_settled_board_lots` |
+| ETF 持 500 份卖 1 份或 150 份；另一个账户拆分后将 150 份全部卖出 | 前两单分别成交 0、100 份，未成交不扣费；拆分零股可随整仓卖出 | `etf_partial_sales_consume_only_settled_board_lots`、`odd_lot_partial_sale_is_blocked_but_a_full_sale_after_a_split_is_allowed` |
+| FIRE、红利形成的卖出目标遇到退市，行情仍有开盘价 | 400 股成交量为零，缺收盘价时市值归零，现金和净值均为 5,994.96 元。独立审核拒绝按残留报价成交的账表 | `delisted_target_sale_cannot_convert_a_stale_open_to_cash` |
+| 退市日及以后仍有 10 元的残留收盘价 | 400 股按零估值，净值为 5,994.96 元，下一交易日 50% 仓位的买单为 200 股 | `delisted_close_cannot_fund_the_next_target` |
+| 同一证券同日有 1.5 倍和 2 倍两条拆股记录 | 回放前拒绝有歧义的输入，单条有效拆股记录可接受 | `ambiguous_same_session_splits_are_rejected_before_replay` |
+| 分红的登记日或除息日在窗口内，却缺少对应交易会话 | 输入被拒绝。单独将付款日设在周末仍可正常结算 | `dividends_require_record_and_ex_sessions_but_allow_weekend_payment` |
+| 拆股生效日在窗口内，却缺少对应交易会话 | 回放前拒绝该事件，避免撤销拆股前订单的同时遗漏份额调整 | `a_split_inside_the_window_requires_an_effective_session` |
+| 红利账户扣税日有正现金，但不足一分钱 | 账户完成回放，当日扣税为零，应付税款 100 元继续结转 | `subcent_cash_carries_deferred_dividend_tax_into_the_next_session` |
+
 2026-11-06基线33文件、5709物理行。当前研究入口为src/quant_research_signal_runtime/workflow.py，经research batch-*公开命令调用。当前回归执行tests/test_*.py。以下历史阶段工具按所属报告的冻结版本与输入恢复，阶段SHA检查对应当次实验。
 
 | 文件 | 分类 | 用途与保留依据 |
