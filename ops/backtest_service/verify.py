@@ -124,7 +124,9 @@ def verified_result(root, response, args, *, live_settings=None):
 
 def verification_summary(manifest):
     qualification = manifest['evaluation'].get('qualification')
-    return {"run_id": manifest["run_id"], "trial_id": manifest["trial_id"], "scope": manifest["environment"],
+    formation = {key: qualification[key] for key in ("formation_authenticated", "limitations")
+                 if isinstance(qualification, dict) and "formation_authenticated" in qualification and key in qualification}
+    return {**formation, "run_id": manifest["run_id"], "trial_id": manifest["trial_id"], "scope": manifest["environment"],
               "build_sha256": manifest["build_sha256"], "artifact": manifest["artifact_ref"],
               "verified_accounts": len(manifest["accounts"]), "qualification": qualification,
               "stress_reference": manifest["evaluation"].get("stress_reference", {"status": "not_recorded"}),

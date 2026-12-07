@@ -91,7 +91,7 @@ def capture_verified_quotes(root, codes, stocks, query):
         list(pool.map(history, sorted(codes)))
 
 
-def load_market(root, codes, stock_codes, events, issues):
+def load_market(root, codes, stock_codes, events, issues, *, opening_clock="legacy_v1"):
     dates = pd.to_datetime(pd.read_parquet(root / "calendar.parquet").cal_date)
     calendar = pd.DatetimeIndex(dates[dates >= pd.Timestamp("2019-11-01")])
     codes = sorted(codes)
@@ -100,6 +100,7 @@ def load_market(root, codes, stock_codes, events, issues):
     susp = pd.read_parquet(root / "suspensions.parquet").query("suspend_type == 'S'").copy()
     susp["trade_date"] = pd.to_datetime(susp.trade_date)
     suspended = set()
+    valuation_halts = set()
     def open_halted(timing):
         if not isinstance(timing, str) or not timing.strip():
             return True
@@ -124,7 +125,7 @@ def load_market(root, codes, stock_codes, events, issues):
         for name in fields:
             arrays[name][:, j] = f[name].astype(float)
         gaps = set(f.index[f.close.isna() | f.volume.fillna(0).eq(0)])
-        suspended.update((d, code) for d in susp.loc[susp.ts_code.eq(code), "trade_date"] if d in gaps)
+        valuation_halts.update((d, code) for d in susp.loc[susp.ts_code.eq(code), "trade_date"] if d in gaps)
     master = pd.concat([pd.read_parquet(root / (key + ".parquet"))[["ts_code", "delist_date"]]
                         for key in ("stock_master", "etf_master")]).dropna()
     delisted = {r.ts_code: pd.Timestamp(r.delist_date) for r in master.itertuples()
@@ -135,7 +136,8 @@ def load_market(root, codes, stock_codes, events, issues):
                                exposure_basis="ownership_at_delisting",
                                error="terminal security disposition requires source"))
     return CashMarket(calendar, codes, set(codes) & stock_codes, arrays, events, issues,
-                      suspended, delisted, {})
+                      suspended if opening_clock == "pre_open_v2" else suspended | valuation_halts,
+                      delisted, {}, opening_clock, suspended, valuation_halts)
 
 
 if __name__ == "__main__":

@@ -24,6 +24,15 @@ pub(crate) fn read(release: &Path, sha: &str) -> Result<(Vec<u8>, Value)> {
     Ok((raw, admission))
 }
 
+pub(crate) fn dividend_source_fields(source: &Value) -> bool {
+    let mut fields = vec!["definition_ref", "freeze_ref", "input_zip_sha256", "packet_sha256"];
+    if let Some(clock) = source.get("opening_clock") {
+        if !matches!(clock.as_str(), Some("legacy_v1" | "pre_open_v2")) { return false; }
+        fields.push("opening_clock");
+    }
+    wire::fields(source, &fields)
+}
+
 fn date(value: &Value) -> Option<NaiveDate> {
     let text = value.as_str()?;
     let date = NaiveDate::parse_from_str(text, "%Y-%m-%d").ok()?;
@@ -42,7 +51,7 @@ pub(crate) fn check(admission: &Value, plan: &Value) -> Result<()> {
             if let Some(source) = admission.get("source_execution") {
                 fields.push("source_execution");
                 let valid = match admission["formation_contract"].as_str() {
-                    Some("dividend_search") => wire::fields(source, &["definition_ref","freeze_ref","input_zip_sha256","packet_sha256"])
+                    Some("dividend_search") => dividend_source_fields(source)
                         && reference(&source["freeze_ref"])
                         && ["input_zip_sha256","packet_sha256"].iter().all(|key| wire::digest(wire::text(source,key))),
                     Some("trend_round") => !(source["schema"] != "trend_round_v1" || source["runtime_ref"] != admission["market_ref"]

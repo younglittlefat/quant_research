@@ -40,7 +40,10 @@ def project(market, targets, *, start, end, capital, cost, delay, policy, divide
     formation = [dict(formation_date=day(row.formation_date), ts_code=row.ts_code,
                       target_weight=row.target_weight, priority=getattr(row, 'priority', None) if dividend else None)
                  for row in targets.itertuples(index=False) if pd.Timestamp(row.formation_date) in allowed]
-    return dict(sessions=[day(value) for value in market.calendar[:end_pos]], codes=list(market.codes),
+    clock = {} if market.opening_clock == "legacy_v1" else dict(
+        opening_clock=market.opening_clock,
+        valuation_halts=sorted((day(date), code) for date, code in market.valuation_halts if date in allowed))
+    return dict(**clock, sessions=[day(value) for value in market.calendar[:end_pos]], codes=list(market.codes),
                 stocks=sorted(market.stocks), quotes=[quotes[i:i+width] for i in range(0, len(quotes), width)],
                 actions=[event(row, ACTION_DATES, ACTION_FIELDS) for row in market.actions],
                 action_issues=[event(row, ISSUE_DATES, ISSUE_FIELDS) for row in market.action_issues],

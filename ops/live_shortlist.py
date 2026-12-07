@@ -113,6 +113,7 @@ def comparison(lane, item, cid, incumbent, window, cash, pair, source, reference
     authenticated = evidence.get('formation_authenticated')
     findings = provenance.get('limitations') or {}
     if (evidence.get('formation_unauthenticated') is True or evidence.get('status') == 'formation_unauthenticated'
+            or 'formation_unauthenticated' in (evidence.get('limitations') or {})
             or 'formation_unauthenticated' in findings):
         authenticated = False
     diagnostics = evidence.get('diagnostics_2020')

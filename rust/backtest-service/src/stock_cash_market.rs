@@ -1,7 +1,7 @@
 //! Input-only projection of admitted mainland cash account source contracts.
 use crate::{
     dividend_definition::{self, RULES as DCS_RULES},
-    stock_cash_account::{Action, Exchange, ExecutionUnits, Input, Issue, Policy, Quote, Target},
+    stock_cash_account::{Action, Exchange, ExecutionClockVersion, ExecutionUnits, Input, Issue, Policy, Quote, Target},
     trend_signal_rolling::rolling_mean,
 };
 use bytes::Bytes;
@@ -243,6 +243,11 @@ struct Market {
     delisted: BTreeMap<String, String>,
     pauses: BTreeMap<String, String>,
 }
+fn plan_clock(execution: &Value) -> Result<ExecutionClockVersion> {
+    execution.get("opening_clock").cloned().map(serde_json::from_value).transpose()
+        .map(|value| value.unwrap_or_default()).map_err(|_| invalid("Unknown execution clock"))
+}
+
 struct AccountTerms {
     start: String,
     end: String,
@@ -310,6 +315,8 @@ impl Market {
             ));
         }
         Ok(Input {
+            opening_clock: ExecutionClockVersion::default(),
+            valuation_halts: Vec::new(),
             sessions: self.sessions,
             codes: self.codes,
             stocks: self.stocks,
@@ -405,6 +412,7 @@ pub struct DcsHistory {
     pub cash_history_start: BTreeMap<String, String>,
 }
 pub struct DcsMarket {
+    clock: ExecutionClockVersion,
     market: Market,
     pub history: DcsHistory,
     pub candidate: String,
@@ -437,7 +445,7 @@ impl DcsMarket {
         }
         let (start, end) = dcs_window(cohort)?;
         let (capital, cost, delay) = dcs_scenario(scenario)?;
-        self.market.clone().account(
+        let mut input = self.market.clone().account(
             executable,
             AccountTerms {
                 start,
@@ -451,15 +459,19 @@ impl DcsMarket {
                 exchange: None,
                 live_cost: false,
             },
-        )
+        )?;
+        input.opening_clock = self.clock;
+        Ok(input)
     }
 }
 
 fn dcs_definition(plan: &Value, raw: &[u8]) -> Result<(String, usize, f64, Map<String, Value>)> {
     let execution = &plan["execution"];
     let templated=execution.get("template_plan_sha256").is_some();
-    if templated { fields(execution, &["definition_ref", "candidate", "sources", "template_plan_sha256"])?; }
-    else { fields(execution, &["definition_ref", "candidate", "sources"])?; }
+    let mut names = vec!["definition_ref", "candidate", "sources"];
+    if templated { names.push("template_plan_sha256"); }
+    if execution.get("opening_clock").is_some() { names.push("opening_clock"); }
+    fields(execution, &names)?;
     let source_ref: SourceRef = serde_json::from_value(execution["definition_ref"].clone())
         .map_err(|error| invalid(error.to_string()))?;
     source_ref.check(raw, "dividend definition")?;
@@ -899,6 +911,7 @@ pub fn load_dcs_market(
         .map(|(code, day)| (code, day.max(coverage).to_string()))
         .collect();
     Ok(DcsMarket {
+        clock: plan_clock(&plan["execution"])?,
         market: Market {
             sessions: all_sessions[start_index..].to_vec(),
             codes: codes.map(str::to_owned).to_vec(),

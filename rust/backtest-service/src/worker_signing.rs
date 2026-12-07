@@ -125,7 +125,7 @@ mod tests {
             assert_eq!(job["plan_sha256"], wire::hash(&plan).unwrap());
             job
         } else {
-            let (job, created) = store.submit("research", &request, &plan).unwrap();
+            let (job, created) = store.submit("research", &request, &plan, None).unwrap();
             assert!(created);
             job
         };

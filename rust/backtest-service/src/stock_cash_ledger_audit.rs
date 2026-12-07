@@ -291,6 +291,7 @@ struct Market<'a> {
     symbols: BTreeMap<&'a str, usize>,
     stocks: BTreeSet<&'a str>,
     suspensions: BTreeSet<(&'a str, &'a str)>,
+    valuation_halts: BTreeSet<(&'a str, &'a str)>,
     formations: BTreeMap<NaiveDate, BTreeMap<usize, FormationTarget>>,
 }
 impl<'a> Market<'a> {
@@ -390,6 +391,7 @@ impl<'a> Market<'a> {
             symbols,
             stocks,
             suspensions,
+            valuation_halts: input.valuation_halts.iter().map(|(d,c)| (d.as_str(), c.as_str())).collect(),
             formations,
         })
     }
@@ -429,6 +431,10 @@ impl<'a> Market<'a> {
     fn is_delisted(&self, index: usize, code: usize) -> bool {
         self.input.delisted.get(&self.input.codes[code]).is_some_and(|end| end <= &self.input.sessions[index])
     }
+    fn sizing_price(&self, index: usize, code: usize) -> Option<f64> {
+        let quote = self.input.quotes[index][code];
+        (if self.input.opening_clock.legacy() { quote.open } else { quote.pre_close }).filter(|p| positive(*p))
+    }
     fn can_fill(&self, index: usize, code: usize, quote: Quote, price: f64) -> bool {
         self.block(index, code, quote, Some(price)).is_none()
     }
@@ -448,7 +454,7 @@ impl<'a> Market<'a> {
         let Some(price) = price.filter(|price| positive(*price)) else {
             return Some("missing_execution_quote");
         };
-        if !quote.volume.is_some_and(positive) {
+        if self.input.opening_clock.legacy() && !quote.volume.is_some_and(positive) {
             return Some("zero_volume");
         }
         if !quote.adv20.is_some_and(positive) {
@@ -481,6 +487,11 @@ impl<'a> Market<'a> {
         }
         let symbol = &self.input.codes[code];
         let day = &self.input.sessions[index];
+        if !self.input.opening_clock.legacy() && self.valuation_halts.contains(&(day.as_str(), symbol.as_str())) {
+            if let Some(price) = self.input.quotes[index][code].open.filter(|p| positive(*p)).or(previous) {
+                return Ok(price);
+            }
+        }
         if let Some(previous) = previous.filter(|_| {
             self.suspended(index, code) || self.input.pauses.get(symbol).is_some_and(|d| d <= day)
         }) {
@@ -1923,7 +1934,7 @@ fn reserve_sales(
     holdings.sort_by(|left, right| right.2.total_cmp(&left.2)
         .then_with(|| market.input.codes[left.0].cmp(&market.input.codes[right.0])));
     for (code, shares, _) in holdings {
-        let Some(open) = market.input.quotes[index][code].open.filter(|price| positive(*price)) else { continue };
+        let Some(open) = market.sizing_price(index, code) else { continue };
         let mut price = open * 0.997;
         if market.input.slippage_bps.is_some() { price *= 1.0 - market.slip(); }
         let (minimum, step, maximum) = normal_lot(&market.input.codes[code]);
@@ -1945,6 +1956,7 @@ fn sizing_plan(
     market: &Market,
     index: usize,
     budget: f64,
+    opening_cash: f64,
     movements: &BTreeMap<usize, InstrumentDay>,
     mut forced_sales: BTreeMap<usize, i64>,
     orders: &[&Row],
@@ -1971,11 +1983,11 @@ fn sizing_plan(
             Some(if target.weight == 0.0 { -old } else { -quantity })
         } else if target.weight == 0.0 {
             Some(-old)
-        } else if let Some(open) = market.input.quotes[index][code]
-            .open
-            .filter(|v| positive(*v))
+        } else if let Some(open) = market.sizing_price(index, code)
         {
-            Some(if cash_only {
+            Some(if cash_only && !market.input.opening_clock.legacy() {
+                target_shares(market, index, code, open, opening_cash)?
+            } else if cash_only {
                 0
             } else {
                 target_shares(market, index, code, open, budget * target.weight)? - old
@@ -2122,7 +2134,7 @@ impl SizingDay<'_> {
     ) -> Result<i64> {
         let code = intent.code;
         let quote = market.input.quotes[index][code];
-        let delta = if intent.cash_only && intent.delta == Some(0) {
+        let delta = if market.input.opening_clock.legacy() && intent.cash_only && intent.delta == Some(0) {
             Some(target_shares(
                 market,
                 index,
@@ -2884,7 +2896,27 @@ fn audit_tables(
             sized_orders += orders.len();
             None
         } else if input.policy == Policy::TaxAware {
-            sizing_skipped_tax_aware_sessions += 1;
+            if !input.opening_clock.legacy() {
+                for row in sized {
+                    let code = market.symbol(row)?;
+                    let old = movement.get(&code).map(|m| count_add(m.before, m.adjustment)).transpose()?.unwrap_or(0);
+                    let weight = row.num("target_weight")?;
+                    let frozen = market.formation(index).and_then(|g| g.get(&code)).map_or(0., |t| t.weight);
+                    if weight != frozen { return Err(quantity_error(&market, index, code, "tax-aware weight differs")); }
+                    let expected = if weight == 0. { Some(-old) } else {
+                        market.sizing_price(index, code).map(|price|
+                            target_shares(&market, index, code, price, previous_nav * weight).map(|n| n - old)
+                        ).transpose()?
+                    };
+                    if expected != row.maybe_int("requested_quantity")? {
+                        return Err(quantity_error(&market, index, code, "tax-aware pre-open quantity differs"));
+                    }
+                }
+                sized_sessions += 1;
+                sized_orders += sized.len();
+            } else {
+                sizing_skipped_tax_aware_sessions += 1;
+            }
             None
         } else {
             sized_sessions += 1;
@@ -2896,6 +2928,7 @@ fn audit_tables(
                 &market,
                 index,
                 (previous_nav - reserve).max(0.0),
+                (cash - reserve - payable).max(0.0),
                 &movement,
                 forced,
                 orders,
@@ -3118,6 +3151,8 @@ fn audit_tables(
                 } else {
                     "explicit orders execute in submission order against the daily opening auction"
                 }
+            } else if !input.opening_clock.legacy() {
+                "pre-open quantities checked; tax-aware strategy selection and unfilled reason text are not audited"
             } else {
                 "ordinary sizing excludes TaxAware and possible withdrawal reserve-liquidation sessions; status and unfilled reason text are not audited"
             },
@@ -3159,6 +3194,52 @@ mod explicit_order_tests {
         let tradable: Input = serde_json::from_value(account).unwrap();
         let wrong = stock_cash_account::replay_formed_orders(&tradable,&orders).unwrap();
         assert!(audit(stock_cash_tables::encode_book(&wrong,true).unwrap()).is_err());
+    }
+
+    #[test]
+    fn u5_pre_open_parallel_world_and_auditor_rejects_open_sized_ledger() {
+        for code in ["600000.SH", "510880.SH", "511010.SH", "513100.SH"] {
+            for opening in [9.6, 10.4] {
+                for volume in [Some(100000.), Some(0.), None] {
+                    let mut source = two_stock_account(10.);
+                    source["codes"][0] = json!(code);
+                    source["stocks"] = if code == "600000.SH" { json!([code]) } else { json!([]) };
+                    source["initial_cash"] = json!(100500.);
+                    source["opening_clock"] = json!("pre_open_v2");
+                    source["targets"] = json!([{"formation_date":"2024-01-02","ts_code":code,"target_weight":0.5}]);
+                    let quote = &mut source["quotes"][1][0];
+                    quote["open"] = json!(opening);
+                    quote["close"] = Value::Null;
+                    quote["volume"] = json!(volume);
+                    quote["adv20"] = json!(100000000.);
+                    source["valuation_halts"] = json!([["2024-01-03",code]]);
+                    let input: Input = serde_json::from_value(source.clone()).unwrap();
+                    let orders = stock_cash_account::form_orders(&input).unwrap();
+                    assert_eq!(orders[0].quantity, 5000);
+                    let book = stock_cash_account::replay_formed_orders(&input, &orders).unwrap();
+                    let rows = serde_json::to_value(&book).unwrap();
+                    assert_eq!(rows["orders"][0]["requested_quantity"], 5000);
+                    assert_eq!(rows["orders"][0]["fill_quantity"], 5000);
+                    let audit = |mut tables: stock_cash_tables::Members| audit_tables(&input, tables.len(),
+                        |name| checked_parquet_rows(name, Bytes::from(tables.remove(name).unwrap()), None),
+                        &|_,_,_|false, None);
+                    audit(stock_cash_tables::encode_book(&book,true).unwrap()).unwrap();
+                    if opening == 10.4 && volume.is_none() {
+                        let mut full = input.clone();
+                        full.targets[0].target_weight = 1.;
+                        let orders = stock_cash_account::form_orders(&full).unwrap();
+                        let book = stock_cash_account::replay_formed_orders(&full, &orders).unwrap();
+                        assert_eq!(orders[0].quantity, 10000);
+                        assert_eq!(serde_json::to_value(book).unwrap()["orders"][0]["fill_quantity"], 9600);
+                    }
+                    source["quotes"][1][0]["pre_close"] = json!(opening);
+                    let wrong: Input = serde_json::from_value(source).unwrap();
+                    let forged = stock_cash_account::replay(&wrong).unwrap();
+                    assert_eq!(audit(stock_cash_tables::encode_book(&forged,true).unwrap()).unwrap_err().code,
+                        "stock_cash_audit_sizing");
+                }
+            }
+        }
     }
 
     fn two_stock_account(second_price: f64) -> Value {

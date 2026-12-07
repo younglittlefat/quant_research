@@ -138,17 +138,20 @@ impl Store {
         self.read(&mut self.connection()?, "run_id=?", (run_id,).into())
     }
 
-    pub fn submit(&self, principal: &str, request: &Value, plan: &Value) -> Result<(Value, bool)> {
+    pub fn submit(&self, principal: &str, request: &Value, plan: &Value, formation: Option<bool>) -> Result<(Value, bool)> {
         let run_id = uuid::Uuid::new_v4().simple().to_string();
         let timestamp = now();
         let key = wire::text(request, "idempotency_key");
         let sha = wire::hash(request)?;
-        let job = json!({
+        let mut job = json!({
             "run_id":run_id,"principal":principal,"trial_id":request["trial_id"],
             "definition_sha256":request["definition_sha256"],"request_sha256":sha,"plan_sha256":wire::hash(plan)?,
             "disclosure":plan["disclosure"],"state":"queued","sequence":0,"created_at":timestamp,
             "updated_at":timestamp,"failure":null,"stage_seconds":null,"attestation":null,"exposed_at":null
         });
+        if let Some(authenticated) = formation {
+            job["formation_authenticated"] = json!(authenticated);
+        }
         let mut conn = self.connection()?;
         let mut tx = conn.start_transaction(TxOpts::default())?;
         tx.exec_drop(
@@ -511,9 +514,14 @@ pub fn status(job: &Value) -> Value {
     } else {
         json!("execution_failed")
     };
-    json!({"run_id":job["run_id"],"trial_id":job["trial_id"],"definition_sha256":job["definition_sha256"],
+    let mut receipt = json!({"run_id":job["run_id"],"trial_id":job["trial_id"],"definition_sha256":job["definition_sha256"],
            "state":job["state"],"created_at":job["created_at"],"updated_at":job["updated_at"],
-           "exposed_at":job["exposed_at"],"failure":failure})
+           "exposed_at":job["exposed_at"],"failure":failure});
+    if let Some(authenticated) = job["formation_authenticated"].as_bool() {
+        let status = crate::worker_orders::formation_status(authenticated);
+        receipt.as_object_mut().unwrap().extend(status.as_object().unwrap().clone());
+    }
+    receipt
 }
 
 #[cfg(test)]

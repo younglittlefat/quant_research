@@ -144,7 +144,11 @@ impl Api {
             // new submission before it can block the queue.  Existing keys
             // above still return their original job without changing history.
             crate::worker::validate_new_plan(&plan, &self.build, &self.release)?;
-            let (job, created) = self.store.submit(principal, &request, &plan)?;
+            let formation = if crate::worker_orders::supports(&plan) {
+                let admission = crate::orders_admission::load(&self.release, &plan)?;
+                Some(crate::worker_orders::formation_authenticated(&plan, admission.as_ref().map(|(_, a)| a)))
+            } else { None };
+            let (job, created) = self.store.submit(principal, &request, &plan, formation)?;
             return Ok((if created { 202 } else { 200 }, queue::status(&job)));
         }
         let tail = target.strip_prefix("/runs/").ok_or_else(unavailable_run)?;
@@ -242,8 +246,14 @@ async fn receive(api: Arc<Api>, request: Request) -> Result<(u16, Value)> {
 }
 
 async fn respond(State(api): State<Arc<Api>>, req: Request) -> Response {
+    let order_submission = req.method() == Method::POST && req.uri().path() == "/order-plans";
     let (status, body) = match receive(api, req).await {
         Ok((status, value)) => (status, value),
+        Err(error) if (order_submission && error.status == 400) || error.code == "invalid_research_order_admission" => {
+            let mut receipt = crate::worker_orders::formation_status(false);
+            receipt["error"] = json!(error.code);
+            (error.status, receipt)
+        }
         Err(error) => (error.status, json!({"error":error.code})),
     };
     let (status, encoded) = match wire::canonical(&body) {

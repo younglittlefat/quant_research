@@ -147,7 +147,11 @@ def _approved_bytes(store, ref):
 
 def approved_roles(archive, plan):
     execution = plan["execution"]
-    exact_fields(execution, ("definition_ref", "freeze_ref", "input_zip_sha256", "packet_sha256"),
+    fields = ["definition_ref", "freeze_ref", "input_zip_sha256", "packet_sha256"]
+    if "opening_clock" in execution:
+        require(execution["opening_clock"] in ("legacy_v1", "pre_open_v2"), "invalid_dividend_opening_clock")
+        fields.append("opening_clock")
+    exact_fields(execution, fields,
                  "invalid_dividend_search_execution")
     definition = validate_definition(parse_json(_approved_bytes(archive, execution["definition_ref"])))
     _approved_bytes(archive, execution["freeze_ref"])
@@ -259,6 +263,8 @@ def prepared_adapter(archive, execution, roles):
     sources = {k: execution[k] for k in ("input_zip_sha256", "packet_sha256")}
     with mixed.inputs(archive, sources, approved=market) as root:
         adapter = DividendIncomeResearch(LANE, Context(root))
+        if "opening_clock" in execution:
+            adapter.market = adapter.market.with_opening_clock(execution["opening_clock"])
         targets, yields = mixed._signals(root, observer)
         require(set(targets.role) == set(roles) and set(targets.ts_code) <= set(adapter.market.codes),
                 "dividend_search_target_universe_differs")

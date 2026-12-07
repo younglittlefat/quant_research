@@ -41,6 +41,7 @@
     "runner.py"
   ],
   "whole_files": [
+    "core/wealth.py",
     "core/aer_evaluation.py",
     "core/cohort_evaluation.py",
     "core/fire_evaluation.py",

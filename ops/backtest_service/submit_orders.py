@@ -38,7 +38,7 @@ def main():
         raise ValueError('Backtest service token is unavailable')
     spec = parse_json(args.spec.read_bytes())
     required = {'trial_id', 'task_id', 'lane', 'accounts'}
-    if not isinstance(spec, dict) or not required <= set(spec) <= required | {'admission_sha256', 'use_admitted_inputs'}:
+    if not isinstance(spec, dict) or not required <= set(spec) <= required | {'admission_sha256', 'use_admitted_inputs', 'opening_clock'}:
         raise ValueError('Specify trial_id, task_id, lane and accounts')
     from contextlib import nullcontext
     register_clock, submit_clock = nullcontext(), nullcontext()
@@ -74,6 +74,11 @@ def register(endpoint, token, spec, spec_path):
     use_admitted_inputs = spec.get('use_admitted_inputs', False)
     if type(use_admitted_inputs) is not bool or use_admitted_inputs and not admission:
         raise ValueError('use_admitted_inputs requires an operator admission')
+    clock = spec.get("opening_clock")
+    if "opening_clock" in spec and clock not in ("legacy_v1", "pre_open_v2"):
+        raise ValueError("Unknown opening clock")
+    if clock and use_admitted_inputs:
+        raise ValueError("Select opening_clock in the frozen account before admission")
     bindings = []
     inputs = {}
     input_names = {}
@@ -108,12 +113,24 @@ def register(endpoint, token, spec, spec_path):
         if input_path not in input_paths:
             raw = input_path.read_bytes()
             content = parse_json(raw)
+            clock_added = False
+            if clock:
+                if content.get("schema") not in (None, "qr-stock-formed-orders-v1"):
+                    raise ValueError("This opening clock applies to the stock cash engine")
+                body = content.get("account", content)
+                if body.get("opening_clock", clock) != clock:
+                    raise ValueError("Opening clock differs from the account")
+                if clock == "pre_open_v2" and "opening_clock" not in body:
+                    body["opening_clock"] = clock
+                    clock_added = True
             digest = sha256(canonical_bytes(content)).hexdigest()
             if digest not in input_names:
                 name = f'input{len(inputs)}'
                 input_names[digest] = name
                 inputs[name] = content
-            input_paths[input_path] = (input_names[digest], sha256(raw).hexdigest())
+            input_paths[input_path] = (input_names[digest], sha256(raw).hexdigest(), clock_added)
+        if input_paths[input_path][2] and (admission or 'input_sha256' in account):
+            raise ValueError("Set opening_clock before freezing input_sha256")
         if 'input_sha256' in account and account['input_sha256'] != input_paths[input_path][1]:
             raise ValueError('input_file differs from the frozen input_sha256')
         binding = {key: account[key] for key in ('role', 'cohort', 'scenario')}
@@ -150,7 +167,9 @@ if __name__ == '__main__':
         main()
     except HTTPError as exc:
         try:
-            message = json.load(exc).get('error', 'service_http_error')
+            receipt = json.load(exc)
+            message = (json.dumps(receipt, ensure_ascii=False) if 'formation_authenticated' in receipt
+                       else receipt.get('error', 'service_http_error'))
         except (ValueError, OSError):
             message = 'service_http_error'
         print(f'Backtest service rejected the order submission: {message}', file=sys.stderr)

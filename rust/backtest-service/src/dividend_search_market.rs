@@ -98,6 +98,27 @@ mod tests {
     }
 }
 
+fn session_halts(timing: Option<&str>, quote: &Quote) -> (bool, bool) {
+    let opening = opening_suspension(timing);
+    let missing_bar = quote.close.is_none() || quote.volume.is_none_or(|volume| volume == 0.);
+    (opening, missing_bar)
+}
+
+#[cfg(test)]
+mod halt_tests {
+    use super::*;
+    #[test]
+    fn afternoon_halt_is_never_an_opening_halt() {
+        let mut quote = empty_quote();
+        quote.open = Some(10.4);
+        for volume in [Some(100.), Some(0.), None] {
+            quote.volume = volume;
+            assert_eq!(session_halts(Some("13:00-15:00"), &quote), (false, true));
+            assert_eq!(session_halts(Some("09:00-15:00"), &quote), (true, true));
+        }
+    }
+}
+
 fn value_date(value: &Value) -> Result<String> { Ok(day(value)?.to_string()) }
 fn normalized_event(mut row: Value) -> Result<Value> {
     for name in ["record_date","ex_date","pay_date","pay_session","share_available_date"] {
@@ -158,7 +179,11 @@ fn source_actions(events: Value, notices: Value, wanted: &BTreeSet<String>) -> R
 
 /// Market facts for the union of role instruments. The approved input ZIP is
 /// hashed as a whole and each used member is also checked against its packet.
-pub struct DividendSearchMarket { market: Market, source_sha: String, packet_sha: String }
+pub struct DividendSearchMarket {
+    market: Market, source_sha: String, packet_sha: String,
+    opening_halts: BTreeSet<(String, String)>,
+    valuation_halts: BTreeSet<(String, String)>,
+}
 
 pub fn load_dividend_search_market(raw: &[u8], wanted: &BTreeSet<String>) -> Result<DividendSearchMarket> {
     if digest(raw)!=SOURCE || wanted.is_empty() {return Err(invalid("Unapproved dividend market source"));}
@@ -225,14 +250,18 @@ pub fn load_dividend_search_market(raw: &[u8], wanted: &BTreeSet<String>) -> Res
             Ok(())
         })?;
     }
-    let mut suspensions=BTreeSet::new();
+    let mut opening_halts=BTreeSet::new();
+    let mut valuation_halts=BTreeSet::new();
     read_rows(&source_member(&mut archive,&manifest,"input/suspensions.parquet")?,|row| {
         if text(&row,"suspend_type")?!="S" {return Ok(());}
         let code=text(&row,"ts_code")?;let date=parquet_date(&row,"trade_date")?.to_string();
         if let (Some(&i),Some(&j))=(day_index.get(date.as_str()),code_index.get(code)) {
-            if opening_suspension(optional_text(&row,"suspend_timing")?) || quotes[i][j].close.is_none()
-                || quotes[i][j].volume.is_none_or(|volume|volume==0.0) {
-                suspensions.insert((date,code.to_owned()));
+            let (at_open, missing_bar) = session_halts(optional_text(&row,"suspend_timing")?, &quotes[i][j]);
+            if at_open {
+                opening_halts.insert((date.clone(),code.to_owned()));
+            }
+            if missing_bar {
+                valuation_halts.insert((date,code.to_owned()));
             }
         }
         Ok(())
@@ -267,13 +296,16 @@ pub fn load_dividend_search_market(raw: &[u8], wanted: &BTreeSet<String>) -> Res
         }
     }
     Ok(DividendSearchMarket {market:Market {sessions,codes,stocks,quotes,actions,issues,
-        suspensions:suspensions.into_iter().collect(),delisted,pauses:BTreeMap::new()},
+        suspensions:Vec::new(),delisted,pauses:BTreeMap::new()},
+        opening_halts,valuation_halts,
         source_sha:SOURCE.into(),packet_sha:PACKET.into()})
 }
 
 fn contract(plan: &Value, definition: &[u8], freeze: &[u8]) -> Result<Vec<String>> {
     let x=&plan["execution"];
-    fields(x,&["definition_ref","freeze_ref","input_zip_sha256","packet_sha256"])?;
+    let mut names = vec!["definition_ref","freeze_ref","input_zip_sha256","packet_sha256"];
+    if x.get("opening_clock").is_some() { names.push("opening_clock"); }
+    fields(x,&names)?;
     let def:SourceRef=serde_json::from_value(x["definition_ref"].clone()).map_err(|e|invalid(e.to_string()))?;
     let frozen:SourceRef=serde_json::from_value(x["freeze_ref"].clone()).map_err(|e|invalid(e.to_string()))?;
     def.check(definition,"dividend search definition")?;frozen.check(freeze,"dividend search freeze")?;
@@ -330,7 +362,10 @@ impl DividendSearchMarket {
         let quotes=self.market.quotes.iter().map(|row|indices.iter().map(|i|row[*i]).collect()).collect();
         let actions=self.market.actions.iter().filter(|row|wanted.contains(&row.ts_code)).cloned().collect();
         let issues=self.market.issues.iter().filter(|row|wanted.contains(&row.ts_code)).cloned().collect();
-        let suspensions=self.market.suspensions.iter().filter(|(_,code)|wanted.contains(code)).cloned().collect();
+        let clock = plan_clock(&plan["execution"])?;
+        let mut halts = self.opening_halts.clone();
+        if clock.legacy() { halts.extend(self.valuation_halts.iter().cloned()); }
+        let suspensions=halts.into_iter().filter(|(_,code)|wanted.contains(code)).collect();
         let delisted=self.market.delisted.iter().filter(|(code,_)|wanted.contains(*code))
             .map(|(key,value)|(key.clone(),value.clone())).collect();
         let market=Market {sessions:self.market.sessions.clone(),codes,stocks,quotes,actions,issues,suspensions,
@@ -340,8 +375,13 @@ impl DividendSearchMarket {
                     .ok_or_else(||invalid("Unknown dividend search cohort"))?;
                 (format!("{year}-01-01"),if year==2026 {"2026-11-30".to_owned()} else {format!("{year}-12-31")})};
         let (capital,cost,delay)=dcs_scenario(scenario)?;
-        market.account(targets,AccountTerms {start,end,capital,cost,delay,
+        let mut input = market.account(targets,AccountTerms {start,end,capital,cost,delay,
             policy:if role=="base" {Policy::CoreCash} else {Policy::Formation},
-            withdrawal:false,mixed:true,exchange:None,live_cost:false})
+            withdrawal:false,mixed:true,exchange:None,live_cost:false})?;
+        input.opening_clock = clock;
+        if !clock.legacy() {
+            input.valuation_halts = self.valuation_halts.iter().filter(|(_,c)| wanted.contains(c)).cloned().collect();
+        }
+        Ok(input)
     }
 }

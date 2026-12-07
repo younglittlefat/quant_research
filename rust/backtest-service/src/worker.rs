@@ -255,15 +255,15 @@ mod tests {
         let plan = json!({"disclosure":"owner"});
         let first = request("first");
         let submissions = std::thread::scope(|scope| {
-            let handles: Vec<_> = (0..4).map(|_| scope.spawn(|| store.submit("research",&first,&plan).unwrap())).collect();
+            let handles: Vec<_> = (0..4).map(|_| scope.spawn(|| store.submit("research",&first,&plan, None).unwrap())).collect();
             handles.into_iter().map(|handle|handle.join().unwrap()).collect::<Vec<_>>()
         });
         assert_eq!(submissions.iter().filter(|(_,created)| *created).count(),1);
         assert!(submissions.iter().all(|(job,_)| job == &submissions[0].0));
         let mut conflict = first.clone();
         conflict["trial_id"] = json!("different");
-        assert_eq!(store.submit("research",&conflict,&plan).unwrap_err().code, "idempotency_conflict");
-        store.submit("research",&request("second"),&plan).unwrap();
+        assert_eq!(store.submit("research",&conflict,&plan, None).unwrap_err().code, "idempotency_conflict");
+        store.submit("research",&request("second"),&plan, None).unwrap();
         {
             let mut queue = store.worker().unwrap().unwrap();
             assert!(store.worker().unwrap().is_none());
@@ -287,7 +287,7 @@ mod tests {
             assert!(failed["attestation"].is_null() && failed["exposed_at"].is_null());
             assert_eq!(failed["sequence"].as_u64(),Some(3));
             assert!(store.result(wire::text(&failed,"run_id"),"research").is_err());
-            let (third,_) = store.submit("research",&request("third"),&plan).unwrap();
+            let (third,_) = store.submit("research",&request("third"),&plan, None).unwrap();
             let claimed = queue.claim_new(&"b".repeat(64),&third).unwrap().unwrap();
             let verifying = queue.transition(&claimed,"verifying",None,None).unwrap();
             let sealing = queue.transition(&verifying,"sealing",None,None).unwrap();

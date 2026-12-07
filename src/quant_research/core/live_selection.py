@@ -29,7 +29,7 @@ def nomination_decision(candidate, incumbent):
 
 
 def nomination_decision_v2(candidate, incumbent, *, noise_margin=None, stress_checks=None,
-                           formation_authenticated=True, diagnostics_2020=None):
+                           formation_authenticated=None, diagnostics_2020=None, receipt=None):
     """Apply A+C to a standard continuous-account pair.
 
     Stress cells cost_2x and delay_1d each contain candidate and control metrics.
@@ -44,6 +44,14 @@ def nomination_decision_v2(candidate, incumbent, *, noise_margin=None, stress_ch
         reasons.append('return_not_higher')
     if drawdown < 0:
         reasons.append('deeper_drawdown')
+    if receipt:
+        qualification = receipt.get('qualification') or receipt.get('evaluation', {}).get('qualification') or {}
+        if formation_authenticated is None:
+            formation_authenticated = qualification.get('formation_authenticated', receipt.get('formation_authenticated'))
+        if any(source.get('formation_authenticated') is False
+               or 'formation_unauthenticated' in (source.get('limitations') or {})
+               for source in (receipt, qualification)):
+            formation_authenticated = False
     if formation_authenticated is not True:
         reasons.append('formation_unauthenticated' if formation_authenticated is False else 'formation_unverified')
 

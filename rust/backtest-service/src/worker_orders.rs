@@ -133,10 +133,31 @@ pub(crate) fn valid_binding(value: &Value) -> bool {
         _ => false,
     }
 }
-fn qualification() -> Value {
-    json!({"schema":"qr-backtest-qualification-v1","basis":"strategy_declared_orders",
+pub(crate) fn formation_authenticated(plan: &Value, admission: Option<&Value>) -> bool {
+    // Admission bytes come from the operator registry. Both input and order refs
+    // (and every account axis) must agree with that immutable formation.
+    admission.is_some_and(|approved|
+        approved["schema"] == "qr-research-order-admission-v2"
+        && approved["formation_contract"].is_string()
+        && approved["formation_contract"] == plan["execution"]["formation_contract"]
+        && approved["accounts"] == plan["execution"]["accounts"])
+}
+
+pub(crate) fn formation_status(authenticated: bool) -> Value {
+    let mut status = json!({"formation_authenticated":authenticated});
+    if !authenticated {
+        status["limitations"] = json!({"formation_unauthenticated":{
+            "status":"confirmed","reason":"No matching service-formed inputs and orders."}});
+    }
+    status
+}
+
+fn qualification(status: &Value) -> Value {
+    let mut value = json!({"schema":"qr-backtest-qualification-v1","basis":"strategy_declared_orders",
         "production_adoption_certified":false,"live_opening_tradability_certified":false,
-        "market_data_provenance_certified":false})
+        "market_data_provenance_certified":false});
+    value.as_object_mut().unwrap().extend(status.as_object().unwrap().clone());
+    value
 }
 
 pub(crate) fn supports(plan: &Value) -> bool {
@@ -256,7 +277,7 @@ fn require_formation_schema(plan: &Value, proof: Option<&Value>) -> Result<()> {
     let compatible = match plan["execution"]["formation_contract"].as_str() {
         Some("dividend_search") => {
             let contract = &details["source_contract"];
-            wire::fields(contract, &["definition_ref","freeze_ref","input_zip_sha256","packet_sha256"])
+            orders_admission::dividend_source_fields(contract)
                 && ["definition_ref","freeze_ref"].iter().all(|key| orders_admission::reference(&contract[*key]))
                 && ["input_zip_sha256","packet_sha256"].iter().all(|key|wire::digest(wire::text(contract,key)))
         }
@@ -323,7 +344,8 @@ fn prepare(plan: &Value, release: &Path, audit_evidence: bool) -> Result<Prepare
         let contract = &formation.as_ref().ok_or_else(invalid)?["details"]["source_contract"];
         let declaration = &admission.as_ref().ok_or_else(invalid)?.1;
         let market = wire::parse(admission_files.get("market_ref.json").ok_or_else(invalid)?)?;
-        if contract["definition_ref"] != declaration["strategy_ref"] ||
+        if declaration.get("source_execution").is_some_and(|source| source != contract)
+            || contract["definition_ref"] != declaration["strategy_ref"] ||
             ["input_zip_sha256","packet_sha256"].iter().any(|key| market[*key] != contract[*key]) {
             return Err(Error::bad("dividend_order_formation_source_differs"));
         }
@@ -463,6 +485,11 @@ fn for_each_account(&self, plan: &Value, mut visit: impl FnMut(Account, &Value) 
             }
         }
         if let OrderInput::FormedStock(input) = input.as_ref() {
+            if let Some(clock) = plan["execution"]["source_execution"].get("opening_clock") {
+                if serde_json::to_value(input.opening_clock).map_err(|_| invalid())? != *clock {
+                    return Err(Error::bad("dividend_order_formation_source_differs"));
+                }
+            }
             let scenario = crate::stock_order_formation::formed_scenario(wire::text(plan, "lane"), input)
                 .ok_or_else(invalid)?;
             if formation.as_ref().is_none_or(|proof| proof["schema"] != "qr-order-stock-formation-v1")
@@ -802,8 +829,10 @@ pub(crate) fn audit(packet: &Value, release: &Path, source: &Path, destination: 
             "tables":refs.keys().collect::<Vec<_>>() }));
         Ok(())
     })?;
+    let admitted = prepared.admission_files.get("admission.json").map(|raw| wire::parse(raw)).transpose()?;
+    let status = formation_status(formation_authenticated(plan, admitted.as_ref()));
     let mut report = json!({"audit_version":AUDIT,"accounts":signed,"account_audits":audits,
-        "evaluation":{"scope":"strategy_orders_engineering","qualification":qualification(),
+        "evaluation":{"scope":"strategy_orders_engineering","qualification":qualification(&status),
             "stress_reference":{"schema":"qr-advisory-stress-v1","purpose":"research_reference_only",
                 "status":"unavailable","reason":"This order-stream interface does not calculate advisory stress assessments."}}});
     if !research_refs.is_empty() {
@@ -993,7 +1022,7 @@ pub(crate) fn check_delivery(plan: &Value, report: &Value, files: &Value) -> Res
     }
     if !supports(plan) || report["audit_version"] != if trend { TREND_COST_AUDIT } else { AUDIT }
         || report["evaluation"]["scope"] != if trend { "trend_following_round" } else { "strategy_orders_engineering" }
-        || report["evaluation"]["qualification"] != qualification()
+        || report["evaluation"]["qualification"] != qualification(&formation_status(admitted.is_some() && plan["execution"]["formation_contract"].is_string()))
         || files.as_object().is_none_or(|m|m.keys().ne(names.iter())) { return Err(invalid()); }
     Ok(())
 }
@@ -1017,6 +1046,22 @@ fn trend_rates(report: &Value) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn u14_manual_or_mutated_orders_marked_formation_unauthenticated() {
+        let row = json!({"orders_ref":{"sha256":"a".repeat(64),"bytes":12},
+                         "input_ref":{"sha256":"b".repeat(64),"bytes":50}});
+        let plan = json!({"execution":{"formation_contract":"dividend_search","accounts":[row]}});
+        let proof = json!({"schema":"qr-research-order-admission-v2","formation_contract":"dividend_search","accounts":[row]});
+        assert!(formation_authenticated(&plan, Some(&proof)));
+        let mut modified = plan.clone();
+        modified["execution"]["accounts"][0]["orders_ref"]["sha256"] = json!(wire::hash(&json!([{"quantity":101}])).unwrap());
+        for authenticated in [formation_authenticated(&modified, Some(&proof)), formation_authenticated(&plan, None)] {
+            let metadata = crate::queue::status(&json!({"formation_authenticated":authenticated}));
+            assert_eq!(metadata["formation_authenticated"], false);
+            assert_eq!(metadata["limitations"]["formation_unauthenticated"]["status"], "confirmed");
+        }
+    }
 
     #[test]
     fn trend_order_aliases_share_one_audited_book_and_keep_every_role() {
@@ -1117,6 +1162,10 @@ mod tests {
         };
         let plan = make_plan(&bindings, &formation);
         let origin = preflight(&plan, &release).unwrap();
+        let mut changed = plan.clone();
+        changed["execution"]["accounts"][0]["orders_ref"] = put(&json!([{"trade_date":days[1],
+            "ts_code":symbol,"side":"buy","quantity":101,"price":{"rule":"market_open"}}]));
+        assert_eq!(orders_admission::load(&release, &changed).unwrap_err().code, "invalid_research_order_admission");
         for damage_receipt in [true, false] {
             let work = root.join(format!("audit-{damage_receipt}"));
             let source = work.join("accounts");
@@ -1139,6 +1188,7 @@ mod tests {
             }
             let (report, files) = audited.unwrap();
             check_delivery(&plan, &report, &files).unwrap();
+            assert_eq!(report["evaluation"]["qualification"]["formation_authenticated"], true);
             assert_eq!(report["accounts"].as_array().unwrap().len(), 9);
             assert_eq!(report["account_audits"].as_array().unwrap().len(), 9);
             assert_eq!(report["evaluation"]["activity"].as_object().unwrap().len(), 9);
@@ -1303,6 +1353,25 @@ mod tests {
             "definition_sha256":"a".repeat(64),"plan_revision":"b".repeat(64),"build_sha256":"c".repeat(64),
             "principals":["research"],"runner":"historical","execution":{"schema":SCHEMA,"accounts":bindings},
             "accounts":roles,"disclosure":"owner"});
+        // A raw submit can execute a modified request for engineering inspection.
+        // Its independently reconciled ledger still carries the formation limitation.
+        let mut manual = plan.clone();
+        let mut binding = bindings[0].clone();
+        let raw = read_object(&archive, &binding["orders_ref"]).unwrap();
+        let mut changed_orders = wire::parse(&raw).unwrap();
+        changed_orders[0]["quantity"] = json!(changed_orders[0]["quantity"].as_i64().unwrap() + 100);
+        binding["orders_ref"] = put(changed_orders);
+        manual["execution"]["accounts"] = json!([binding]);
+        manual["accounts"] = json!([roles[0]]);
+        let manual_dir = root.join("manual");
+        fs::create_dir(&manual_dir).unwrap();
+        let manual_origin = preflight(&manual, &release).unwrap();
+        let manual_replay = replay(&manual, &release, &manual_origin, &manual_dir).unwrap();
+        let packet = json!({"plan":manual,"origin":manual_origin,"replay_receipt":manual_replay});
+        let (report, files) = audit(&packet, &release, &manual_dir, &manual_dir).unwrap();
+        check_delivery(&manual, &report, &files).unwrap();
+        assert_eq!(report["evaluation"]["qualification"]["formation_authenticated"], false);
+        assert_eq!(report["evaluation"]["qualification"]["limitations"]["formation_unauthenticated"]["status"], "confirmed");
         let admission = json!({"schema":"qr-research-order-admission-v1","trial_id":plan["trial_id"],"task_id":plan["task_id"],
             "lane":plan["lane"],"principal":"research","build_sha256":plan["build_sha256"],"accounts":bindings,
             "strategy_ref":put(json!({"fixture":"strategy"})),"market_ref":put(json!({"fixture":"market"})),
@@ -1382,6 +1451,7 @@ mod tests {
         assert!(!Arc::ptr_eq(&one.1, &two.1) && one.0 == two.0 && full_cache.entries.is_empty());
         let packet = json!({"plan":plan,"origin":origin,"replay_receipt":receipt,"replay_files":worker::evidence_files(&source).unwrap()});
         let (report,files) = audit(&packet,&release,&source,&source).unwrap();
+        assert_eq!(report["evaluation"]["qualification"]["limitations"]["formation_unauthenticated"]["status"], "confirmed");
         assert_eq!(report["accounts"].as_array().unwrap().len(),4);
         assert!(!source.join("inputs").exists());
         assert!(destination.read_dir().unwrap().next().is_none());

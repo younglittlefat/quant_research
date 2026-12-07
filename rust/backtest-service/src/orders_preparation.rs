@@ -227,8 +227,13 @@ impl Service {
             published?;
             removed.map_err(|_| Error::unavailable())?;
         }
-        Ok(json!({"trial_id":value["trial_id"],"definition_sha256":value["definition_sha256"],
-            "plan_revision":value["plan_revision"],"accounts":value["accounts"]}))
+        let mut receipt = worker_orders::formation_status(value["execution"]["formation_contract"].is_string()
+            && value["execution"]["admission_ref"].is_object());
+        receipt["trial_id"] = value["trial_id"].clone();
+        receipt["definition_sha256"] = value["definition_sha256"].clone();
+        receipt["plan_revision"] = value["plan_revision"].clone();
+        receipt["accounts"] = value["accounts"].clone();
+        Ok(receipt)
     }
 }
 

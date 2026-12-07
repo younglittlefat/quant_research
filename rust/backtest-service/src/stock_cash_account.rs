@@ -48,6 +48,10 @@ fn date(value: &str) -> Result<NaiveDate> {
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Input {
+    #[serde(default, skip_serializing_if = "ExecutionClockVersion::legacy")]
+    pub opening_clock: ExecutionClockVersion,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub valuation_halts: Vec<(String, String)>,
     pub sessions: Vec<String>,
     pub codes: Vec<String>,
     pub stocks: Vec<String>,
@@ -79,6 +83,33 @@ pub struct Input {
 #[serde(rename_all = "snake_case")]
 pub enum ExecutionUnits {
     AShareBoardV1,
+}
+
+#[derive(Clone, Copy, Default, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExecutionClockVersion {
+    #[default]
+    LegacyV1,
+    PreOpenV2,
+}
+
+impl ExecutionClockVersion {
+    pub(crate) fn legacy(&self) -> bool { *self == Self::LegacyV1 }
+}
+
+struct PreOpenView {
+    pre_close: Option<f64>,
+    allocation: f64,
+    held: i64,
+    units: Units,
+}
+
+impl PreOpenView {
+    fn target_delta(&self, costs: Costs, day: NaiveDate, stock: bool) -> Result<Option<i64>> {
+        self.pre_close.filter(|p| positive(*p)).map(|p|
+            costs.target(day, stock, self.units, p, self.allocation).map(|target| target - self.held)
+        ).transpose()
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Deserialize, Serialize)]
@@ -593,6 +624,8 @@ struct CalendarEvents {
 }
 
 struct Prepared<'a> {
+    clock: ExecutionClockVersion,
+    valuation_halts: BTreeSet<(usize, usize)>,
     days: Vec<NaiveDate>,
     code_ids: BTreeMap<&'a str, usize>,
     stocks: Vec<bool>,
@@ -885,7 +918,13 @@ impl<'a> Prepared<'a> {
                 reverse_ratio,
             });
         }
+        let valuation_halts = input.valuation_halts.iter().map(|(day, code)| Ok((
+            calendar_member(&input.sessions, day).map_err(|_| invalid("Invalid valuation halt session"))?,
+            calendar_instrument(&code_ids, code)?,
+        ))).collect::<Result<_>>()?;
         Ok(Self {
+            clock: input.opening_clock,
+            valuation_halts,
             days,
             code_ids,
             stocks,
@@ -1184,7 +1223,7 @@ impl Prepared<'_> {
         let Some(open) = quote.open.filter(|price| positive(*price)) else {
             return "missing_execution_quote";
         };
-        if !quote.volume.is_some_and(positive) {
+        if self.clock.legacy() && !quote.volume.is_some_and(positive) {
             return "zero_volume";
         }
         if !quote.adv20.is_some_and(positive) {
@@ -1214,14 +1253,19 @@ impl Prepared<'_> {
         index: usize,
         code: usize,
         symbol: &str,
-        raw: Option<f64>,
+        quote: Quote,
         previous: Option<f64>,
     ) -> Result<f64> {
         if self.is_delisted(index, code) {
             return Ok(0.0);
         }
-        if let Some(price) = raw.filter(|price| positive(*price)) {
+        if let Some(price) = quote.close.filter(|price| positive(*price)) {
             return Ok(price);
+        }
+        if !self.clock.legacy() && self.valuation_halts.contains(&(index, code)) {
+            if let Some(price) = quote.open.filter(|p| positive(*p)).or(previous) {
+                return Ok(price);
+            }
         }
         let day = self.days[index];
         if let Some(price) = previous {
@@ -1331,9 +1375,8 @@ impl Costs {
 
     fn target(
         self,
-        market: &Prepared<'_>,
-        index: usize,
-        code: usize,
+        day: NaiveDate,
+        stock: bool,
         units: Units,
         price: f64,
         allocation: f64,
@@ -1345,7 +1388,7 @@ impl Costs {
         let price = price * (1.0 + self.slippage);
         while target > 0 {
             let notional = target as f64 * price;
-            if notional + self.fee(notional, market.days[index], market.stocks[code], false)
+            if notional + self.fee(notional, day, stock, false)
                 <= allocation + 1e-8
             {
                 return Ok(target);
@@ -2062,8 +2105,8 @@ fn replay_account<'a>(
                         .then_with(|| input.codes[a.0].cmp(&input.codes[b.0]))
                 });
                 for (code, shares, _) in inventory {
-                    let Some(open) = input.quotes[index][code]
-                        .open
+                    let quote = input.quotes[index][code];
+                    let Some(open) = (if input.opening_clock.legacy() { quote.open } else { quote.pre_close })
                         .filter(|price| positive(*price))
                     else {
                         continue;
@@ -2123,15 +2166,23 @@ fn replay_account<'a>(
                 Some(-old.min(sale))
             } else if request.weight == Some(0.0) {
                 Some(-old)
+            } else if !input.opening_clock.legacy() {
+                let cash_only = request.invest_cash;
+                PreOpenView {
+                    pre_close: quote.pre_close,
+                    allocation: if cash_only { (cash - reserve - cents_value(tax_book.payable)).max(0.0) }
+                        else { investable * request.weight.unwrap() },
+                    held: if cash_only { 0 } else { old },
+                    units,
+                }.target_delta(costs, day, market.stocks[code])?
             } else if let Some(price) = quote.open.filter(|price| positive(*price)) {
                 if request.invest_cash {
                     Some(0)
                 } else {
                     Some(
                         costs.target(
-                            &market,
-                            index,
-                            code,
+                            day,
+                            market.stocks[code],
                             units,
                             price,
                             investable * request.weight.unwrap(),
@@ -2160,11 +2211,10 @@ fn replay_account<'a>(
             let symbol = input.codes[code].as_str();
             let stock = market.stocks[code];
             let available_cash = (cash - reserve - cents_value(tax_book.payable)).max(0.0);
-            if delta == Some(0) && request.invest_cash {
+            if input.opening_clock.legacy() && delta == Some(0) && request.invest_cash {
                 delta = Some(costs.target(
-                    &market,
-                    index,
-                    code,
+                    day,
+                    stock,
                     units,
                     quote.open.unwrap(),
                     available_cash,
@@ -2557,7 +2607,7 @@ fn replay_account<'a>(
             {
                 0.0
             } else if current != 0 || before != 0 {
-                market.mark(index, code, &input.codes[code], quote.close, previous_mark)?
+                market.mark(index, code, &input.codes[code], quote, previous_mark)?
             } else {
                 0.0
             };

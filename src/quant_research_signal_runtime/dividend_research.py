@@ -205,7 +205,9 @@ def role_market(full, wanted):
         [e for e in full.actions if e["ts_code"] in wanted],
         [e for e in full.action_issues if e["ts_code"] in wanted],
         {(d,c) for d,c in full.suspensions if c in wanted},
-        {c:d for c,d in full.delisted.items() if c in wanted}, {})
+        {c:d for c,d in full.delisted.items() if c in wanted}, {}, full.opening_clock,
+        None if full.opening_halts is None else {(d,c) for d,c in full.opening_halts if c in wanted},
+        {(d,c) for d,c in full.valuation_halts if c in wanted})
 
 
 def summarize(tables, initial):

@@ -1,12 +1,17 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 import pandas as pd
 
 from quant_research.core.experiment import EvidenceError
 from quant_research.core.admission import DecisionClock
+
+
+@dataclass(frozen=True, slots=True)
+class PreOpenQuote:
+    pre_close: float
 
 
 @dataclass
@@ -21,8 +26,13 @@ class CashMarket:
     suspensions: set[tuple]
     delisted: dict
     pauses: dict
+    opening_clock: str = "legacy_v1"
+    opening_halts: set | None = None
+    valuation_halts: set = field(default_factory=set)
 
     def __post_init__(self):
+        if self.opening_clock not in ("legacy_v1", "pre_open_v2"):
+            raise ValueError("Unknown opening clock")
         if self.calendar.has_duplicates or not self.calendar.is_monotonic_increasing:
             raise EvidenceError("source", "invalid market calendar")
         if len(self.codes) != len(set(self.codes)):
@@ -41,6 +51,16 @@ class CashMarket:
         index = self.day_index[pd.Timestamp(day)]-delay
         return self.calendar[index] if index >= 0 else pd.Timestamp.min
 
+    def with_opening_clock(self, clock):
+        if clock == self.opening_clock:
+            return self
+        opening = self.suspensions if self.opening_halts is None else self.opening_halts
+        halted = opening if clock == "pre_open_v2" else opening | self.valuation_halts
+        return replace(self, opening_clock=clock, suspensions=halted)
+
+    def pre_open_quote(self, day, code):
+        return PreOpenQuote(self.arrays["pre_close"][self.day_index[day], self.code_index[code]])
+
     def quote(self, day, code):
         i, j = self.day_index[pd.Timestamp(day)], self.code_index[code]
         return {name: values[i, j] for name, values in self.arrays.items()}
@@ -50,7 +70,7 @@ class CashMarket:
             return "suspended"
         if not np.isfinite(quote["open"]) or quote["open"] <= 0:
             return "missing_execution_quote"
-        if not np.isfinite(quote["volume"]) or quote["volume"] <= 0:
+        if self.opening_clock == "legacy_v1" and (not np.isfinite(quote["volume"]) or quote["volume"] <= 0):
             return "zero_volume"
         if not np.isfinite(quote["adv20"]) or quote["adv20"] <= 0:
             return "missing_prior_liquidity"
@@ -75,6 +95,12 @@ class CashMarket:
             return price
         if code in self.delisted and day >= self.delisted[code]:
             return 0.
+        if self.opening_clock == "pre_open_v2" and (day, code) in self.valuation_halts:
+            opening = self.arrays["open"][self.day_index[day], self.code_index[code]]
+            if np.isfinite(opening) and opening > 0:
+                return opening
+            if code in last_marks:
+                return last_marks[code]
         if ((day, code) in self.suspensions or (code in self.pauses and day >= self.pauses[code])) and code in last_marks:
             return last_marks[code]
         raise EvidenceError("valuation", "unexplained held quote gap", day=str(day), instrument=code)

@@ -19,6 +19,8 @@ import pandas as pd
 from quant_research.markets.execution_policy import (ExecutionPolicyConfig, _history_row_is_deferred,
     _history_row_is_executed, _normalize_action, _normalize_order, _normalize_symbol, _row_date,
     _row_shares, apply_daily_signal_execution_policy, build_execution_policy_history_entries)
+from quant_research.core.experiment import EvidenceError
+from quant_research.markets.book import PreOpenQuote
 from quant_research.markets.trading_units import LEGACY, units, target_quantity, buy_quantity, sale_quantity
 from quant_research.markets.share_exchange import ShareExchangeState, StockShareExchange601989, LEDGER_COLUMNS
 from quant_research.markets.dividend_income import (
@@ -165,10 +167,33 @@ class _Books(dict):
         return {code: self.totals[code] for code in sorted(self.positive, key=self.rank.__getitem__)}
 
 
+def audit_pre_open_quantity(requested, view: PreOpenQuote, *, allocation, held, day, code, stock,
+                           execution_units=LEGACY, slippage=0., cost_multiple=1., statutory_fixed=False):
+    """Recompute a target-weight request from its pre-open budget and board rules."""
+    price = view.pre_close
+    expected = None
+    if allocation == 0:
+        expected = -held
+    elif np.isfinite(price) and price > 0:
+        minimum, step, _ = units(code, execution_units)
+        low, high = 0, math.floor(allocation / price / step)
+        while low < high:
+            mid = (low + high + 1) // 2
+            value = mid * step * (price * (1 + slippage))
+            fee = transaction_cost(value, day, stock, False, cost_multiple, statutory_fixed=statutory_fixed)
+            if value + fee <= allocation + 1e-8:
+                low = mid
+            else:
+                high = mid - 1
+        expected = (low * step if low * step >= minimum else 0) - held
+    if not ((expected is None and pd.isna(requested)) or requested == expected):
+        raise EvidenceError("accounting", "pre_open_quantity", expected=expected, requested=requested)
+
+
 def replay(market, policy, *, initial_cash=50000., start="20190102", end="20251231",
            cost_multiple=1., withdrawal=False, delay=1, execution_units=LEGACY,
            liquidity_mode="adv20_1pct", share_exchange=None, dividend_income=False, dividend_schedule=None,
-           execution_fault=None, slippage_bps=None, statutory_fixed=False):
+           execution_fault=None, slippage_bps=None, statutory_fixed=False, opening_clock=None):
     """Replay day-net targets and record every requested order.
 
     The mixed dividend account uses record-close tax lots and distinct ex,
@@ -176,6 +201,9 @@ def replay(market, policy, *, initial_cash=50000., start="20190102", end="202512
     requests_with_account(formation, day, observation) sees the exact
     formation-close account state, including when delay exceeds one session.
     """
+    if opening_clock is not None:
+        market = market.with_opening_clock(opening_clock)
+    pre_open = getattr(market, "opening_clock", "legacy_v1") == "pre_open_v2"
     if dividend_income and (share_exchange is not None or type(delay) is not int or delay < 1):
         raise ValueError("Mixed dividend accounting requires a positive session delay and resolved share actions")
     if slippage_bps is not None and (type(slippage_bps) not in (int, float) or not 0 <= slippage_bps < 10000):
@@ -364,8 +392,7 @@ def replay(market, policy, *, initial_cash=50000., start="20190102", end="202512
             if cash < reserve+monthly_due:
                 required = reserve+monthly_due-cash
                 for code in sorted(quantities, key=lambda c: (-quantities[c]*last_marks.get(c,0.), c)):
-                    quote = market.quote(day, code)
-                    price = quote["open"]
+                    price = market.pre_open_quote(day, code).pre_close if pre_open else market.quote(day, code)["open"]
                     if not np.isfinite(price) or price <= 0:
                         continue
                     sale_estimate = price * .997
@@ -384,8 +411,7 @@ def replay(market, policy, *, initial_cash=50000., start="20190102", end="202512
 
         for code, request in requests.items():
             old = quantities.get(code, 0)
-            quote = market.quote(day, code)
-            price = quote["open"]
+            price = market.pre_open_quote(day, code).pre_close if pre_open else market.quote(day, code)["open"]
             if "sale_quantity" in request:
                 delta = -min(old, int(request["sale_quantity"]))
             elif request.get("target_weight") == 0:
@@ -393,15 +419,17 @@ def replay(market, policy, *, initial_cash=50000., start="20190102", end="202512
             elif not np.isfinite(price) or price <= 0:
                 delta = None
             elif request.get("invest_available_cash", False):
-                delta = 0  # Buy-only requests size against actual cash after preceding sales.
+                allocation = max(0., cash-reserve-(tax_book.payable if dividend_income else 0.))
+                delta = affordable_target(code, price, allocation, day) if pre_open else 0
             else:
                 delta = affordable_target(code, price, investable*request["target_weight"], day)-old
-            executable_requests.append((code, request, old, quote, delta))
+            executable_requests.append((code, request, old, delta))
         # Sales precede buys; priority among buys is the frozen signal rank.
-        executable_requests.sort(key=lambda row: (0 if row[4] is not None and row[4] < 0 else 1, row[1].get("priority", 999999), row[0]))
-        for code, request, old, quote, delta in executable_requests:
+        executable_requests.sort(key=lambda row: (0 if row[3] is not None and row[3] < 0 else 1, row[1].get("priority", 999999), row[0]))
+        for code, request, old, delta in executable_requests:
+            quote = market.quote(day, code)
             price = quote["open"]
-            if delta == 0 and request.get("invest_available_cash", False):
+            if not pre_open and delta == 0 and request.get("invest_available_cash", False):
                 allocation = max(0., cash-reserve-(tax_book.payable if dividend_income else 0.))
                 delta = affordable_target(code, price, allocation, day)
             reason = market.execution_block(day, code, quote)
