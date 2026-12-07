@@ -13,6 +13,7 @@ from . import etf,stocks
 from .definitions import experiments,keys
 from quant_research.core.admission import DecisionClock, allocation_feasibility
 from .capital import initial_cash_for
+from .conformance import conformance_adapter, check_registry_conformance
 
 
 class Context:
@@ -168,6 +169,7 @@ REGISTRY={
     'equity_market_neutral':StockResearch,
     'financial_sector_tactical_allocation':FSTAResearch,
 }
+check_registry_conformance(REGISTRY)
 
 
 def designs_for(lane):

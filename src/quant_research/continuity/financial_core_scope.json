@@ -99,6 +99,7 @@
     "lanes/aer_source_preflight.py",
     "lanes/aer_target_checks.py",
     "lanes/capital.py",
+    "lanes/conformance.py",
     "lanes/definitions.py",
     "lanes/dividend_income.py",
     "lanes/etf.py",

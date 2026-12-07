@@ -29,6 +29,7 @@ description: Start or continue one round or sustained research in any registered
 - 现有review.md和中央反思结尾明确：当前判断、未排除解释、哪个最小检查会改变决策、失败边界及重开条件。区分实现错误、条件未触发、机制发生但无效；仓位差及贡献集中先复用账表，必要时只补一组事前固定对照。只关闭已检验实现，不否定整个机制家族；线索不是认证Base。原round_scope注明补机制证据或晋级缺口，旧窗口可探索，但时点/容量/独立确认按原门补证，重复旧窗口不能升级资格。不另造评分器、结论账本或知识库。
 
 用户只给研究方向和目标即可。读取 `docs/README.md` 和 `docs/research-efficiency-usage.md` 的实际命令；从 `lanes/adapters.py::REGISTRY` 确认lane，再读取其合同和已有专用skill。新lane也必须先有合同和标准适配器，不能靠改名跳过关口。
+加入 `lanes/adapters.py::REGISTRY` 的新 lane 必须提供 `ConformanceAdapter`，并通过 `tests/test_anti_lookahead_conformance.py` 的 11 项硬门禁（U1–U5、U8–U11、U14–U15）。
 
 全部注册lane的新研究每轮至少完成5个不同候选的完整同cohort比较，所有已产生回测账户的候选经济复盘100%。失败候选可贡献真实比较结果，但控制组、情景、额外cohort、重复/修复、旧研究恢复不增加候选数。完成条件由公共session核验；没有达到就继续选题或补复盘，不能把一轮缩成一次筛查。数据/中心真实受阻时保存未完成进度与恢复条件，不宣称本轮成功。
 

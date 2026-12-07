@@ -4,7 +4,7 @@ import pytest
 from quant_research.markets.weight_account import simulate_weight_target_portfolio
 from quant_research.markets.weight_integrity import ExecutionIntegrityError
 from quant_research.lanes.fsta import annual_features
-from quant_research.lanes.adapters import REGISTRY,designs_for
+from quant_research.lanes.adapters import designs_for
 
 
 def prices():
@@ -18,9 +18,11 @@ def target():
 
 
 def test_fsta_registration_preserves_existing_rounds():
-    assert len(REGISTRY)==5
-    assert [designs_for(k)[0].round_number for k in REGISTRY]==[196,42,40,53,2]
-    assert all(len(designs_for(k))==15 for k in REGISTRY)
+    rounds = {"adaptive_etf_rotation": 196, "trend_following": 42, "bank_fire_cashflow": 40,
+              "equity_market_neutral": 53, "financial_sector_tactical_allocation": 2}
+    for lane, original_round in rounds.items():
+        designs = designs_for(lane)
+        assert len(designs) == 15 and designs[0].round_number == original_round
 
 
 def test_delayed_order_records_actual_session_without_early_fill():

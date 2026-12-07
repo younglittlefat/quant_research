@@ -1060,6 +1060,7 @@ mod tests {
             let metadata = crate::queue::status(&json!({"formation_authenticated":authenticated}));
             assert_eq!(metadata["formation_authenticated"], false);
             assert_eq!(metadata["limitations"]["formation_unauthenticated"]["status"], "confirmed");
+            println!("U14_RECEIPT={metadata}");
         }
     }
 
