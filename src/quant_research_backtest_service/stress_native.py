@@ -59,7 +59,11 @@ def concentration(daily, pnl):
                                  share_of_positive_pnl=float(positive.iloc[0] / positive.sum()) if len(positive) else None,
                                  positive_pnl=float(positive.sum()), net_pnl=float(amounts.sum()),
                                  largest_absolute_share=float(amounts.abs().max() / absolute) if absolute else None)
-    return {"status": "available", "years": annual}
+    result = {"status": "available", "years": annual}
+    if dates[0] == pd.Timestamp("2020-01-02"):
+        from quant_research.core.lookahead_diagnostics import c2_concentration
+        result["C2"] = c2_concentration(pnl_table=values)
+    return result
 
 
 def sector_concentration(daily, positions, membership, stocks):
@@ -80,6 +84,9 @@ def sector_concentration(daily, positions, membership, stocks):
             prior = sector.loc[idx]
             sector.loc[idx] = np.where(prior.isin(["unclassified", r.l1_name]), r.l1_name, "ambiguous")
     result = concentration(daily, pnl.assign(ts_code=sector))
+    if "C2" in result:
+        sector_stats = result.pop("C2")
+        result.update(top_sector_share=sector_stats["top_asset_share"], sector_hhi=sector_stats["hhi"])
     for year in result["years"].values():
         year["top_profitable_group"] = year.pop("top_profitable_instrument")
     result["unclassified_or_ambiguous_rows"] = int(sector.isin(["unclassified", "ambiguous"]).sum())

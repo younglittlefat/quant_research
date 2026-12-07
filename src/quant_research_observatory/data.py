@@ -431,7 +431,9 @@ class ObservatoryData:
                'result_item_id': result.get('item_id'), 'result_comparison_id': result.get('delivery_comparison_id'),
                'metrics_source': ref, 'metrics_loaded': True}
         from quant_research.core.live_selection import nomination_evidence
-        evidence = nomination_evidence(evaluation if current else result)
+        evidence = nomination_evidence(evaluation if current else result,
+                                       candidate_role=candidate.get('role') or role,
+                                       control_role=base.get('role') or base_role)
         if evidence:
             out['nomination_evidence'] = evidence
         if current:

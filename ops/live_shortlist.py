@@ -3,15 +3,21 @@ import argparse
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
 import json
+import math
 import os
 from pathlib import Path
 import subprocess
 import sys
 from tempfile import NamedTemporaryFile
 
+import pandas as pd
+
 from quant_research.adapters.central import CentralStore
 from quant_research.continuity.central_ledger import MySQLResearchLedger
 from quant_research.core.live_selection import nomination_decision_v2, nomination_evidence
+from quant_research.core.evaluation import metrics
+from quant_research.core.lookahead_diagnostics import (evaluate_diagnostics_2020, summarize_c1_to_c10,
+                                                       validate_window)
 from quant_research_backtest_service.jobs import MySQLJobs
 from quant_research_backtest_service.protocol import verify_attestation
 from quant_research_backtest_service.qualification import _T43_ACCOUNT_FULL_SESSION_BAR, _TREND_FULL_SESSION_BAR
@@ -117,6 +123,35 @@ def comparison(lane, item, cid, incumbent, window, cash, pair, source, reference
             or 'formation_unauthenticated' in findings):
         authenticated = False
     diagnostics = evidence.get('diagnostics_2020')
+    span = dict(start=window['start'], end=window['end'], sessions=a['sessions'])
+    if all(role.get('daily_returns') is not None for role in (a, b)) and (
+            not diagnostics or all(diagnostics.get(k, v) == v for k, v in span.items())):
+        prior = (diagnostics or {}).get('flags', {})
+        inputs = {}
+        for role in (a, b):
+            daily = pd.Series(role['daily_returns'])
+            validate_window(daily, **span)
+            measured = metrics(daily)
+            if any(not math.isclose(measured[k], role[k], rel_tol=1e-10, abs_tol=1e-12)
+                   for k in ('total_return', 'max_drawdown')):
+                raise ValueError('Daily ledger differs from the signed account metrics')
+        if not isinstance(prior.get('C3'), dict) or prior['C3'].get('bootstrap_se') is None:
+            inputs['C3'] = dict(candidate_returns=a['daily_returns'], incumbent_returns=b['daily_returns'],
+                                **{k: v for k, v in (evidence.get('stress_checks') or {}).items()
+                                   if k in ('cost_2x', 'delay_1d')})
+        previous_mix = prior.get('C8')
+        if (not (isinstance(previous_mix, dict) and previous_mix.get('derisk_equivalent') is not None)
+                and evidence.get('parent_strategy') == incumbent and a.get('average_gross_risk_exposure') is not None
+                and b.get('average_gross_risk_exposure') is not None):
+            inputs['C8'] = dict(candidate_returns=a['daily_returns'], parent_returns=b['daily_returns'],
+                                avg_exp_cand=a['average_gross_risk_exposure'],
+                                avg_exp_parent=b['average_gross_risk_exposure'])
+        if inputs:
+            calculated = evaluate_diagnostics_2020(inputs, **span)['flags']
+            combined = summarize_c1_to_c10({**prior, **{k: calculated[k] for k in inputs}}, **span)
+            if diagnostics and diagnostics.get('full_window') is False and any(diagnostics.get(k) != v for k, v in span.items()):
+                combined['full_window'] = False
+            diagnostics = combined
     if diagnostics and diagnostics.get('end', window['end']) != window['end']:
         diagnostics = {**diagnostics, 'full_window': False}
     decision = nomination_decision_v2(a, b, formation_authenticated=authenticated,
@@ -170,6 +205,15 @@ def registered_books(reader, snapshot, active, counts, errors):
             evidence = {**(qualification if isinstance(qualification, dict) else {}), **nomination_evidence(book)}
             for field in ('prior_results_visible', 'parent_strategy', 'declared_universe'):
                 evidence.setdefault(field, r.get(field))
+            nav_refs = [(book.get(field) or {}).get('nav_ref') for field in ('candidate_account', 'base_account')]
+            if all(nav_refs) and not (evidence.get('diagnostics_2020') or {}).get('full_window'):
+                for role, ref in zip(('candidate', 'control'), nav_refs):
+                    ledger = pd.read_parquet(reader.resolve_ref(ref))
+                    if {'trade_date', 'daily_return'} <= set(ledger):
+                        ledger = ledger.set_index(pd.to_datetime(ledger.trade_date))
+                        pair[role] = {**pair[role], 'daily_returns': ledger.daily_return}
+                        if 'gross_risk_exposure' in ledger:
+                            pair[role]['average_gross_risk_exposure'] = ledger.gross_risk_exposure.mean(skipna=False)
             if any(source.get('formation_authenticated') is False or source.get('formation_unauthenticated') is True
                    for source in (r, book, qualification if isinstance(qualification, dict) else {})):
                 evidence['formation_authenticated'] = False
@@ -271,7 +315,8 @@ class SignedBooks:
         cash = span.get('initial_cash') or evaluation['initial_cash']
         pair = evaluation['comparisons'][key]
         qual = evaluation.get('qualification')
-        evidence = {**(qual if isinstance(qual, dict) else {}), **nomination_evidence(evaluation)}
+        evidence = {**(qual if isinstance(qual, dict) else {}),
+                    **nomination_evidence(evaluation, candidate_role='candidate', control_role=base)}
         if plan['runner'] == 'aer_reconstruction':
             # The original AER cost cell is 4x. Only its delayed cell matches rule A.
             checks = dict(evidence.get('stress_checks') or {})

@@ -2,14 +2,36 @@
 import math
 
 
-def nomination_evidence(report):
+def nomination_evidence(report, *, candidate_role=None, control_role=None):
     """Read current evidence or older receipt-level fields without inferring missing checks."""
     evidence = dict(report.get('nomination_evidence') or {})
     for field in ('formation_authenticated', 'formation_unauthenticated', 'prior_results_visible',
                   'parent_strategy', 'declared_universe', 'diagnostics_2020', 'noise_margin', 'stress_checks'):
         if field in report:
             evidence[field] = report[field]
+    if 'diagnostics_2020' not in evidence and candidate_role and control_role:
+        stress = report.get('stress_reference') or {}
+        pair = stress.get('diagnostics_2020_by_role', {}).get(candidate_role, {}).get(control_role)
+        if pair:
+            evidence['diagnostics_2020'] = pair
     return evidence
+
+
+def nomination_stresses(stress_checks, sessions):
+    """Compare exact candidate/Base account pairs on both return and signed drawdown."""
+    stress = {}
+    for scenario in ('cost_2x', 'delay_1d'):
+        pair = (stress_checks or {}).get(scenario) or {}
+        left, right = pair.get('candidate') or {}, pair.get('control') or {}
+        status = 'unverified'
+        if all(metrics.get(k) is not None for metrics in (left, right)
+               for k in ('total_return', 'max_drawdown', 'sessions')):
+            nomination_decision(left, right)
+            if left['sessions'] == sessions:
+                inverted = left['total_return'] < right['total_return'] or left['max_drawdown'] < right['max_drawdown']
+                status = 'inverted' if inverted else 'passed'
+        stress[scenario] = status
+    return stress
 
 
 def nomination_decision(candidate, incumbent):
@@ -63,33 +85,40 @@ def nomination_decision_v2(candidate, incumbent, *, noise_margin=None, stress_ch
     full = (diagnostics.get('full_window') is True and
             diagnostics.get('start', '2020-01-02') == '2020-01-02' and
             diagnostics.get('sessions', candidate['sessions']) == candidate['sessions'] and
-            all(value not in (None, 'unverified', 'not_run') for value in statuses))
+            all(value not in (None, 'unverified', 'unavailable', 'failed', 'not_run') for value in statuses))
     if not full:
         reasons.append('diagnostics_2020_unverified')
-    if noise_margin is None and isinstance(flags['C3'], dict):
-        noise_margin = flags['C3'].get('bootstrap_se')
+    def field(check, name):
+        return flags[check].get(name) if isinstance(flags[check], dict) else None
+
+    thresholds = [v for v in (noise_margin, field('C3', 'bootstrap_se')) if v is not None]
+    if any(type(v) not in (int, float) or not math.isfinite(v) or v < 0 for v in thresholds):
+        raise ValueError('Invalid C3 noise margin')
+    noise_margin = max(thresholds, default=None)
     if noise_margin is None:
         reasons.append('noise_margin_unverified')
-    elif type(noise_margin) not in (int, float) or not math.isfinite(noise_margin) or noise_margin < 0:
-        raise ValueError('Invalid C3 noise margin')
     elif excess <= noise_margin:
         reasons.append('within_noise_margin')
 
-    stress = {}
-    for scenario in ('cost_2x', 'delay_1d'):
-        pair = (stress_checks or {}).get(scenario) or {}
-        left, right = pair.get('candidate') or {}, pair.get('control') or {}
-        fields = ('total_return', 'max_drawdown', 'sessions')
-        status = 'unverified'
-        if all(metrics.get(k) is not None for metrics in (left, right) for k in fields):
-            nomination_decision(left, right)  # includes signed drawdown and matched-session validation
-            if left['sessions'] == candidate['sessions']:
-                inverted = left['total_return'] < right['total_return'] or left['max_drawdown'] < right['max_drawdown']
-                status = 'inverted' if inverted else 'passed'
-        stress[scenario] = status
+    stress = nomination_stresses({**(field('C3', 'stress_checks') or {}), **(stress_checks or {})},
+                                 candidate['sessions'])
+    for scenario, status in stress.items():
         if status != 'passed':
             reasons.append(f'{scenario}_{status}')
+    if isinstance(flags['C3'], dict) and 'within_noise_margin' in flags['C3']:
+        flags['C3'] = {**flags['C3'], 'stress_status': stress, 'status': 'flagged'
+                       if flags['C3']['within_noise_margin'] or 'inverted' in stress.values() else 'observed'}
+    for check, reason in (('C9', 'cashflow_conservation_failed'), ('C10', 'asymmetric_data_adjudication')):
+        if field(check, 'status') in ('failed', 'flagged') or flags[check] in ('failed', 'flagged'):
+            reasons.append(reason)
+    se = field('C3', 'bootstrap_se')
+    if se is None:
+        se = noise_margin
     return {'qualified': not reasons, 'legacy_performance_match': legacy, 'reasons': reasons,
             'unrounded_return_margin': excess, 'unrounded_drawdown_margin': drawdown,
             'noise_margin': noise_margin, 'stress_status': stress,
-            'diagnostic_badges': {'full_window': full, 'flags': flags}}
+            'diagnostic_badges': {'full_window': full, 'flags': flags, 'margin_se_ratio': excess/se if se else None,
+                                  'patch_depth': field('C6', 'patch_depth'),
+                                  'derisk_equivalent': field('C8', 'derisk_equivalent'),
+                                  'top_asset_share': field('C2', 'top_asset_share'),
+                                  'top_year_share': field('C2', 'top_year_share'), 'stress_status': stress}}

@@ -41,6 +41,8 @@
     "runner.py"
   ],
   "whole_files": [
+    "core/lookahead_diagnostics.py",
+    "core/precommitment.py",
     "core/wealth.py",
     "core/aer_evaluation.py",
     "core/cohort_evaluation.py",

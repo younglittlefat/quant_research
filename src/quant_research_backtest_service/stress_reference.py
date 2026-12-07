@@ -10,6 +10,8 @@ import pyarrow.parquet as pq
 import pandas as pd
 
 from quant_research.continuity.account_summary import account_pnl, trend_pnl
+from quant_research.core.experiment import EvidenceError
+from quant_research.core.lookahead_diagnostics import evaluate_diagnostics_2020, summarize_c1_to_c10
 from .stress_native import (adverse_window, concentration, execution_samples, gaps, listed_daily, listed_pnl,
                            risk, sector_concentration)
 
@@ -65,6 +67,7 @@ class Reference:
             self.sample[role] = years[-1] if years else self.main[role]
         self.metrics, self.calendars, self.profits, self.faults = {}, {}, {}, {}
         self.windows, self.sectors = {}, {}
+        self.daily_2020 = {}
         self.count = len(accounts)
 
     def record(self, k, daily):
@@ -73,6 +76,8 @@ class Reference:
             if k[2] == "normal":
                 self.windows[k] = attempt(lambda: adverse_window(daily))
             self.calendars[k] = pd.DatetimeIndex(daily.trade_date)
+            if k[2] == "normal" and "continuous" in k[1].lower() and self.calendars[k][0] == pd.Timestamp("2020-01-02"):
+                self.daily_2020[k] = daily.set_index(self.calendars[k])
             return result
         self.metrics[k] = attempt(measure)
 
@@ -86,7 +91,14 @@ class Reference:
             self.faults[k] = attempt(full_replay)
 
     def report(self, output, audit):
-        report = attempt(lambda: self.finish(output, audit))
+        try:
+            report = self.finish(output, audit)
+        except EvidenceError as exc:
+            if exc.reason in ("asymmetric_data_adjudication", "wealth_identity", "fire_withdrawal_violation"):
+                raise
+            report = diagnostic_error(exc)
+        except Exception as exc:
+            report = diagnostic_error(exc)
         return {"schema": "qr-advisory-stress-v1", "purpose": "research_reference_only", **report}
 
     def finish(self, output, audit):
@@ -107,9 +119,11 @@ class Reference:
                 result = attempt(lambda: self._persisted(output, row))
                 if result is not None:
                     self.metrics[k] = result
-                aliases[cache_key] = self.metrics[k], self.calendars.get(k), self.profits.get(k), self.windows.get(k)
+                aliases[cache_key] = k
             else:
-                self.metrics[k], self.calendars[k], self.profits[k], self.windows[k] = aliases[cache_key]
+                for store in (self.metrics, self.calendars, self.profits, self.windows, self.daily_2020):
+                    if aliases[cache_key] in store:
+                        store[k] = store[aliases[cache_key]]
         roles = {}
         for role in sorted({r["role"] for r in audit["accounts"]}):
             if role not in self.main:
@@ -135,11 +149,47 @@ class Reference:
                 concentration=self.profits.get(k) or unavailable(blocked.get(k, "no reconciled instrument attribution")),
                 execution_cohort=sample[1], execution=self.faults.get(sample) or unavailable(
                     blocked.get(sample, "runner does not expose native execution injection")))
-        return {"approved_accounts": self.count,
+        diagnostics = self._diagnostics(audit["evaluation"])
+        return {"approved_accounts": self.count, **({"diagnostics_2020_by_role": diagnostics} if diagnostics else {}),
                 "roles": roles, "attribution_unit": "traded_instrument_no_fund_lookthrough",
                 "risk_basis": "all recorded sessions; 252 sessions/year; signed drawdown; native funding-adjusted returns",
                 "sample_basis": "latest independent year if present; first/middle/last fill days; one buy per day; most frequent buy instrument",
                 "concentration_basis": "account currency; yearly top positive net instrument PnL / sum of positive net instrument PnLs"}
+
+    def _diagnostics(self, evaluation):
+        reports = {}
+        for (role, cohort, scenario), daily in self.daily_2020.items():
+            for base in ("base:"+role, "base", "incumbent", "deployed"):
+                if role == base or role.startswith("base:"):
+                    continue
+                other = self.daily_2020.get((base, cohort, scenario))
+                if other is None or not daily.index.equals(other.index):
+                    continue
+                window = dict(start=str(daily.index[0].date()), end=str(daily.index[-1].date()), sessions=len(daily))
+                inputs = dict(evaluation.get("diagnostic_inputs_by_role", {}).get(role, {}).get(base, {}))
+                checks = {k: v for k, v in inputs.get("C3", {}).items() if k in ("cost_2x", "delay_1d")}
+                for label in ("cost_2x", "delay_1d"):
+                    left, right = (role, cohort, label), (base, cohort, label)
+                    if all(k in self.calendars and self.calendars[k].equals(daily.index) for k in (left, right)):
+                        checks[label] = dict(candidate=self.metrics[left], control=self.metrics[right])
+                inputs["C3"] = dict(candidate_returns=daily.daily_return, incumbent_returns=other.daily_return, **checks)
+                if "data_adjudications" in evaluation:
+                    inputs["C10"] = dict(adjudications=evaluation["data_adjudications"],
+                                         role_books=evaluation.get("role_books", ()))
+                parent_role = (evaluation.get("parent_roles") or {}).get(role)
+                parent = self.daily_2020.get((parent_role, cohort, scenario))
+                if parent is not None and "gross_risk_exposure" in daily and "gross_risk_exposure" in parent:
+                    inputs["C8"] = dict(candidate_returns=daily.daily_return, parent_returns=parent.daily_return,
+                                        avg_exp_cand=daily.gross_risk_exposure.mean(skipna=False),
+                                        avg_exp_parent=parent.gross_risk_exposure.mean(skipna=False))
+                flags = evaluate_diagnostics_2020(inputs, **window)["flags"]
+                concentration = self.profits.get((role, cohort, scenario)) or {}
+                if "C2" in concentration:
+                    sector = self.sectors.get((role, cohort, scenario)) or {}
+                    flags["C2"] = {**concentration["C2"],
+                                   **{k: sector[k] for k in ("top_sector_share", "sector_hhi") if k in sector}}
+                reports.setdefault(role, {})[base] = summarize_c1_to_c10(flags, **window)
+        return reports
 
     def _persisted(self, output, row):
         k = key(row)
@@ -162,7 +212,7 @@ class Reference:
             with pq.ParquetFile(checked(name)) as source:
                 selected = [c for c in columns if c in source.schema_arrow.names]
                 return source.read(columns=selected, use_threads=False).to_pandas()
-        daily = read("daily_equity", ("trade_date", "daily_return", "nav_cny", "withdrawal_cny"))
+        daily = read("daily_equity", ("trade_date", "daily_return", "nav_cny", "withdrawal_cny", "gross_risk_exposure"))
         self.record(k, daily)
         if row["scenario"] != "normal" or k not in self.calendars:
             return
@@ -201,7 +251,8 @@ def observe_book(row, book, replay, *, owner=None, sector_inputs=None):
         k = key(row)
         original = owner, k[1], k[2]
         if original in active.metrics or original in active.faults:
-            for store in (active.metrics, active.calendars, active.profits, active.faults, active.windows, active.sectors):
+            for store in (active.metrics, active.calendars, active.profits, active.faults, active.windows, active.sectors,
+                          active.daily_2020):
                 if original in store:
                     store[k] = store[original]
             return

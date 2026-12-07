@@ -127,6 +127,11 @@ def _checked_audit(plan, audit):
         evidence = item.get('evidence')
         require(isinstance(evidence, list) and evidence and all(member_name(name) for name in evidence)
                 and len(set(evidence)) == len(evidence), 'invalid_account_evidence')
+    evaluation = audit['evaluation']
+    if evaluation.get('data_adjudications'):
+        from quant_research.core.lookahead_diagnostics import c10_data_adjudication_symmetry
+        c10_data_adjudication_symmetry(evaluation['data_adjudications'], evaluation.get('role_books', ()),
+                                       accounts=accounts)
 
 
 def _evidence_files(output):
