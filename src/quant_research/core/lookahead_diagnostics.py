@@ -71,9 +71,13 @@ def c1_trigger_census(candidate_returns, baseline_returns, *, triggers=None, can
     events = []
     for i, start in enumerate(active.index[starts], 1):
         mask = event.to_numpy() == i
-        without = float(np.prod(np.where(mask, 1+y, 1+x)) - base_nav)
+        growth = np.where(mask, 1+y, 1+x)
+        without = float(np.prod(growth) - base_nav)
+        nav = np.cumprod(growth)
+        peaks = np.maximum.accumulate(np.r_[1., nav])[1:]
+        drawdown = float(np.min(nav/peaks-1))
         events.append(dict(start=str(start), excess_contribution=float(contribution[mask].sum()),
-                           leave_one_out_excess=without, drop=margin-without))
+                           leave_one_out_excess=without, drop=margin-without, leave_one_out_max_drawdown=drawdown))
     drop = max((v["drop"] for v in events), default=0.)
     collapse = margin > 0 and drop > margin / 2
     profits = [max(0., v["excess_contribution"]) for v in events]
@@ -94,6 +98,26 @@ def c1_trigger_census(candidate_returns, baseline_returns, *, triggers=None, can
                 worst_drop=drop, leave_one_event_out_collapse=collapse, sparse_trigger=sparse,
                 parameter_jitter=jitter, jitter_min_excess=min(jitter.values(), default=None),
                 jitter_nonpositive_count=sum(v <= 0 for v in jitter.values()))
+
+
+def select_critical_loeo_events(c1_result, *, top_k=3):
+    """Shortlist full-book checks by worst LOEO excess, worst drawdown, then return drop.
+
+    Ties favor the larger drop, then census order. Historical return-only censuses
+    rank by excess/drop alone. With one slot the worst return has priority.
+    """
+    if type(top_k) is not int or top_k < 0:
+        raise ValueError("top_k must be a nonnegative integer")
+    events = c1_result["events"]
+    if not events or not top_k:
+        return []
+    ranked = sorted(range(len(events)), key=lambda i: -events[i]["drop"])
+    worst_return = min(ranked, key=lambda i: events[i]["leave_one_out_excess"])
+    drawdowns = [i for i in ranked if "leave_one_out_max_drawdown" in events[i]]
+    priority = [worst_return]
+    if drawdowns:
+        priority.append(min(drawdowns, key=lambda i: events[i]["leave_one_out_max_drawdown"]))
+    return [events[i] for i in list(dict.fromkeys(priority + ranked))[:top_k]]
 
 
 def _shares(pnl):

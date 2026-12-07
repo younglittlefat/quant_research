@@ -236,7 +236,9 @@ impl Archive {
 // is returned only after every worker has joined successfully.
 fn for_each_bounded<T: Sync>(items: &[T], operation: impl Fn(&T) -> Result<()> + Sync) -> Result<()> {
     if items.is_empty() { return Ok(()); }
-    let chunk = items.len().div_ceil(4);
+    let workers = crate::resource_governor::archive_io_workers(items.len());
+    if workers == 1 { return items.iter().try_for_each(operation); }
+    let chunk = items.len().div_ceil(workers);
     std::thread::scope(|scope| {
         let threads = items.chunks(chunk).map(|part| {
             let operation=&operation;

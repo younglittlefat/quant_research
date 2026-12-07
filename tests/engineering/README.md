@@ -18,6 +18,25 @@
 
 在 Windows 上给全新工单增加 `--profile-output NEW_LOCAL_DIR`，沿用工程性能脚本采样。目录中的 `client-tree.json` 记录客户端进程树峰值 RSS 和客户端自身 CPU 秒数，`cpu-smb-samples.jsonl` 记录整机 CPU 与共享 NAS 的流量、操作数及延迟。常驻服务和 worker 的阶段时长从作业事件单列。生产采用的权限核验沿服务部署入口执行。
 
+### 通用性能反例与 Rust 资源治理
+
+| 性能反例 | 回归测试与观测 |
+| --- | --- |
+| 核数多就开满线程，RAM 紧张或 CPU 繁忙时仍扩并发 | Rust `resource_governor::tests` 中的 `unbounded_core_count_respects_hard_ceiling`、`low_available_ram_clamps_to_single_worker`、`high_memory_load_clamps_to_single_worker`、`high_cpu_busy_throttles_workers` 和 `corrupt_or_missing_telemetry_fails_safe_to_one` 覆盖限额边界及遥测失效。Windows 优先级由 `windows_background_priority_succeeds` 验证。 |
+| 单线程仍创建子线程，并行完成顺序改变账户、失败或账表顺序 | `governed_map_preserves_order_and_inline_single_worker` 检查执行线程和首个失败索引。`parallel_order_replay_and_audit_match_single_worker_exactly` 用 ABBA 顺序重放 9 格、6 户，逐字比较 Parquet、账户清单、审核和最终回执。 |
+| 每次请求都启动 PowerShell | Python `test_persistent_http_client_avoids_powershell` 计数实际本地 HTTP/1.1 连接，四次操作共用一条连接。 |
+| 固定轮询间隔 4 秒 | `test_adaptive_backoff_completes_fast_job_in_under_point_six_seconds` 用模拟时钟检查短作业在 0.2 秒被发现及长作业的退避上限。 |
+| 逐 cohort 提交后等待 | `test_pipeline_submits_all_eight_cohorts_before_polling` 断言首次轮询时八个作业均已提交。 |
+| 49 个删事件场景均提交完整资金账 | `test_c1_shortlist_keeps_worst_return_and_drawdown_from_49_events` 用独立逐事件计算确认前三个筛查事件保留最差收益和最深回撤。 |
+
+Python 反例集中在 `tests/test_performance_anti_patterns.py`。四线脚本可在 `with ServiceClient() as client` 中调用 `client.submit_and_wait_batch(spec_paths, tables=True)`，从 `ops.backtest_service.service_client` 导入客户端。该调用沿日常 Rust 安装登记并排队，通过现有验签入口核对归档。C1 的逐事件收益替换用于筛查，资金账结论以选中事件的服务验签结果为准。
+
+复测合成批次的 ABBA 耗时、实际线程数与文件摘要时，运行下列命令。
+
+```powershell
+ops/backtest_service/cargo.cmd test --offline --locked --manifest-path rust/backtest-service/Cargo.toml --bin qr-backtest worker_orders::tests::parallel_order_replay_and_audit_match_single_worker_exactly -- --exact --nocapture
+```
+
 ### 趋势研究的机器墙钟反例
 
 从中央结案回执的 `wall_breakdown.by_category_seconds.machine` 取得整轮分母，从 `exclusive_machine_stages` 选择要复测的步骤。第 86、87 轮的分母、资金角色数和合格标准见[趋势探索记录](../../docs/research-framework/trend-offensive-30-30.md)。

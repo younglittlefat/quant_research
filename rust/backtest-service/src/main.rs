@@ -22,6 +22,7 @@ mod orders_preparation;
 mod parquet_output;
 mod plan;
 mod queue;
+mod resource_governor;
 mod stock_cash_account;
 mod strategy_order;
 mod stock_order_formation;
@@ -157,6 +158,7 @@ fn engineering(settings: &serde_json::Value, config: &str) -> Result<(queue::Sto
 }
 
 fn run_worker(config: &str, release: &str, once: bool) -> Result<()> {
+    resource_governor::apply_background_priority()?;
     let release = Path::new(release);
     if !release.is_absolute() || !fs::symlink_metadata(release).is_ok_and(|m|
         m.file_type().is_dir() && !worker_isolation::is_link_or_reparse(&m)) {

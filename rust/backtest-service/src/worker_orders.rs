@@ -1,7 +1,7 @@
 //! Lane-independent, frozen order submissions on the shared cash-account engine.
 use crate::{
     aer_ledger_audit, error::{Error, Result}, etf_account, etf_account_tables, native_sealing, orders_admission, plan,
-    stock_cash_account::{self, FormationOrderRules, Input, OrderSide, StrategyOrder},
+    resource_governor, stock_cash_account::{self, FormationOrderRules, Input, OrderSide, StrategyOrder},
     stock_cash_ledger_audit::{self, TableRef}, stock_cash_market::SourceRef, stock_cash_tables,
     wire, worker,
 };
@@ -581,62 +581,158 @@ fn expected_tables(input: &OrderInput) -> BTreeSet<&'static str> {
     }
 }
 
+// Budget extra resident inputs, decoded ledgers and Parquet buffers for each
+// additional physical account. Keep at most one governed batch of accounts live.
+fn account_workspace_bytes(bindings: &[Value]) -> u64 {
+    bindings.iter().map(|b| ["input_ref", "orders_ref", "legacy_ref"].iter()
+        .map(|k| b[*k]["bytes"].as_u64().unwrap_or(0)).fold(0u64, u64::saturating_add))
+        .max().unwrap_or(0).saturating_mul(32).max(256 << 20)
+}
+
+impl Prepared {
+    fn compute_accounts<R: Send>(&self, plan: &Value,
+        compute: impl Fn(usize, &Account) -> Result<R> + Sync,
+        mut collect: impl FnMut(usize, Account, Option<R>) -> Result<()>) -> Result<()> {
+        let bindings = plan["execution"]["accounts"].as_array().ok_or_else(invalid)?;
+        let budget = account_workspace_bytes(bindings);
+        let mut batch = Vec::new();
+        let mut limit = 1;
+        let mut index = 0;
+        self.for_each_account(plan, |account, _| {
+            if batch.is_empty() {
+                limit = resource_governor::decision(bindings.len() - index, budget).workers;
+            }
+            batch.push((index, account));
+            index += 1;
+            if batch.len() == limit || index == bindings.len() {
+                let physical: Vec<_> = batch.iter().filter(|(_, a)| !a.is_alias).collect();
+                let mut results = resource_governor::governed_map(&physical, budget,
+                    |(i, a)| compute(*i, a))?.into_iter();
+                for (i, account) in batch.drain(..) {
+                    let result = if account.is_alias { None } else { Some(results.next().ok_or_else(invalid)?) };
+                    collect(i, account, result)?;
+                }
+            }
+            Ok(())
+        })
+    }
+}
+
+fn replay_account(account: &Account, output: &Path) -> Result<Map<String, Value>> {
+    let folder = output.join(&account.id);
+    fs::create_dir(&folder).map_err(|_| invalid())?;
+    let files = match account.input.as_ref() {
+        OrderInput::Stock(input) => {
+            let book = match &account.legacy {
+                Some((_,rules)) => stock_cash_account::replay_orders_with_formation(input,&account.orders,rules),
+                None => stock_cash_account::replay_orders(input,&account.orders),
+            }.map_err(|_| Error::bad("cash_orders_replay_failed"))?;
+            stock_cash_tables::encode_book(&book, input.slippage_bps.is_some()).map_err(|_| invalid())?
+        }
+        OrderInput::FormedStock(input) => {
+            let book = stock_cash_account::replay_formed_orders(input,&account.orders)
+                .map_err(|error| {
+                    eprintln!("Formed stock replay {}: {error}", account.row);
+                    Error::bad("formed_cash_orders_replay_failed")
+                })?;
+            stock_cash_tables::encode_book(&book, input.slippage_bps.is_some()).map_err(|error| {
+                eprintln!("Formed stock ledger {}: {error}", account.row);
+                Error::bad("formed_cash_orders_table_encoding_failed")
+            })?
+        }
+        OrderInput::Etf(input, formed) => {
+            let orders = etf_requests(&account.orders)?;
+            let book = if *formed { etf_account::replay_formed_orders(input, &orders) }
+                else { etf_account::replay_orders(input, &orders) }
+                .map_err(|_| Error::bad("cash_orders_replay_failed"))?;
+            etf_account_tables::encode_order_book(&book).map_err(|_| invalid())?
+        }
+        OrderInput::ObservedTrend(input) => {
+            let book = input.replay_orders(&account.orders, account.formation.as_ref())?;
+            let tables = crate::trend_base_tables::encode_native_book(&book)?;
+            TREND_TABLES.into_iter().map(|name| tables.get(&format!("{name}.parquet")).cloned()
+                .map(|raw| (name, raw)).ok_or_else(invalid)).collect::<Result<_>>()?
+        }
+    };
+    if files.keys().copied().collect::<BTreeSet<_>>() != expected_tables(&account.input) { return Err(invalid()); }
+    let mut refs = Map::new();
+    for (name,bytes) in files { refs.insert(name.to_owned(),create(&folder.join(format!("{name}.parquet")),&bytes)?); }
+    Ok(refs)
+}
+
 pub(crate) fn replay(plan: &Value, release: &Path, origin: &Value, output: &Path) -> Result<Value> {
     if origin["schema"] != "qr-cash-orders-origin-v1" || origin["plan_sha256"] != wire::hash(plan)?
         || !wire::fields(origin,&["schema","plan_sha256"]) { return Err(invalid()); }
     let prepared = prepare(plan,release,false)?;
     let mut rows = Vec::new();
     let mut shared_tables = BTreeMap::<String, Map<String, Value>>::new();
-    prepared.for_each_account(plan, |account, _| {
-        if account.is_alias {
-            let refs = shared_tables.remove(&account.id).ok_or_else(invalid)?;
-            rows.push(json!({"account":account.row,"computation_id":account.id,"tables":refs}));
-            if account.remaining_aliases > 0 { shared_tables.insert(account.id, refs); }
-            return Ok(());
-        }
-        let folder = output.join(&account.id);
-        fs::create_dir(&folder).map_err(|_| invalid())?;
-        let files = match account.input.as_ref() {
-            OrderInput::Stock(input) => {
-                let book = match &account.legacy {
-                    Some((_,rules)) => stock_cash_account::replay_orders_with_formation(input,&account.orders,rules),
-                    None => stock_cash_account::replay_orders(input,&account.orders),
-                }.map_err(|_| Error::bad("cash_orders_replay_failed"))?;
-                stock_cash_tables::encode_book(&book, input.slippage_bps.is_some()).map_err(|_| invalid())?
-            }
-            OrderInput::FormedStock(input) => {
-                let book = stock_cash_account::replay_formed_orders(input,&account.orders)
-                    .map_err(|error| {
-                        eprintln!("Formed stock replay {}: {error}", account.row);
-                        Error::bad("formed_cash_orders_replay_failed")
-                    })?;
-                stock_cash_tables::encode_book(&book, input.slippage_bps.is_some()).map_err(|error| {
-                    eprintln!("Formed stock ledger {}: {error}", account.row);
-                    Error::bad("formed_cash_orders_table_encoding_failed")
-                })?
-            }
-            OrderInput::Etf(input, formed) => {
-                let orders = etf_requests(&account.orders)?;
-                let book = if *formed { etf_account::replay_formed_orders(input, &orders) }
-                    else { etf_account::replay_orders(input, &orders) }
-                    .map_err(|_| Error::bad("cash_orders_replay_failed"))?;
-                etf_account_tables::encode_order_book(&book).map_err(|_| invalid())?
-            }
-            OrderInput::ObservedTrend(input) => {
-                let book = input.replay_orders(&account.orders, account.formation.as_ref())?;
-                let tables = crate::trend_base_tables::encode_native_book(&book)?;
-                TREND_TABLES.into_iter().map(|name| tables.get(&format!("{name}.parquet")).cloned()
-                    .map(|raw| (name, raw)).ok_or_else(invalid)).collect::<Result<_>>()?
-            }
+    prepared.compute_accounts(plan, |_, account| replay_account(account, output), |_, account, refs| {
+        let refs = match refs {
+            Some(refs) => refs,
+            None => shared_tables.remove(&account.id).ok_or_else(invalid)?,
         };
-        if files.keys().copied().collect::<BTreeSet<_>>() != expected_tables(&account.input) { return Err(invalid()); }
-        let mut refs = Map::new();
-        for (name,bytes) in files { refs.insert(name.to_owned(),create(&folder.join(format!("{name}.parquet")),&bytes)?); }
         rows.push(json!({"account":account.row,"computation_id":account.id,"tables":refs}));
         if account.remaining_aliases > 0 { shared_tables.insert(account.id, refs); }
         Ok(())
     })?;
     Ok(json!({"schema":"qr-cash-orders-replay-v1","plan_sha256":prepared.plan_sha256,"accounts":rows}))
+}
+
+struct AuditedAccount {
+    audit: Value,
+    tables: BTreeMap<String, TableRef>,
+    trend_book: Option<Value>,
+}
+
+fn audit_account(account: &Account, row: &Value, source: &Path, capacity: Option<&crate::aer_capacity::Capacity>)
+    -> Result<AuditedAccount> {
+    let refs = row["tables"].as_object().ok_or_else(invalid)?;
+    if refs.keys().map(String::as_str).collect::<BTreeSet<_>>() != expected_tables(&account.input) { return Err(invalid()); }
+    let mut tables = BTreeMap::new();
+    for (name, reference) in refs {
+        tables.insert(name.clone(),serde_json::from_value::<TableRef>(reference.clone()).map_err(|_| invalid())?);
+    }
+    let mut trend_book = None;
+    let audit = match account.input.as_ref() {
+        OrderInput::Stock(input) => {
+            let result = match &account.legacy {
+                Some((_,rules)) => stock_cash_ledger_audit::audit_orders_with_formation(input,&account.orders,rules,&source.join(&account.id),&tables),
+                None => stock_cash_ledger_audit::audit_orders(input,&account.orders,&source.join(&account.id),&tables),
+            }.map_err(|error| Error::bad(error.code))?;
+            serde_json::to_value(result).map_err(|_| invalid())?
+        }
+        OrderInput::FormedStock(input) => {
+            let result = stock_cash_ledger_audit::audit_formed_orders(input, &account.orders,
+                &source.join(&account.id), &tables).map_err(|error| Error::bad(error.code))?;
+            serde_json::to_value(result).map_err(|_| invalid())?
+        }
+        OrderInput::Etf(input, formed) => {
+            let orders = etf_requests(&account.orders)?;
+            let folder = source.join(&account.id);
+            let audit = if *formed { aer_ledger_audit::audit_formed_orders(input, &orders, &folder, &row["tables"]) }
+                else { aer_ledger_audit::audit_orders(input, &orders, &folder, &row["tables"]) };
+            let mut checked = audit.map_err(Error::bad)?;
+            if let Some(capacity) = capacity {
+                checked["capacity"] = crate::aer_capacity::audit(capacity, &folder, &row["tables"]).map_err(Error::bad)?;
+            }
+            checked
+        }
+        OrderInput::ObservedTrend(input) => {
+            let book = crate::trend_base_readback::decode_book_with_contract(|filename| {
+                let name = filename.strip_suffix(".parquet").ok_or_else(invalid)?;
+                let raw = fs::read(source.join(&account.id).join(filename)).map_err(|_| invalid())?;
+                if refs[name]["sha256"] != wire::sha256(&raw) || refs[name]["bytes"] != raw.len() {
+                    return Err(Error::bad("verified_evidence_changed"));
+                }
+                Ok(raw)
+            }, true)?;
+            let checked = input.audit_orders(&account.orders, &book, wire::text(&account.row, "cohort"),
+                                             account.formation.as_ref())?;
+            trend_book = Some(book);
+            checked
+        }
+    };
+    Ok(AuditedAccount {audit, tables, trend_book})
 }
 
 pub(crate) fn audit(packet: &Value, release: &Path, source: &Path, destination: &Path) -> Result<(Value,Value)> {
@@ -686,87 +782,51 @@ pub(crate) fn audit(packet: &Value, release: &Path, source: &Path, destination: 
             research_refs.insert(relative, reference);
         }
     }
-    let mut rows = rows.iter();
     let trend_round = plan["execution"]["formation_contract"] == "trend_round";
-    let mut shared_trend_books = BTreeMap::<String, (&Map<String, Value>, Value, Value)>::new();
-    prepared.for_each_account(plan, |account, binding| {
-        let row = rows.next().ok_or_else(invalid)?;
+    let mut shared_trend_books = BTreeMap::new();
+    prepared.compute_accounts(plan,
+        |i, account| audit_account(account, &rows[i], source, aer.as_ref().map(|(cap, _)| cap)),
+        |i, account, computed| {
+        let binding = &plan["execution"]["accounts"][i];
+        let row = &rows[i];
         if row["account"] != account.row || row["computation_id"] != account.id { return Err(invalid()); }
         let refs = row["tables"].as_object().ok_or_else(invalid)?;
-        if refs.keys().map(String::as_str).collect::<BTreeSet<_>>() != expected_tables(&account.input) { return Err(invalid()); }
-        let mut tables = BTreeMap::new();
-        for (name, reference) in refs {
-            tables.insert(name.clone(),serde_json::from_value::<TableRef>(reference.clone()).map_err(|_| invalid())?);
-        }
-        let audit = match account.input.as_ref() {
-            OrderInput::Stock(input) => {
-                let result = match &account.legacy {
-                    Some((_,rules)) => stock_cash_ledger_audit::audit_orders_with_formation(input,&account.orders,rules,&source.join(&account.id),&tables),
-                    None => stock_cash_ledger_audit::audit_orders(input,&account.orders,&source.join(&account.id),&tables),
-                }.map_err(|error| Error::bad(error.code))?;
-                serde_json::to_value(result).map_err(|_| invalid())?
-            }
-            OrderInput::FormedStock(input) => {
-                let result = stock_cash_ledger_audit::audit_formed_orders(input, &account.orders,
-                    &source.join(&account.id), &tables).map_err(|error| Error::bad(error.code))?;
-                let mut audited = serde_json::to_value(&result).map_err(|_| invalid())?;
-                if let Some(round) = &mut stock_round {
-                    round.observe(&account.row, input, &source.join(&account.id), &tables, &audited, fire)?;
-                }
-                if let Some(formation) = dcs {
-                    let details = &formation["details"];
-                    let role = wire::text(&account.row, "role");
-                    let mechanism = details["mechanisms"][role].as_str().ok_or_else(invalid)?;
-                    let receipts = details["receipts"].as_array().ok_or_else(invalid)?;
-                    let summary = crate::worker_dividend::summarize_order_account(
-                        &account.row, input, mechanism, receipts, &source.join(&account.id),
-                        &tables, result.max_residual_cny, &mut dcs_stress,
-                    )?;
-                    audited["summary"] = summary.clone();
-                    let mut summary = summary.as_object().ok_or_else(invalid)?.clone();
-                    summary.extend(account.row.as_object().ok_or_else(invalid)?.clone());
-                    summary.insert("initial_cash_cny".into(), json!(input.initial_cash));
-                    dcs_summaries.push(Value::Object(summary));
-                }
-                audited
-            }
-            OrderInput::Etf(input, formed) => {
-                let orders = etf_requests(&account.orders)?;
-                let folder = source.join(&account.id);
-                let audit = if *formed { aer_ledger_audit::audit_formed_orders(input, &orders, &folder, &row["tables"]) }
-                    else { aer_ledger_audit::audit_orders(input, &orders, &folder, &row["tables"]) };
-                let mut checked = audit.map_err(Error::bad)?;
-                if let Some((capacity, _)) = &aer {
-                    checked["capacity"] = crate::aer_capacity::audit(capacity, &folder, &row["tables"]).map_err(Error::bad)?;
-                }
-                checked
-            }
-            OrderInput::ObservedTrend(input) => {
-                let (original_refs, book, checked) = if account.is_alias {
-                    shared_trend_books.remove(&account.id).ok_or_else(invalid)?
-                } else {
-                    let book = crate::trend_base_readback::decode_book_with_contract(|filename| {
-                        let name = filename.strip_suffix(".parquet").ok_or_else(invalid)?;
-                        let raw = fs::read(source.join(&account.id).join(filename)).map_err(|_| invalid())?;
-                        if refs[name]["sha256"] != wire::sha256(&raw) || refs[name]["bytes"] != raw.len() {
-                            return Err(Error::bad("verified_evidence_changed"));
-                        }
-                        Ok(raw)
-                    }, true)?;
-                    let checked = input.audit_orders(&account.orders, &book, wire::text(&account.row, "cohort"),
-                                                     account.formation.as_ref())?;
-                    (refs, book, checked)
-                };
-                if original_refs != refs {
-                    return Err(Error::bad("verified_evidence_changed"));
-                }
-                if let Some(round) = &mut trend_evaluation { round.observe(&account.row, &book, input)?; }
-                if account.remaining_aliases > 0 {
-                    shared_trend_books.insert(account.id.clone(), (refs, book, checked.clone()));
-                }
+        let AuditedAccount {mut audit, tables, trend_book} = match computed {
+            Some(checked) => checked,
+            None => {
+                let (original_refs, checked) = shared_trend_books.remove(&account.id).ok_or_else(invalid)?;
+                if refs != original_refs { return Err(Error::bad("verified_evidence_changed")); }
                 checked
             }
         };
+        if let OrderInput::FormedStock(input) = account.input.as_ref() {
+            if let Some(round) = &mut stock_round {
+                round.observe(&account.row, input, &source.join(&account.id), &tables, &audit, fire)?;
+            }
+            if let Some(formation) = dcs {
+                let details = &formation["details"];
+                let role = wire::text(&account.row, "role");
+                let mechanism = details["mechanisms"][role].as_str().ok_or_else(invalid)?;
+                let receipts = details["receipts"].as_array().ok_or_else(invalid)?;
+                let summary = crate::worker_dividend::summarize_order_account(
+                    &account.row, input, mechanism, receipts, &source.join(&account.id),
+                    &tables, audit["max_residual_cny"].as_f64().ok_or_else(invalid)?, &mut dcs_stress,
+                )?;
+                audit["summary"] = summary.clone();
+                let mut summary = summary.as_object().ok_or_else(invalid)?.clone();
+                summary.extend(account.row.as_object().ok_or_else(invalid)?.clone());
+                summary.insert("initial_cash_cny".into(), json!(input.initial_cash));
+                dcs_summaries.push(Value::Object(summary));
+            }
+        }
+        if let (Some(round), Some(book), OrderInput::ObservedTrend(input)) =
+            (&mut trend_evaluation, &trend_book, account.input.as_ref()) {
+            round.observe(&account.row, book, input)?;
+        }
+        if account.remaining_aliases > 0 {
+            let checked = AuditedAccount { audit: audit.clone(), tables, trend_book };
+            shared_trend_books.insert(account.id.clone(), (refs, checked));
+        }
         let relative = signed_account_dir(&account.id, trend_round);
         let folder = destination.join(&relative);
         let mut evidence: Vec<_> = research_refs.keys().cloned().collect();
@@ -1064,10 +1124,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn trend_order_aliases_share_one_audited_book_and_keep_every_role() {
-        let prefix = "trend-order-aliases";
-        let root = crate::worker_fixture::create(prefix);
+    // Freeze both the valid shared-account plan and its invalid alias variants.
+    fn trend_alias_fixture(root: &Path, sessions: usize) -> (Value, Value, Vec<Value>) {
         let archive = root.join("archive");
         let release = root.join("release");
         let admissions = release.join("order-admissions");
@@ -1086,7 +1144,10 @@ mod tests {
             json!({"sha256":sha,"bytes":raw.len()})
         };
         let put = |value: &Value| put_bytes(wire::canonical(value).unwrap().as_bytes());
-        let days = ["2024-01-02", "2024-01-03", "2024-01-04", "2024-01-05"];
+        use chrono::Datelike;
+        let days: Vec<_> = chrono::NaiveDate::from_ymd_opt(2024, 1, 2).unwrap().iter_days()
+            .filter(|d| d.weekday().number_from_monday() <= 5)
+            .take(sessions).map(|d| d.to_string()).collect();
         let symbol = "510300.SH";
         let cohort = "continuous";
         let quote = json!({"open":4.0,"close":4.0,"high":4.0,"low":4.0,"volume":1000.0,
@@ -1152,7 +1213,7 @@ mod tests {
             let admission = json!({"schema":"qr-research-order-admission-v2","trial_id":"shared-orders","task_id":"task",
                 "lane":"trend_following","principal":"research","build_sha256":"c".repeat(64),"accounts":bindings,
                 "strategy_ref":strategy,"market_ref":market,"formation_ref":put(formation),"formation_contract":"trend_round",
-                "clock":{"information_cutoff":days[3],"execution_phase":"open","timezone":"Asia/Shanghai"}});
+                "clock":{"information_cutoff":days.last().unwrap(),"execution_phase":"open","timezone":"Asia/Shanghai"}});
             let sha = wire::hash(&admission).unwrap();
             let path = admissions.join(format!("{sha}.json"));
             let reference = write_json(&path, &admission);
@@ -1162,10 +1223,33 @@ mod tests {
                     "formation_contract":"trend_round","admission_ref":reference},"accounts":rows,"disclosure":"owner"})
         };
         let plan = make_plan(&bindings, &formation);
-        let origin = preflight(&plan, &release).unwrap();
         let mut changed = plan.clone();
         changed["execution"]["accounts"][0]["orders_ref"] = put(&json!([{"trade_date":days[1],
             "ts_code":symbol,"side":"buy","quantity":101,"price":{"rule":"market_open"}}]));
+        let mut changed_input = input(1, 25);
+        changed_input["account"]["quotes"][days[1].as_str()][symbol]["volume"] = json!(1100.0);
+        let mut changed_bindings = bindings.clone();
+        changed_bindings[6]["input_ref"] = put(&changed_input);
+        let input_differs = make_plan(&changed_bindings, &formation);
+        changed_bindings = bindings.clone();
+        changed_bindings[6]["orders_ref"] = put(&json!([{"trade_date":days[1],"ts_code":symbol,"side":"buy",
+            "quantity":200,"price":{"rule":"market_open"}}]));
+        let mut changed_orders = formation.clone();
+        changed_orders["accounts"]["direct_control/continuous/normal"][days[0].as_str()]["decision"]["orders"][0]["shares"] = json!(200);
+        let orders_differ = make_plan(&changed_bindings, &changed_orders);
+        let mut changed_trace = formation.clone();
+        changed_trace["accounts"]["direct_control/continuous/normal"][days[0].as_str()]["decision"]["decision_model"] = json!("changed");
+        let trace_differs = make_plan(&bindings, &changed_trace);
+        (plan, changed, vec![input_differs, orders_differ, trace_differs])
+    }
+
+    #[test]
+    fn trend_order_aliases_share_one_audited_book_and_keep_every_role() {
+        let prefix = "trend-order-aliases";
+        let root = crate::worker_fixture::create(prefix);
+        let release = root.join("release");
+        let (plan, changed, invalid_aliases) = trend_alias_fixture(&root, 4);
+        let origin = preflight(&plan, &release).unwrap();
         assert_eq!(orders_admission::load(&release, &changed).unwrap_err().code, "invalid_research_order_admission");
         for damage_receipt in [true, false] {
             let work = root.join(format!("audit-{damage_receipt}"));
@@ -1199,23 +1283,74 @@ mod tests {
             }
             assert_eq!(report["evaluation"]["comparisons"]["case"]["direct_control/normal"]["annual_return_gap"], 0.0);
         }
-        let mut changed_input = input(1, 25);
-        changed_input["account"]["quotes"][days[1]][symbol]["volume"] = json!(1100.0);
-        let mut changed_bindings = bindings.clone();
-        changed_bindings[6]["input_ref"] = put(&changed_input);
-        let changed = make_plan(&changed_bindings, &formation);
-        assert_eq!(preflight(&changed, &release).unwrap_err().code, "trend_shared_account_inputs_differ");
-        changed_bindings = bindings.clone();
-        changed_bindings[6]["orders_ref"] = put(&json!([{"trade_date":days[1],"ts_code":symbol,"side":"buy",
-            "quantity":200,"price":{"rule":"market_open"}}]));
-        let mut changed_orders = formation.clone();
-        changed_orders["accounts"]["direct_control/continuous/normal"][days[0]]["decision"]["orders"][0]["shares"] = json!(200);
-        let changed = make_plan(&changed_bindings, &changed_orders);
-        assert_eq!(preflight(&changed, &release).unwrap_err().code, "trend_shared_account_inputs_differ");
-        let mut changed_trace = formation.clone();
-        changed_trace["accounts"]["direct_control/continuous/normal"][days[0]]["decision"]["decision_model"] = json!("changed");
-        let changed = make_plan(&bindings, &changed_trace);
-        assert_eq!(preflight(&changed, &release).unwrap_err().code, "trend_shared_account_inputs_differ");
+        for invalid in invalid_aliases {
+            assert_eq!(preflight(&invalid, &release).unwrap_err().code, "trend_shared_account_inputs_differ");
+        }
+        crate::worker_fixture::cleanup(&root, prefix);
+    }
+
+    #[test]
+    fn parallel_order_replay_and_audit_match_single_worker_exactly() {
+        use std::{env, process::Command, time::Instant};
+        const CASE: &str = "worker_orders::tests::parallel_order_replay_and_audit_match_single_worker_exactly";
+        const WORK: &str = "QR_TEST_ABBA_OUTPUT";
+        // Each child gets its own environment, including the actual production override.
+        if let Some(path) = env::var_os(WORK) {
+            let work = Path::new(&path);
+            let root = work.parent().unwrap();
+            let release = root.join("release");
+            let plan = wire::parse(&fs::read(root.join("plan.json")).unwrap()).unwrap();
+            let origin = preflight(&plan, &release).unwrap();
+            resource_governor::apply_background_priority().unwrap();
+            let source = work.join("accounts");
+            fs::create_dir_all(&source).unwrap();
+            resource_governor::CAPTURED_DECISIONS.set(Some(Vec::new()));
+            let start = Instant::now();
+            let receipt = replay(&plan, &release, &origin, &source).unwrap();
+            let packet = json!({"plan":plan, "origin":origin, "replay_receipt":receipt});
+            let (report, files) = audit(&packet, &release, &source, work).unwrap();
+            let elapsed = start.elapsed();
+            for d in resource_governor::CAPTURED_DECISIONS.take().unwrap() {
+                println!("map workers={} reason={} cpus={} free={} reserve={} load={} cpu_busy={:?}",
+                    d.workers, d.reason, d.logical_cpus, d.avail_ram_bytes, d.reserve_ram_bytes,
+                    d.memory_load_pct, d.cpu_busy_pct);
+            }
+            check_delivery(&plan, &report, &files).unwrap();
+            assert_eq!(source.read_dir().unwrap().count(), 6);
+            assert_eq!(report["account_audits"].as_array().unwrap().len(), 9);
+            let bundle = native_sealing::bundle(&files).unwrap();
+            let job = json!({"run_id":"a".repeat(32),"state":"sealing","trial_id": plan["trial_id"],
+                "definition_sha256": plan["definition_sha256"], "disclosure": plan["disclosure"],
+                "principal":"research", "plan_sha256":wire::hash(&plan).unwrap()});
+            let saved = json!({"report":report, "files":files, "attested_at":"2024-07-01T00:00:00Z"});
+            let bundle_ref = json!({"sha256":wire::sha256(&bundle),"bytes":bundle.len()});
+            let manifest = native_sealing::receipt(&plan, &job, &saved, &bundle, &bundle_ref).unwrap();
+            for (name, data) in [("manifest", manifest), ("saved", saved), ("replay", receipt)] {
+                create(&work.join(format!("{name}.json")), wire::canonical(&data).unwrap().as_bytes()).unwrap();
+            }
+            println!("ABBA limit={} replay_audit_ms={:.3}", env::var("QR_BACKTEST_MAX_WORKERS").unwrap(),
+                elapsed.as_secs_f64()*1000.0);
+            return;
+        }
+
+        let prefix = "parallel-order-exact";
+        let root = crate::worker_fixture::create(prefix);
+        let (plan, _, _) = trend_alias_fixture(&root, 96);
+        create(&root.join("plan.json"), wire::canonical(&plan).unwrap().as_bytes()).unwrap();
+        let reference = root.join("case0");
+        for (i, limit) in ["1","4","4","1"].iter().enumerate() {
+            let output = root.join(format!("case{i}"));
+            let run = Command::new(env::current_exe().unwrap()).args(["--exact", CASE, "--nocapture"])
+                .env("QR_BACKTEST_MAX_WORKERS", limit).env(WORK, &output).output().unwrap();
+            println!("{}", String::from_utf8_lossy(&run.stdout));
+            assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+            let inventory = worker::evidence_files(&output).unwrap();
+            assert_eq!(inventory, worker::evidence_files(&reference).unwrap());
+            for file in inventory.as_object().unwrap().keys() {
+                assert!(fs::read(output.join(file)).unwrap() == fs::read(reference.join(file)).unwrap(), "{file}");
+            }
+            println!("ABBA files={} inventory_sha256={}", inventory.as_object().unwrap().len(), wire::hash(&inventory).unwrap());
+        }
         crate::worker_fixture::cleanup(&root, prefix);
     }
 

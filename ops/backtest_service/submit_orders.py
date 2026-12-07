@@ -37,9 +37,7 @@ def main():
     if not isinstance(token, str) or re.fullmatch(r'[A-Za-z0-9_-]{32,256}', token) is None:
         raise ValueError('Backtest service token is unavailable')
     spec = parse_json(args.spec.read_bytes())
-    required = {'trial_id', 'task_id', 'lane', 'accounts'}
-    if not isinstance(spec, dict) or not required <= set(spec) <= required | {'admission_sha256', 'use_admitted_inputs', 'opening_clock'}:
-        raise ValueError('Specify trial_id, task_id, lane and accounts')
+    validate_spec(spec)
     from contextlib import nullcontext
     register_clock, submit_clock = nullcontext(), nullcontext()
     release = args.clock_release
@@ -63,6 +61,18 @@ def main():
 
 
 def register(endpoint, token, spec, spec_path):
+    return post(endpoint, token, '/order-plans', plan_request(spec, spec_path),
+                timeout=600 if 'admission_sha256' in spec else 90)
+
+
+def validate_spec(spec):
+    required = {'trial_id', 'task_id', 'lane', 'accounts'}
+    if not isinstance(spec, dict) or not required <= set(spec) <= required | {'admission_sha256', 'use_admitted_inputs', 'opening_clock'}:
+        raise ValueError('Specify trial_id, task_id, lane and accounts')
+
+
+def plan_request(spec, spec_path):
+    """Build the Rust wire request from a frozen client spec and its relative files."""
     admission = {}
     if 'admission_sha256' in spec:
         digest = spec['admission_sha256']
@@ -151,7 +161,7 @@ def register(endpoint, token, spec, spec_path):
     plan_request = {key: spec[key] for key in ('trial_id', 'task_id', 'lane')} | {'accounts': bindings} | admission
     if not use_admitted_inputs:
         plan_request['inputs'] = inputs
-    return post(endpoint, token, '/order-plans', plan_request, timeout=600 if admission else 90)
+    return plan_request
 
 
 def post(endpoint, token, path, value, *, timeout):
