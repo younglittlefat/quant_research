@@ -1,5 +1,7 @@
 # 趋势与红利螺旋提升项目前视偏差专项排查报告
 
+**P0 趋势勘误（2026-12-07）**　TS88-09 的历史连续户年化 31.50%、最大回撤 28.81%。在同一冻结池中，去掉定向选择的通用 Top-1 年化 5.17%、最大回撤 65.23%，加对称保护为 3.74%、53.25%。仅撤去 2021-09-24 的急涨减半，原策略最大回撤即升至 35.18%。两条实盘对照的 v2 点名判定均未通过。[逐步消融、留一事件与服务回执](../trend-ts88-09-debiased-20261207/README.md)
+
 - **排查与方案日期**：2026-12-07
 - **审计与防护范围**：第一部分取证覆盖趋势 lane 螺旋提升项目（R63–R88，`TS74-04 / TS75-04 / TS75-02 → TS80 控制 → TS82-05 → TS84-03 → TS85-09 → TS86-02 → TS87-06 及其现金控制 → TS88-09`）与红利 lane 螺旋提升项目（A–D → `DSD01`／固定六槽、F–V → `DSV03`、X–Z → `DSZ04`）；第二部分方案面向**全部 6 条已注册 lane**（`trend_following`、`a_share_dividend_income`、`bank_fire_cashflow`、`adaptive_etf_rotation`、`equity_market_neutral`、`financial_sector_tactical_allocation`）及**后续所有新研究／新 lane**。
 - **协同审计与方案集成**：第一部分（前视偏差取证）与第二部分初稿由 Root（Gemini 4 Neon）与独立协同者（ChatGPT GPT-6.2 Astra `xhigh`）独立产出并交叉复核；第二部分随后提交 Antigravity Claude Opus 5.5（`thought_level="high"`，为该 provider 最高档）进行全 lane 对抗评审，按其尖锐意见删改不合适设计、吸收全仓通用亮点并完成终版定稿。审计检出提交为 `a778f613731e78b86fd0b9a71c2ba3c98a51e1a1`，未改动策略或历史数据文件，未新开金融回测。
