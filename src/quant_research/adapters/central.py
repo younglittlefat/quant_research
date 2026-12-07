@@ -306,9 +306,17 @@ class CentralStore:
                 'query': query, 'lane': lane, 'run_id': run_id,
                 'coverage': 'Up to 500 matching operational_review revisions with document entries; excludes older unregistered documents and full Markdown text. Recorded status is a snapshot, not current Git authority. Use scoped rg for local docs/reports; resolve SHA for original bytes.'}
 
-    def object_path(self, digest):
+    def _loose_object_path(self, digest):
         check(bool(re.fullmatch('[0-9a-f]{64}',digest)), 'invalid object digest')
         return self.archive_root/'quant_research'/'objects'/'sha256'/digest[:2]/digest[2:4]/digest
+
+    def object_path(self, digest):
+        loose = self._loose_object_path(digest)
+        if loose.is_file():
+            return loose
+        from .cas_pack import resolve_packed_object
+        packed = resolve_packed_object(self.archive_root, digest)
+        return packed if packed is not None else loose
 
     def stage_object(self, source, expected=None):
         started = time.perf_counter()
@@ -321,8 +329,13 @@ class CentralStore:
         return item
 
     def _stage_known_object(self, source, digest, measurements, *, prepare_directory=False):
-        target = self.object_path(digest)
         uri = f'bt-archive://quant_research/sha256/{digest[:2]}/{digest[2:4]}/{digest}'
+        target = self._loose_object_path(digest)
+        if not target.is_file():
+            from .cas_pack import resolve_packed_object
+            packed = resolve_packed_object(self.archive_root, digest)
+            if packed is not None:
+                return {'sha256': digest, 'byte_size': packed.stat().st_size, 'uri': uri}
 
         def checked_item():
             identity = artifact_file_identity(target)

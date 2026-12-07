@@ -22,7 +22,7 @@ def binding_locations_private(ctx, binding_ref):
     """Preserve an already private binding; foreign bindings still get copied."""
     assert ctx.spec['purpose'] == 'engineering_fixture'
     namespace = nas_output(ctx.parameters['fixture_root']).resolve()
-    assert namespace.is_relative_to(Path(r'\\fnos\backtesting_archive\quant_research\tests\round13').resolve())
+    assert namespace.is_relative_to(Path(r'\\fnos\quant\backtesting_archive\quant_research\tests\round13').resolve())
     binding = _read(binding_ref)
     profile = _read(binding['profile_ref'])
     locations = (profile['gate_root'], profile['output_root'],

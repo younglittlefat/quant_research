@@ -6,7 +6,7 @@
 
 ## 数据实际放在哪里
 
-连接现有NAS MySQL的`qlib_data`数据库。约20.40GB指NAS文件对象的字节数，不是写入MySQL的正文体积；文件实际位于`\\FNOS\backtesting_archive\quant_research\objects\sha256`，由`BT_ARCHIVE_ROOT`映射。
+连接现有NAS MySQL的`qlib_data`数据库。约20.40GB指NAS文件对象的字节数，不是写入MySQL的正文体积；文件实际位于`\\FNOS\quant\backtesting_archive\quant_research\objects\sha256`（2026-12-07 已由 `\\FNOS\backtesting_archive` 迁移至 `/vol5/1000/quant/backtesting_archive`），由`BT_ARCHIVE_ROOT`映射。
 
 | 内容 | MySQL表 | 2026-09-10回读结果 |
 | --- | --- | --- |

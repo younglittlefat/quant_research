@@ -761,12 +761,12 @@
       ],
       "inner_method_source_refs": {
         "replay": {
-          "path": "\\\\fnos\\backtesting_archive\\quant_research\\objects\\sha256\\15\\dc\\15dca0681fd8855fea59f7be1d6fd306e6d62e0a96dfb7d090edaf297e872d3c",
+          "path": "\\\\fnos\\quant\\backtesting_archive\\quant_research\\objects\\sha256\\15\\dc\\15dca0681fd8855fea59f7be1d6fd306e6d62e0a96dfb7d090edaf297e872d3c",
           "sha256": "15dca0681fd8855fea59f7be1d6fd306e6d62e0a96dfb7d090edaf297e872d3c",
           "bytes": 10584
         },
         "audit": {
-          "path": "\\\\fnos\\backtesting_archive\\quant_research\\objects\\sha256\\15\\dc\\15dca0681fd8855fea59f7be1d6fd306e6d62e0a96dfb7d090edaf297e872d3c",
+          "path": "\\\\fnos\\quant\\backtesting_archive\\quant_research\\objects\\sha256\\15\\dc\\15dca0681fd8855fea59f7be1d6fd306e6d62e0a96dfb7d090edaf297e872d3c",
           "sha256": "15dca0681fd8855fea59f7be1d6fd306e6d62e0a96dfb7d090edaf297e872d3c",
           "bytes": 10584
         }
