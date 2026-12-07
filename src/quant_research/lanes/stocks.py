@@ -2,6 +2,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 from quant_research.core.experiment import EvidenceError
+from quant_research.core.admission import DecisionClock
 from quant_research.adapters.storage import Snapshot
 
 
@@ -36,8 +37,7 @@ def build(snapshot:Snapshot, calendar):
         reports=table if reports is None else reports.merge(table,on=['ts_code','end_date'],how='outer',validate='one_to_one')
     visible_cols=[c for c in reports if c.endswith('_visible')]
     reports['source_ann_date']=reports[visible_cols].max(axis=1)
-    idx=calendar.searchsorted(reports.source_ann_date.to_numpy(),side='right')
-    reports['available_at']=pd.to_datetime([calendar[i] if i<len(calendar) else pd.NaT for i in idx])
+    reports['available_at']=DecisionClock().next_available_session(reports.source_ann_date, calendar)
     reports=reports.dropna(subset=['available_at'])
     # On a release day use the newest fiscal year now visible, never a late
     # correction to an older annual statement as the latest economic state.
@@ -46,7 +46,8 @@ def build(snapshot:Snapshot, calendar):
     f=snapshot.table('formation_features').copy()
     f.formation_date=pd.to_datetime(f.formation_date)
     keep=['ts_code','formation_date','industry','industry_name','circ_mv','adv20','beta120','vol120','turnover_rate','pit_name','listed_date','payout','close_price']
-    f=f[keep]
+    keep += [c for c in ('industry_known_at','industry_vintage','factor_known_at') if c in f]
+    f=f.loc[visible_features(f), keep]
     # Backward asof takes the last same-day row. Keep the newest fiscal period
     # last explicitly; sorting only availability can scramble these ties.
     reports=reports.sort_values(['available_at','ts_code','end_date'],kind='stable')
@@ -92,6 +93,20 @@ def residual_score(g, value):
     return y-pd.Series(x.to_numpy()@coefficients,index=g.index)
 
 
+def visible_features(frame):
+    """Apply the information cutoff before any cross-sectional rank or fit."""
+    valid = pd.Series(True, index=frame.index)
+    for field in ('listed_date', 'available_at', 'factor_known_at', 'industry_known_at'):
+        if field in frame:
+            raw = frame[field]
+            dates = pd.to_datetime(raw.astype('string') if pd.api.types.is_numeric_dtype(raw) else raw, format='mixed')
+            cutoff = frame.formation_date
+            if dates.dt.tz is not None:
+                cutoff = cutoff.dt.tz_localize('Asia/Shanghai')
+            valid &= dates.le(cutoff)
+    return valid
+
+
 def targets(frame,lane,key,*,direction=1, end='2026-09-08'):
     days=pd.DatetimeIndex(sorted(frame.formation_date.unique()))
     days=days[(days>='2022-01-04')&(days<=end)]
@@ -104,7 +119,7 @@ def targets(frame,lane,key,*,direction=1, end='2026-09-08'):
         if fire:
             # Existing payout feature is a PIT trailing cash-yield proxy, not a forecast.
             valid &= g.payout.notna()&g.payout.gt(0)
-        pool=g[valid].copy()
+        pool=g[valid & visible_features(g)].copy()
         pool=pool[pool.groupby('industry').ts_code.transform('size').ge(4)].copy()
         if len(pool)<40: raise EvidenceError('source','insufficient financial source cohort',day=str(day),mechanism=key,count=len(pool))
         residual=residual_score(pool,pool[key])
@@ -137,4 +152,8 @@ def targets(frame,lane,key,*,direction=1, end='2026-09-08'):
         if fire:
             rows.extend([{'formation_date':day,'ts_code':c,'target_weight':w,'available_at':day,'industry':'government_fund'} for c,w in [('511010.SH',.175),('511260.SH',.075)]])
         receipts.append({'formation_date':day,'source_qualified':len(pool),'selected':len(chosen),'residual_std':float(residual.std()),'source_ann_max':pool.source_ann_date.max(),'formation_gross':1.})
-    return pd.DataFrame(rows),pd.DataFrame(receipts)
+    receipt = pd.DataFrame(receipts)
+    if 'industry_known_at' not in frame or 'industry_vintage' not in frame or frame.industry_vintage.isna().any():
+        receipt.attrs['limitations'] = [{'status': 'industry_taxonomy_unprovenanced',
+                                         'reason': 'formation_features lacks dated industry provenance'}]
+    return pd.DataFrame(rows),receipt

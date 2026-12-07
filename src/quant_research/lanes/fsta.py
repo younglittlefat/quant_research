@@ -19,11 +19,17 @@ def wide(frame,field):
 
 def membership_map(memberships,calendar,codes):
     result=pd.DataFrame('',index=calendar,columns=codes)
+    cutoffs = DecisionClock().at(calendar) if 'known_at' in memberships else None
     for r in memberships[memberships.ts_code.isin(codes)].itertuples():
         if r.subindustry not in ['broker','insurer','other_financial','bank']:continue
-        start=pd.to_datetime(r.in_date);end=pd.to_datetime(r.out_date,errors='coerce')
+        start=pd.Timestamp(str(r.in_date));end=pd.to_datetime(str(r.out_date),errors='coerce')
         mask=calendar>=start
         if pd.notna(end):mask &= calendar<=end
+        if 'known_at' in memberships:
+            if pd.isna(r.known_at):
+                raise EvidenceError('timing','missing_known_at',instrument=r.ts_code)
+            known = DecisionClock().publications([str(r.known_at)])[0]
+            mask &= cutoffs >= known
         previous=result.loc[mask,r.ts_code]
         if ((previous!='')&(previous!=r.subindustry)).any():
             raise EvidenceError('source','ambiguous historical financial subindustry',instrument=r.ts_code,date=str(start))
@@ -37,9 +43,13 @@ def beta(returns,state,window=126):
 
 def annual_features(financial,dates,codes,calendar,balances=None):
     f=financial.copy()
-    for name in ['ann_date','end_date']:f[name]=pd.to_datetime(f[name],format='%Y%m%d',errors='coerce')
-    f=f[f.end_date.dt.month.eq(12)&f.end_date.dt.day.eq(31)&f.ann_date.notna()].copy()
-    f['available_at']=f.ann_date.map(lambda d:calendar[calendar.searchsorted(d,side='right')] if calendar.searchsorted(d,side='right')<len(calendar) else pd.NaT)
+    clock = DecisionClock()
+    announcement_fields = [name for name in ('ann_date','f_ann_date') if name in f]
+    for name in ['end_date', *announcement_fields]:
+        f[name]=pd.to_datetime(f[name],format='%Y%m%d',errors='coerce')
+    f['visible_date']=f[announcement_fields].max(axis=1)
+    f=f[f.end_date.dt.month.eq(12)&f.end_date.dt.day.eq(31)&f.visible_date.notna()].copy()
+    f['available_at']=clock.next_available_session(f.visible_date,calendar)
     groups={c:g for c,g in f.groupby('ts_code')}
     balance_groups={}
     if balances is not None:
@@ -47,14 +57,14 @@ def annual_features(financial,dates,codes,calendar,balances=None):
         for name in ['ann_date','f_ann_date','end_date']:b[name]=pd.to_datetime(b[name],format='%Y%m%d',errors='coerce')
         b['visible_date']=b[['ann_date','f_ann_date']].max(axis=1)
         b=b[b.end_date.dt.month.eq(12)&b.visible_date.notna()].copy()
-        b['available_at']=b.visible_date.map(lambda d:calendar[calendar.searchsorted(d,side='right')] if calendar.searchsorted(d,side='right')<len(calendar) else pd.NaT)
+        b['available_at']=clock.next_available_session(b.visible_date,calendar)
         balance_groups={c:g for c,g in b.groupby('ts_code')}
     rows=[]
     for day in dates:
         for code in codes:
             g=groups.get(code)
             if g is None:continue
-            visible=g[g.available_at.le(day)].sort_values(['end_date','ann_date']).drop_duplicates('end_date',keep='last')
+            visible=g[g.available_at.le(day)].sort_values(['end_date','visible_date','ann_date']).drop_duplicates('end_date',keep='last')
             if visible.empty:continue
             last=visible.iloc[-1]
             if (day-last.end_date).days>550:continue

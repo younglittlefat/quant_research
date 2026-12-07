@@ -1,5 +1,6 @@
 """Freeze a dividend study in the research catalog or register its signed historical observations."""
 import argparse
+from datetime import datetime, timezone
 from hashlib import sha256
 import json
 import os
@@ -16,6 +17,7 @@ from quant_research.continuity.central_ledger import MySQLResearchLedger
 from quant_research.continuity.delivery import ANALYSIS_FIELDS
 from quant_research.continuity.session import load_session, record_deliveries
 from quant_research.core.experiment import EvidenceError, canonical_hash
+from quant_research.core.visibility import prior_results_visible
 from quant_research.lanes.dividend_income import LANE
 from quant_research_backtest_service.admission import publish_once
 from quant_research_backtest_service.dividend_search import SCHEMA
@@ -91,6 +93,23 @@ def git_bytes(args, path):
     return subprocess.check_output(['git', '-C', str(args.workspace), 'cat-file', 'blob', args.commit + ':' + path])
 
 
+def installed_publications(lane, freeze_ts):
+    root = Path(os.environ['LOCALAPPDATA']) / 'QuantResearch/BacktestEngineering'
+    visible, prefixes = {}, set()
+    for pointer in sorted(root.glob('active-release*.txt')):
+        release = Path(pointer.read_text(encoding='utf-8-sig').strip())
+        settings = json.loads((release / 'installation.json').read_bytes())
+        prefix = settings['store_prefix']
+        if prefix in prefixes:
+            continue
+        prefixes.add(prefix)
+        jobs = CentralStore(prefix=prefix, archive_root=settings['archive_root'])
+        for row in prior_results_visible(jobs, lane=lane, freeze_ts=freeze_ts):
+            visible[row['run_id']] = row
+    require(prefixes, 'no_installed_publication_stores')
+    return sorted(visible.values(), key=lambda row: (row['published_at'], row['run_id']))
+
+
 def freeze(args, store, session, revision):
     require(re.fullmatch('[0-9a-f]{40}', args.commit) and subprocess.check_output(
         ['git', '-C', str(args.workspace), 'cat-file', '-t', args.commit]).strip() == b'commit', 'expected_git_commit')
@@ -121,9 +140,14 @@ def freeze(args, store, session, revision):
     if criteria:
         body['research_criteria'] = criteria
     if old:
+        for field in ('freeze_ts', 'prior_results_visible'):
+            if field in old:
+                body[field] = old[field]
         require(old == body, 'conflicting_dividend_freeze')
     else:
         require(not any((args.folder / name).exists() for name in RESULT_FILES), 'late_dividend_freeze')
+        body['freeze_ts'] = datetime.now(timezone.utc).isoformat()
+        body['prior_results_visible'] = installed_publications(LANE, body['freeze_ts'])
     prior = read_ref(store, body['prior_base'])
     if comparison:
         if 'reference_key' in comparison:

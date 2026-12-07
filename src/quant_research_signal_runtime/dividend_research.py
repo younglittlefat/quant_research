@@ -230,7 +230,8 @@ def source_version():
     code = [*(src/"quant_research_signal_runtime"/n for n in ("dividend_sources.py","dividend_features.py","dividend_market.py","dividend_research.py")),
             *src.glob("quant_research_signals/dividend_income.py"),
             *src.glob("quant_research/lanes/dividend_income.py"), *src.glob("quant_research/markets/*.py"),
-            src/"quant_research/core/audit.py", src/"quant_research/core/evaluation.py"]
+            src/"quant_research/core/audit.py", src/"quant_research/core/evaluation.py",
+            src/"quant_research/core/asof.py"]
     return {p.relative_to(src).as_posix():digest(p) for p in code}
 
 

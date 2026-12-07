@@ -60,7 +60,6 @@ def capture_static(root, cutoff, query, con):
     files = {
         "stock_master": ("SELECT ts_code,name,list_date,delist_date,market FROM instrument_basic "
                          "WHERE data_type='stock' AND market IN ('主板','科创板','创业板')", ()),
-        "industry": ("SELECT ts_code,l1_name,in_date,out_date FROM stock_sw_industry_membership_history", ()),
         "etf_master": ("SELECT b.ts_code,b.csname,b.index_code,b.index_name,b.mgt_fee,b.list_date,"
                        "i.delist_date,b.list_status,b.etf_type FROM tushare_etf_basic b LEFT JOIN "
                        "instrument_basic i ON b.ts_code=i.ts_code AND i.data_type='etf'", ()),
@@ -78,6 +77,13 @@ def capture_static(root, cutoff, query, con):
         path = root / (key + ".parquet")
         if not path.exists():
             persist(path, sql_frame(con, sql, params))
+    industry = root / "industry.parquet"
+    if not industry.exists():
+        table = "stock_sw_industry_membership_history"
+        columns = set(sql_frame(con, "SHOW COLUMNS FROM " + table)["Field"])
+        fields = ["ts_code", "l1_name", "in_date", "out_date"]
+        fields.extend(c for c in ("known_at", "published_at", "vintage_id", "source_ref") if c in columns)
+        persist(industry, sql_frame(con, "SELECT " + ",".join(fields) + " FROM " + table))
     calendar = root / "calendar.parquet"
     if not calendar.exists():
         chunks = [fetch(query, "trade_cal", exchange="SSE", start_date=f"{year}0101",

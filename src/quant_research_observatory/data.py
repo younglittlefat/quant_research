@@ -430,6 +430,31 @@ class ObservatoryData:
                'comparison_context': {k: ci.get(k) for k in (*compare_keys, source_key)},
                'result_item_id': result.get('item_id'), 'result_comparison_id': result.get('delivery_comparison_id'),
                'metrics_source': ref, 'metrics_loaded': True}
+        from quant_research.core.live_selection import nomination_evidence
+        evidence = nomination_evidence(evaluation if current else result)
+        if evidence:
+            out['nomination_evidence'] = evidence
+        if current:
+            # Same signed replacement, same candidate/Base pair and window.
+            # A label such as "cost" alone does not establish a 2x scenario.
+            checks = dict((evidence or {}).get('stress_checks') or {})
+            normal = candidate['identity']
+            for name, alternate in new_books.items():
+                paired = 'base:' + name
+                if (alternate['role'] != candidate['role'] or paired not in new_books
+                        or new_books[paired]['role'] != base['role']
+                        or evaluation['cohorts'].get(paired) != span or paired not in evaluation['comparisons']):
+                    continue
+                ci_alt, bi_alt = alternate['identity'], new_books[paired]['identity']
+                if not all(ci_alt.get(k) == bi_alt.get(k) for k in ('cost', 'delay', 'withdrawal')):
+                    continue
+                if ci_alt['withdrawal'] != normal['withdrawal']:
+                    continue
+                for label, multiplier, lag in (('cost_2x', 2, 0), ('delay_1d', 1, 1)):
+                    if ci_alt['cost'] == multiplier * normal['cost'] and ci_alt['delay'] == normal['delay'] + lag:
+                        checks[label] = evaluation['comparisons'][paired]
+            if checks:
+                out['nomination_evidence'] = {**(evidence or {}), 'stress_checks': checks}
         out['comparability_evidence'] = review_evidence or (ref if exact else None)
         out['comparability_error'] = comparability_error
         if current:

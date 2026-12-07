@@ -7,6 +7,8 @@ import numpy as np
 import pandas as pd
 
 from quant_research.adapters.central import CentralStore
+from quant_research.core.asof import asof
+from quant_research.core.experiment import EvidenceError
 from quant_research_signals.dividend_income import (covered_income, fund_income, mixed_income,
     persistent_income, same_sector_control, stock_slots)
 from .dividend_market import capture_shares
@@ -196,9 +198,36 @@ def normalize_events(root, *, leader_corrections=True):
 
 
 def sector_at(industry, day):
+    """Original interval-only lookup for frozen four-column reporting inputs."""
+    if 'published_at' in industry or 'known_at' in industry:
+        return sector_asof(industry, day)
+    return _interval_sectors(industry, day)
+
+
+def _interval_sectors(industry, day):
     part = industry[industry.in_date.le(day) & (industry.out_date.isna() | industry.out_date.gt(day))]
     single = part.groupby("ts_code").l1_name.agg(["first", "nunique"])
     return single.loc[single["nunique"].eq(1), "first"].to_dict()
+
+
+def sector_asof(industry, day):
+    """Use the original exclusive out_date and require a visible taxonomy for each active code."""
+    cutoff = pd.Timestamp(day)
+    start = pd.to_datetime(industry.in_date.astype('string'), format='mixed')
+    end = pd.to_datetime(industry.out_date.astype('string'), format='mixed')
+    current = industry.loc[start.le(cutoff) & (end.isna() | end.gt(cutoff))].copy()
+    if 'known_at' in current and 'published_at' in current:
+        dates = current[['known_at', 'published_at']].apply(pd.to_datetime, format='mixed')
+        current['known_at'] = dates.max(axis=1)
+        current = current.drop(columns='published_at')
+    known = 'known_at' if 'known_at' in current else 'published_at'
+    if known not in current or current[known].isna().any():
+        raise EvidenceError('source', 'historical_taxonomy_unavailable', day=str(day))
+    rows, _ = asof(current, cutoff, valid_from='in_date', valid_to='out_date', known_at=known)
+    missing = set(current.ts_code) - set(rows.ts_code)
+    if missing:
+        raise EvidenceError('source', 'historical_taxonomy_unavailable', day=str(day), instruments=sorted(missing))
+    return rows.set_index('ts_code').l1_name.to_dict()
 
 
 def finance_at(tables, day, *, period_start=None):
@@ -342,7 +371,7 @@ def holdings_at(reports, day):
     return data
 
 
-def build(root, stock, fund, *, observe=None):
+def build(root, stock, fund, *, observe=None, reproduce_legacy_taxonomy=False):
     stocks = stack(root/"stock_list")
     stocks = stocks[stocks.market.isin(["主板","科创板","创业板"]) &
                     ~stocks.ts_code.str.startswith(("200","900","689"))].drop_duplicates("ts_code").set_index("ts_code")
@@ -376,7 +405,7 @@ def build(root, stock, fund, *, observe=None):
         day = path.stem
         quotes = pd.read_parquet(path)
         quotes = quotes[quotes.volume.gt(0) & quotes.close_price.gt(0)]
-        sectors = sector_at(industry, day)
+        sectors = (_interval_sectors if reproduce_legacy_taxonomy else sector_asof)(industry, day)
         def prices(master, category):
             active = master.list_date.le(day) & (master.delist_date.isna() | master.delist_date.gt(day))
             q = quotes[quotes.data_type.eq(category)].set_index("ts_code").close_price

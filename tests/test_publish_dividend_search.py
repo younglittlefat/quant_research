@@ -53,6 +53,8 @@ def test_freeze_retry_uses_original_session_revision_and_refuses_late_registrati
     monkeypatch.setattr(admin, 'active_reference_books', verified)
     monkeypatch.setattr(admin.subprocess, 'check_output', lambda args: b'commit\n')
     monkeypatch.setattr(admin, 'git_bytes', lambda args, path: blobs[path])
+    publications = Mock(return_value=[{'run_id': 'X'}, {'run_id': 'Y'}])
+    monkeypatch.setattr(admin, 'installed_publications', publications)
     result = admin.freeze(args, store, session, 'revision-at-freeze')
     assert (folder/'criteria-at-freeze.md').read_bytes() == blobs['criteria.md']
     reference = records[admin.key(args.session, 'case-a', 'freeze')].get('active_reference')
@@ -67,6 +69,9 @@ def test_freeze_retry_uses_original_session_revision_and_refuses_late_registrati
         'DSV03 双路径 v1' if dual else None)
     (folder/'submission.json').touch()
     assert admin.freeze(args, store, session, 'later-revision') == result
+    frozen = records[admin.key(args.session, 'case-a', 'freeze')]
+    assert frozen['prior_results_visible'] == publications.return_value
+    publications.assert_called_once_with(admin.LANE, frozen['freeze_ts'])
     blobs['criteria.md'] = b'different criteria\n'
     with pytest.raises(ValueError, match='conflicting_dividend_freeze'):
         admin.freeze(args, store, session, 'later-revision')

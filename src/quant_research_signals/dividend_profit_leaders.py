@@ -10,7 +10,8 @@ from .dividend_income_risk import _ordered, _valid_returns, _with_base, covered_
 from .dividend_sectors import BASE, _floor
 
 
-LEADER_SECTORS = ("银行", "煤炭", "石油石化", "公用事业", "交通运输", "通信", "食品饮料")
+# An admitted pre-split SW vintage has one mining sector competing for two seats.
+LEADER_SECTORS = ("银行", "煤炭", "石油石化", "公用事业", "交通运输", "通信", "食品饮料", "采掘")
 SECTOR_ORDER = {sector: rank for rank, sector in enumerate(LEADER_SECTORS)}
 NETWORK_SECTORS = ("公用事业", "交通运输", "通信")
 CANDIDATES = tuple(f"DSM0{i}" for i in range(1, 6))

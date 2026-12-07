@@ -32,6 +32,27 @@ class DecisionClock:
         result = pd.DatetimeIndex(pd.to_datetime(values))
         return result.tz_localize(self.timezone) if result.tz is None else result.tz_convert(self.timezone)
 
+    def next_available_session(self, dates, calendar):
+        """First exchange session strictly after each release, or NaT beyond the calendar."""
+        sessions = pd.DatetimeIndex(calendar)
+        positions = sessions.searchsorted(pd.DatetimeIndex(dates), side='right')
+        return sessions.insert(len(sessions), pd.NaT).take(positions)
+
+    def external_known_at(self, values, *, source_timezone, close_time='16:00'):
+        stamps = pd.DatetimeIndex(pd.to_datetime(values, format='mixed'))
+        if stamps.tz is None:
+            close = time.fromisoformat(close_time)
+            # A daily close cannot be published before that market's closing bell.
+            close_stamps = stamps.normalize() + pd.Timedelta(hours=close.hour, minutes=close.minute,
+                                                             seconds=close.second)
+            stamps = stamps.where(stamps >= close_stamps, close_stamps).tz_localize(source_timezone)
+        return stamps.tz_convert(self.timezone)
+
+    def assert_no_future_leak(self, decision_ts, available_ts):
+        cutoff, available = self.publications([decision_ts])[0], self.publications([available_ts])[0]
+        if pd.isna(cutoff) or pd.isna(available) or available > cutoff:
+            raise EvidenceError('timing', 'publication_after_decision', decision=str(cutoff), available=str(available))
+
     def check_execution(self, formation, execution):
         if isinstance(formation, pd.Timestamp) and isinstance(execution, pd.Timestamp):
             decision, fill = self._at_timestamp(formation, False), self._at_timestamp(execution, True)

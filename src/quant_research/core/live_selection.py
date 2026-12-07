@@ -2,6 +2,16 @@
 import math
 
 
+def nomination_evidence(report):
+    """Read current evidence or older receipt-level fields without inferring missing checks."""
+    evidence = dict(report.get('nomination_evidence') or {})
+    for field in ('formation_authenticated', 'formation_unauthenticated', 'prior_results_visible',
+                  'parent_strategy', 'declared_universe', 'diagnostics_2020', 'noise_margin', 'stress_checks'):
+        if field in report:
+            evidence[field] = report[field]
+    return evidence
+
+
 def nomination_decision(candidate, incumbent):
     """Both drawdowns are signed peak-to-trough returns (zero or negative)."""
     for metrics in (candidate, incumbent):
@@ -16,3 +26,62 @@ def nomination_decision(candidate, incumbent):
         raise ValueError('Candidate and deployed strategy have different session counts')
     return (candidate['total_return'] > incumbent['total_return']
             and candidate['max_drawdown'] >= incumbent['max_drawdown'])
+
+
+def nomination_decision_v2(candidate, incumbent, *, noise_margin=None, stress_checks=None,
+                           formation_authenticated=True, diagnostics_2020=None):
+    """Apply A+C to a standard continuous-account pair.
+
+    Stress cells cost_2x and delay_1d each contain candidate and control metrics.
+    Diagnostics carry full_window and a C1..C10 flags mapping. C3 may supply
+    bootstrap_se in the same cumulative-return units as the ordinary accounts.
+    """
+    legacy = nomination_decision(candidate, incumbent)
+    excess = candidate['total_return'] - incumbent['total_return']
+    drawdown = candidate['max_drawdown'] - incumbent['max_drawdown']
+    reasons = []
+    if excess <= 0:
+        reasons.append('return_not_higher')
+    if drawdown < 0:
+        reasons.append('deeper_drawdown')
+    if formation_authenticated is not True:
+        reasons.append('formation_unauthenticated' if formation_authenticated is False else 'formation_unverified')
+
+    diagnostics = diagnostics_2020 or {}
+    flags = diagnostics.get('flags', diagnostics)
+    flags = {f'C{i}': flags.get(f'C{i}', 'unverified') for i in range(1, 11)}
+    statuses = [value.get('status') if isinstance(value, dict) and 'status' in value else value
+                for value in flags.values()]
+    full = (diagnostics.get('full_window') is True and
+            diagnostics.get('start', '2020-01-02') == '2020-01-02' and
+            diagnostics.get('sessions', candidate['sessions']) == candidate['sessions'] and
+            all(value not in (None, 'unverified', 'not_run') for value in statuses))
+    if not full:
+        reasons.append('diagnostics_2020_unverified')
+    if noise_margin is None and isinstance(flags['C3'], dict):
+        noise_margin = flags['C3'].get('bootstrap_se')
+    if noise_margin is None:
+        reasons.append('noise_margin_unverified')
+    elif type(noise_margin) not in (int, float) or not math.isfinite(noise_margin) or noise_margin < 0:
+        raise ValueError('Invalid C3 noise margin')
+    elif excess <= noise_margin:
+        reasons.append('within_noise_margin')
+
+    stress = {}
+    for scenario in ('cost_2x', 'delay_1d'):
+        pair = (stress_checks or {}).get(scenario) or {}
+        left, right = pair.get('candidate') or {}, pair.get('control') or {}
+        fields = ('total_return', 'max_drawdown', 'sessions')
+        status = 'unverified'
+        if all(metrics.get(k) is not None for metrics in (left, right) for k in fields):
+            nomination_decision(left, right)  # includes signed drawdown and matched-session validation
+            if left['sessions'] == candidate['sessions']:
+                inverted = left['total_return'] < right['total_return'] or left['max_drawdown'] < right['max_drawdown']
+                status = 'inverted' if inverted else 'passed'
+        stress[scenario] = status
+        if status != 'passed':
+            reasons.append(f'{scenario}_{status}')
+    return {'qualified': not reasons, 'legacy_performance_match': legacy, 'reasons': reasons,
+            'unrounded_return_margin': excess, 'unrounded_drawdown_margin': drawdown,
+            'noise_margin': noise_margin, 'stress_status': stress,
+            'diagnostic_badges': {'full_window': full, 'flags': flags}}

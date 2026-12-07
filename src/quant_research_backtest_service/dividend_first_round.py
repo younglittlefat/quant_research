@@ -67,7 +67,8 @@ def _signals(root, observer_factory=None):
     require((raw / "record_share_upper_bounds.parquet").is_file(), "missing_frozen_share_bounds")
     stocks, funds = normalize_events(raw)
     observer = observer_factory(raw, stocks, funds) if observer_factory else None
-    targets, features, coverage = build(raw, stocks, funds, observe=observer.observe if observer else None)
+    targets, features, coverage = build(raw, stocks, funds, observe=observer.observe if observer else None,
+                                       reproduce_legacy_taxonomy=True)
     # The archived formation is a parity witness. The recomputed values drive execution.
     for name, frame in (("targets", targets), ("features", features), ("coverage", coverage)):
         frozen = pd.read_parquet(root / "prepared" / (name + ".parquet"))

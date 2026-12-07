@@ -51,7 +51,7 @@ def assemble(parent, evidence, output):
         for name in ("revision.json", rule["issuer_notice"]["file"], rule["negative_control"]["file"]):
             copyfile(evidence / name, folder / name)
         stock, fund = normalize_events(raw)
-        targets, features, coverage = build(raw, stock, fund)
+        targets, features, coverage = build(raw, stock, fund, reproduce_legacy_taxonomy=True)
         selected = set(targets.ts_code) | REFERENCES
         prior_codes = set(manifest["codes"])
         # Preserve all prior histories even when their role is no longer selected.

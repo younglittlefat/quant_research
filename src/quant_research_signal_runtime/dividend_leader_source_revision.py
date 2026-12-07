@@ -80,7 +80,7 @@ def _reference_prices(raw, rule):
 def _rebuild(root, stock, fund, focus):
     raw, prepared = root / "input", root / "prepared"
     observer = _FixedSlots(raw, stock)
-    targets, features, coverage = build(raw, stock, fund, observe=observer.observe)
+    targets, features, coverage = build(raw, stock, fund, observe=observer.observe, reproduce_legacy_taxonomy=True)
     old_feature = pd.read_parquet(prepared / "features.parquet")
     pd.testing.assert_frame_equal(features.loc[~features.ts_code.isin(focus)],
                                   old_feature.loc[~old_feature.ts_code.isin(focus)], check_exact=True)

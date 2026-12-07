@@ -8,11 +8,12 @@ from .definitions import keys
 from quant_research.core.admission import DecisionClock
 
 
-def align_available(frame, calendar, field, code=None, *, clock=None):
+def align_available(frame, calendar, field, code=None, *, clock=None, source_timezone=None):
     clock = clock or DecisionClock()
     f=frame if code is None else frame[frame.ts_code.eq(code)]
     f=f[['available_at',field]].dropna().copy()
-    f['available_at']=clock.publications(f.available_at)
+    f['available_at']=(clock.external_known_at(f.available_at, source_timezone=source_timezone)
+                       if source_timezone else clock.publications(f.available_at))
     f=f.sort_values('available_at').drop_duplicates('available_at',keep='last')
     left=pd.DataFrame({'cutoff':clock.at(calendar)})
     out=pd.merge_asof(left,f,left_on='cutoff',right_on='available_at',direction='backward')
@@ -24,7 +25,22 @@ def align_available(frame, calendar, field, code=None, *, clock=None):
 def build(snapshot:Snapshot, *, clock=None):
     clock = clock or DecisionClock()
     # Every source alignment in this build uses the declared decision clock.
-    align = lambda frame, calendar, field, code=None: align_available(frame, calendar, field, code, clock=clock)
+    def align(frame, calendar, field, code=None):
+        return align_available(frame, calendar, field, code, clock=clock)
+
+    def external(frame, field, code=None):
+        # Frozen snapshots with trade_date already express available_at as a Shanghai
+        # release cutoff. Enforce the underlying NY close as a second lower bound.
+        if 'trade_date' in frame and pd.DatetimeIndex(frame.available_at).tz is None:
+            release = clock.publications(frame.available_at)
+            # A same-observation-day naive stamp belongs to the overseas market.
+            # For a separate Shanghai release day, retain the existing publication lag.
+            observed = pd.DatetimeIndex(frame.trade_date)
+            stamps = pd.DatetimeIndex(frame.available_at)
+            source = observed.where(stamps.normalize() != observed.normalize(), stamps)
+            close = clock.external_known_at(source, source_timezone='America/New_York')
+            frame = frame.assign(available_at=release.where(release >= close, close).where(release.notna()))
+        return align_available(frame, calendar, field, code, clock=clock, source_timezone='America/New_York')
     q=snapshot.table('etf_quotes').copy()
     q.trade_date=pd.to_datetime(q.trade_date)
     calendar=pd.DatetimeIndex(sorted(q.trade_date.unique()))
@@ -38,11 +54,12 @@ def build(snapshot:Snapshot, *, clock=None):
     vol=ret.rolling(63,min_periods=40).std()*np.sqrt(252)
     adv=pivot('adv20_cny')
     eligible=pivot('eligible').eq(True)&mom.notna()&adv.gt(1e6)
-    family=q.groupby('ts_code').family.first().reindex(codes)
+    family=pivot('family')
+    eligible &= family.notna()
     features={}
     def expose(values,mapping):
-        return pd.DataFrame(np.outer(values.to_numpy(),family.map(mapping).fillna(0).to_numpy()),index=calendar,columns=codes)
-    domestic={k:1 for k in family.unique() if k not in ['de_equity','fr_equity','us_equity','jp_equity','hk_equity','gold','govt_10y','govt_5y','soymeal_futures','industrial_futures','energy_chem_futures']}
+        return family.apply(lambda col: col.map(mapping)).fillna(0.).mul(values,axis=0)
+    domestic={k:1 for k in q.family.dropna().unique() if k not in ['de_equity','fr_equity','us_equity','jp_equity','hk_equity','gold','govt_10y','govt_5y','soymeal_futures','industrial_futures','energy_chem_futures']}
     duration={'govt_10y':1.,'govt_5y':.5}
     cyclical={k:1. for k in ['coal','steel','metal_equity','property','bank','broker','energy_chem_futures','industrial_futures']}
     cyclical.update({k:-1. for k in ['healthcare','medical','consumption','cn_dividend','govt_10y']})
@@ -56,11 +73,10 @@ def build(snapshot:Snapshot, *, clock=None):
     features['valuation_rotation']=pd.DataFrame(0.,index=calendar,columns=codes)
     for benchmark,fams in {'000016.SH':['cn_large50'], '000300.SH':['cn_large300','cn_dividend'], '000905.SH':['cn_mid500']}.items():
         pe=align(val,calendar,'pe_ttm',benchmark)
-        for c in codes:
-            if family[c] in fams: features['valuation_rotation'][c]=1/pe.where(pe>0)
+        features['valuation_rotation']=features['valuation_rotation'].mask(family.isin(fams),1/pe.where(pe>0),axis=0)
     tr=snapshot.table('treasury')
-    inflation=align(tr,calendar,'breakeven_10y').diff(20)
-    real_rate=align(tr,calendar,'y10_real').diff(20)
+    inflation=external(tr,'breakeven_10y').diff(20)
+    real_rate=external(tr,'y10_real').diff(20)
     features['inflation_real']=expose(inflation,real)
     features['demand_cycle']=expose(align(snapshot.table('pmi_initial'),calendar,'pmi')-50,cyclical)
     margin=snapshot.table('margin')
@@ -69,9 +85,8 @@ def build(snapshot:Snapshot, *, clock=None):
     fx=snapshot.table('fx')
     features['currency_translation']=pd.DataFrame(0.,index=calendar,columns=codes)
     for currency,fams,sign in [('EURUSD.FXCM',['de_equity','fr_equity'],1),('USDJPY.FXCM',['jp_equity'],-1)]:
-        value=align(fx,calendar,'mid_close',currency).pct_change(20,fill_method=None)*sign
-        for c in codes:
-            if family[c] in fams: features['currency_translation'][c]=value
+        value=external(fx,'mid_close',currency).pct_change(20,fill_method=None)*sign
+        features['currency_translation']=features['currency_translation'].mask(family.isin(fams),value,axis=0)
     shares=snapshot.table('shares')
     flow=pd.DataFrame(0.,index=calendar,columns=codes)
     for c in codes:
@@ -96,16 +111,20 @@ def build(snapshot:Snapshot, *, clock=None):
         f.trade_date=pd.to_datetime(f.trade_date)
         f['discount']=-((f.trade_date.map(pivot('raw_close')[c])/f.nav)-1)
         discount[c]=align(f,calendar,'discount')
-        if family[c] in ['de_equity','fr_equity','us_equity','jp_equity','hk_equity']: discount[c]=0.
+        discount[c]=discount[c].mask(family[c].isin(['de_equity','fr_equity','us_equity','jp_equity','hk_equity']),0.)
     features['nav_dislocation']=discount
-    producer=r20.loc[:,family.isin(['metal_equity','steel','coal']).to_numpy()].mean(axis=1)
-    commodity=r20.loc[:,family.isin(['industrial_futures','energy_chem_futures','soymeal_futures']).to_numpy()].mean(axis=1)
+    producer=r20.where(family.isin(['metal_equity','steel','coal'])).mean(axis=1)
+    commodity=r20.where(family.isin(['industrial_futures','energy_chem_futures','soymeal_futures'])).mean(axis=1)
     features['upstream_transmission']=expose(commodity-producer,{'metal_equity':1.,'steel':1.,'coal':1.,'industrial_futures':-1.,'energy_chem_futures':-1.})
-    broad=ret.loc[:,family.eq('cn_large300').to_numpy()].mean(axis=1)
+    broad=ret.where(family.eq('cn_large300')).mean(axis=1)
     features['hedge_diversification']=-ret.rolling(63,min_periods=40).corr(broad)
     features['liquidity_attention']=np.log(adv/adv.shift(20))*np.sign(r20)
     features['downside_asymmetry']=-ret.rolling(63,min_periods=40).apply(lambda a:np.mean(np.sort(a[np.isfinite(a)])[:max(1,int(np.isfinite(a).sum()*.2))]),raw=True)
-    features['carrier_competition']=np.log(adv)-np.log(adv).T.groupby(family).transform('mean').T
+    log_adv=np.log(adv)
+    family_rows=family.rename_axis(index='trade_date', columns='ts_code').stack().rename('family').to_frame()
+    family_rows['log_adv']=log_adv.stack()
+    peer_mean=family_rows.groupby(['trade_date','family']).log_adv.transform('mean').unstack()
+    features['carrier_competition']=log_adv-peer_mean.reindex_like(log_adv)
     native_nav=nav.copy()
     declarations=read_json(snapshot.root/'actions_share_actions.json')
     for c in {e['ts_code'] for e in declarations}:
@@ -124,13 +143,18 @@ def build(snapshot:Snapshot, *, clock=None):
         'intraday_participation':(np.log(pivot('raw_close')/pivot('raw_open'))-np.log(pivot('raw_open')/pivot('raw_pre_close'))).rolling(20,min_periods=15).mean(),
         'turnover_confirmation':features['liquidity_attention'],
         'crowding_exit':flow20+(total/total.rolling(20,min_periods=15).max()-1),
-        'cross_asset_confirmation':expose(mom.loc[:,family.isin(domestic).to_numpy()].gt(0).mean(axis=1)-.5,domestic),
+        'cross_asset_confirmation':expose(mom.gt(0).where(family.isin(list(domestic))).mean(axis=1)-.5,domestic),
         'duration_funding':expose(-rate.diff(20),duration),'credit_confirmation':features['credit_absorption'],
         'currency_confirmation':features['currency_translation'],'producer_confirmation':features['upstream_transmission'],
         'valuation_duration':expose(-real_rate,{'cn_growth':1.,'semiconductor':1.,'medical':.5,'us_equity':.5}),
         'inflation_confirmation':features['inflation_real'],'demand_confirmation':features['demand_cycle'],
         'hedge_break':features['hedge_diversification']})
-    return {'calendar':calendar,'codes':codes,'family':family,'features':features,'eligible':eligible,'mom':mom,'mom126':mom126,
+    observed_families = q[['ts_code','family']].drop_duplicates()
+    classification = 'dated_quote_family'
+    if observed_families.ts_code.is_unique and observed_families.family.notna().all():
+        family = observed_families.set_index('ts_code').family.reindex(codes)
+        classification = 'static_quote_family'
+    return {'calendar':calendar,'codes':codes,'family':family,'family_source':classification,'features':features,'eligible':eligible,'mom':mom,'mom126':mom126,
             'score':mom/vol.clip(lower=.03),'quotes':{n:pivot(n) for n in ['open','close','pre_close','volume']}}
 
 
@@ -155,8 +179,11 @@ def targets(inputs,lane,key,*,direction=1):
         else:
             ranked=(score+direction*z).sort_values(ascending=False,kind='stable')
         selected=[]
+        families=inputs['family']
+        if isinstance(families,pd.DataFrame):
+            families=families.loc[day]
         for c in ranked.index:
-            if inputs['family'][c] not in [inputs['family'][x] for x in selected]: selected.append(c)
+            if families[c] not in [families[x] for x in selected]: selected.append(c)
             if len(selected)==4: break
         for c in selected:
             weight=.25
@@ -166,7 +193,9 @@ def targets(inputs,lane,key,*,direction=1):
         receipt.append({'formation_date':day,'source_qualified':int(eligible.sum()),'feature_std':float(values.std()),'target_count':len(selected),'gross':float(out.loc[day].sum())})
     out.loc[out.index.difference(decisions)]=np.nan
     out=out.ffill().fillna(0)
-    return out,decisions,pd.DataFrame(receipt)
+    receipt=pd.DataFrame(receipt)
+    receipt.attrs['family_source']=inputs.get('family_source','static_quote_family')
+    return out,decisions,receipt
 
 
 def actions(snapshot:Snapshot, codes, *, base=False):

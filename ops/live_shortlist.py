@@ -11,7 +11,7 @@ from tempfile import NamedTemporaryFile
 
 from quant_research.adapters.central import CentralStore
 from quant_research.continuity.central_ledger import MySQLResearchLedger
-from quant_research.core.live_selection import nomination_decision
+from quant_research.core.live_selection import nomination_decision_v2, nomination_evidence
 from quant_research_backtest_service.jobs import MySQLJobs
 from quant_research_backtest_service.protocol import verify_attestation
 from quant_research_backtest_service.qualification import _T43_ACCOUNT_FULL_SESSION_BAR, _TREND_FULL_SESSION_BAR
@@ -105,15 +105,29 @@ def signed_opening_issue(qualification):
     return None
 
 
-def comparison(lane, item, cid, incumbent, window, cash, pair, source, reference, **provenance):
+def comparison(lane, item, cid, incumbent, window, cash, pair, source, reference, *, evidence=None, **provenance):
     if not standard_window(window['start'], window['end']) or not isinstance(cash, (float, int)) or cash <= 0:
         raise ValueError('Expected the standard funded continuous account')
     a, b = pair['candidate'], pair['control']
+    evidence = evidence or {}
+    authenticated = evidence.get('formation_authenticated')
+    findings = provenance.get('limitations') or {}
+    if (evidence.get('formation_unauthenticated') is True or evidence.get('status') == 'formation_unauthenticated'
+            or 'formation_unauthenticated' in findings):
+        authenticated = False
+    diagnostics = evidence.get('diagnostics_2020')
+    if diagnostics and diagnostics.get('end', window['end']) != window['end']:
+        diagnostics = {**diagnostics, 'full_window': False}
+    decision = nomination_decision_v2(a, b, formation_authenticated=authenticated,
+        noise_margin=evidence.get('noise_margin'), stress_checks=evidence.get('stress_checks'),
+        diagnostics_2020=diagnostics)
     return dict(lane=lane, item=item, candidate_id=cid, incumbent=incumbent,
                 start=window['start'], end=window['end'], initial_cash=cash,
                 candidate_return=a['total_return'], incumbent_return=b['total_return'],
                 candidate_drawdown=a['max_drawdown'], incumbent_drawdown=b['max_drawdown'],
-                sessions=a['sessions'], performance_match=nomination_decision(a, b),
+                sessions=a['sessions'], performance_match=decision['legacy_performance_match'], **decision,
+                formation_authenticated=authenticated, prior_results_visible=evidence.get('prior_results_visible'),
+                parent_strategy=evidence.get('parent_strategy'), declared_universe=evidence.get('declared_universe'),
                 source=source, result_sha256=reference['sha256'], **provenance)
 
 
@@ -151,9 +165,17 @@ def registered_books(reader, snapshot, active, counts, errors):
             pair = {'candidate': book['metrics'], 'control': book['base_metrics']}
             service = book.get('service_result') or {}
             run = service.get('run_id')
+            qualification = book.get('qualification')
+            evidence = {**(qualification if isinstance(qualification, dict) else {}), **nomination_evidence(book)}
+            for field in ('prior_results_visible', 'parent_strategy', 'declared_universe'):
+                evidence.setdefault(field, r.get(field))
+            if any(source.get('formation_authenticated') is False or source.get('formation_unauthenticated') is True
+                   for source in (r, book, qualification if isinstance(qualification, dict) else {})):
+                evidence['formation_authenticated'] = False
             rows.append(comparison(r['lane'], r.get('item_id') or r['trial_id'], r.get('economic_candidate_id') or r['candidate_id'],
                 incumbent, r, r['initial_cash'],
                 pair, 'service' if run else 'central_account', r['result_ref'],
+                evidence=evidence,
                 comparison_id=r['comparison_id'], run_id=run, artifact_ref=service.get('artifact_ref'),
                 name=r.get('name'), environment=service.get('environment'), task=r['record_key'],
                 full_day_opening_source=signed_opening_issue(book.get('qualification')) or opening_issue(reader, r, book),
@@ -247,7 +269,23 @@ class SignedBooks:
         span = window or evaluation['cohorts'][key]
         cash = span.get('initial_cash') or evaluation['initial_cash']
         pair = evaluation['comparisons'][key]
+        qual = evaluation.get('qualification')
+        evidence = {**(qual if isinstance(qual, dict) else {}), **nomination_evidence(evaluation)}
+        if plan['runner'] == 'aer_reconstruction':
+            # The original AER cost cell is 4x. Only its delayed cell matches rule A.
+            checks = dict(evidence.get('stress_checks') or {})
+            checks.setdefault('delay_1d', evaluation['comparisons'].get(base + '/delay'))
+            evidence['stress_checks'] = checks
+        elif plan['runner'] in ('t43_reconstruction', 'trend_recent_reconstruction', 'fire_reserve_reconstruction'):
+            checks = dict(evidence.get('stress_checks') or {})
+            for label, scenario in (('cost_2x', 'cost'), ('delay_1d', 'delay')):
+                for separator in ('_', '/'):
+                    cell = base + separator + scenario
+                    if cell in evaluation['comparisons'] and evaluation.get('cohorts', {}).get(cell, span) == span:
+                        checks.setdefault(label, evaluation['comparisons'][cell])
+            evidence['stress_checks'] = checks
         return comparison(m['lane'], item, m['definition_sha256'], incumbent, span, cash, pair, 'service', ref,
+                          evidence=evidence,
                           comparison_id=e.get('comparison_id', m['trial_id']), run_id=m['run_id'], artifact_ref=m['artifact_ref'],
                           environment=m['environment'], task=task, full_day_opening_source=signed_opening_issue(evaluation.get('qualification')),
                           limitations=limitations(evaluation.get('qualification') or {}))
@@ -269,6 +307,9 @@ def merge_versions(rows):
                 continue
             books = tuple(r[k] for k in ('sessions', 'candidate_return', 'incumbent_return',
                                          'candidate_drawdown', 'incumbent_drawdown'))
+            books += (json.dumps([r.get(k) for k in ('reasons','noise_margin','diagnostic_badges','stress_status',
+                                                      'prior_results_visible','parent_strategy','declared_universe')],
+                                 sort_keys=True),)
             if books in distinct:
                 distinct[books].setdefault('also_verified', []).append({'task': r['task'],
                     'comparison_id': r['comparison_id'], 'result_sha256': r['result_sha256'], 'run_id': r['run_id']})
@@ -326,7 +367,8 @@ def build():
             'active': active, 'verified_comparisons': len(rows), 'counts': dict(counts), 'errors': errors,
             'decision_counts': dict(Counter(r['lane'] for r in latest)),
             'evaluated_comparisons': len(latest), 'performance_matches': len(winners),
-            'eligible': [r for r in winners if not r.get('full_day_opening_source')],
+            'eligible': [r for r in winners if r['qualified'] and not r.get('full_day_opening_source')],
+            'requires_nomination_review': [r for r in winners if not r['qualified'] and not r.get('full_day_opening_source')],
             'requires_corrected_opening': [r for r in winners if r.get('full_day_opening_source')]}
 
 
