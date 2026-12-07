@@ -1,6 +1,6 @@
 # 研究信号框架：使用与接手
 
-历史策略的筛选、重建、签发、旧结果删除和十倍提速目标见[历史策略拾遗与重构需求](historical-strategy-reconstruction.md)。
+历史策略的筛选、重建、签发、旧结果删除和十倍提速目标见[历史策略拾遗与重构需求](historical-strategy-reconstruction.md)。全 6 条已注册 lane 及未来新 lane 的防前视偏差、防投机治理与 17 项通用反例验收见[全 Lane 防前视治理需求](anti-lookahead-governance-requirements.md)。
 
 FIRE 研究按送转股份可用日计算实付股息时，普通信号入口 `prepare_fire_financials(..., paid=True)` 会使用公共的支付事件索引。需要三年历史或逐月现金流的新机制，先把冻结事件按原顺序以事件 ID 去重，将登记日、支付日和送转股份可用日转为时间戳，再构造 `quant_research_signals.fire.PaidCashHistory(actions)`，再对各自的价格表和形成日调用 `profiles(frame, dates=...)`。换事件快照就新建索引。采用经济除权日的机制继续使用 `ex_date_paid_features`。每个候选自行生成目标，资金回测交独立服务。[首算对照与适用范围](../../reports/reserve-first-compute-20261130/README.md)
 

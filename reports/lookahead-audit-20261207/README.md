@@ -148,9 +148,9 @@
 
 ---
 
-# 第二部分：全 Lane 通用防前视与防 Agent 投机框架方案
+# 第二部分：全 Lane 通用防前视与防 Agent 投机框架方案（历史定稿快照）
 
-> 本部分面向**全部 6 条已注册 lane**（[adapters.py:163-170](../../src/quant_research/lanes/adapters.py#L163-L170)：`trend_following`、`a_share_dividend_income`、`bank_fire_cashflow`、`adaptive_etf_rotation`、`equity_market_neutral`、`financial_sector_tactical_allocation`）以及**后续所有新研究／新 lane**。遵循 [AGENTS.md](../../AGENTS.md) 的反防御性工程原则：**只对会产生错账／错单的路径设硬门禁；其余投机与过拟合风险改为客观形态诊断与强制披露标记，绝不依赖“要求 Agent 自我坦白”或单机无法落地的权限隔离表演。**
+> **正式长期规范维护位置**：本部分方案已于 2026-12-07 升级为正式长期需求文档，统一维护于 [docs/research-framework/anti-lookahead-governance-requirements.md](../../docs/research-framework/anti-lookahead-governance-requirements.md)（与 [live-strategy-nomination.md](../../docs/research-framework/live-strategy-nomination.md) 联动）。根据用户 2026-12-07 最终拍板，正式需求已锁定：**点名规则 A + C**、**评价窗口方案 1**，并**去掉多 Agent 常规审阅流程（原 B 层），改为纯程序化 `A 事前硬拦截 + C 事后自动体检`**。后续维护、实现进度与验收记录均以该正式需求文档为准；本报告保留本次排查取证（第一部分）与方案演化记录。
 
 ---
 
@@ -283,14 +283,12 @@
 | **P2｜事后过拟合诊断与对称安慰剂全面接入** | ① 将 **C1–C10** 并入 `stress_reference` 与经济复盘；② 推广 EMN 同行业匹配安慰剂样板（`C4`）；③ 基于中央已签逐日净值上线 lane×窗口级 DSR / PBO 与 `U12/U13/U15/U16`；④ 亮灯时按需触发 B 层“后见检察官”审查。 | 新研究无需手工写诊断脚本即可自动产出完整防作弊体检单。 |
 | **P3｜前瞻预承诺与同期全集资产池** | ① 上线前瞻预承诺公开计数（Git + MySQL 时间戳）与长期 `C7` 回测→前瞻收缩率；② 补齐 2019–2026 同期已退市股票与清盘／合并 ETF 全集替换 `Base20`/`Old95`。 | 形成长期可校准的前瞻验证闭环与无幸存者偏差基准池。 |
 
-### 9.3 需要用户拍板的两项顶层规则（决定“激励源头”）
+### 9.3 用户已拍板的最终决策（2026-12-07）
 
-本次排查揭示：**只要现行规则仍在已暴露的 2020–2026 窗口上按“零余量严格优于”（如 `1.83 bps` 就算赢）给予点名资格，且研究窗与点名窗不统一，Agent 就始终有动力贴边挤牙膏。** 以下两项属用户合同权限，建议明确选择：
+上述待决项及流程精简意见已由用户最终确认，并已正式写入长期需求 [anti-lookahead-governance-requirements.md](../../docs/research-framework/anti-lookahead-governance-requirements.md) 与 [live-strategy-nomination.md](../../docs/research-framework/live-strategy-nomination.md)：
 
-1. **实盘点名规则的防贴边约束**（[live-strategy-nomination.md](../../docs/research-framework/live-strategy-nomination.md)）：
-   - *选项 A*：保留两项条件不变，但增加**最小噪声余量**（例如累计净收益优势须大于 `C3` 自助标准误的一定倍数，且双滑点／延迟一日不倒挂）；
-   - *选项 B*：在两项历史条件外，增加**前瞻预承诺窗口不崩塌**的跟踪条件；
-   - *选项 C*：不改动两项列单门槛，但强制把 **C 层诊断标记（贴边余量、补丁深度、等暴露降仓、集中度、双压力结果）** 直接挂在点名名单每一行上，供人工点名时一目了然。
-2. **研究评价窗与实盘点名窗是否统一**：当前 ETF 研究窗从 `2021-07-01` 起、股票研究窗从 `2022-01-04` 起，而点名窗从 `2020-01-02` 起。若保持不统一，需明确要求 **C1–C10 诊断必须在 2020 起点点名窗口上也完整计算一次**，防止跨窗口套利。
+1. **实盘点名规则**：采用 **A + C**（新增 `C3` 最小噪声余量与 `2×成本 / +1日延迟` 不倒挂门槛，并在点名清单每一行强制展示 `C1–C10` 诊断标记）。
+2. **评价窗口对齐**：采用 **方案 1**（保持各 lane 现有研究窗不变，但凡进入 2020 起点实盘点名比较的候选，必须在 2020-01-02 全段跑完一次 `C1–C10` 诊断）。
+3. **精简掉多 Agent 常规审阅（删除 B 层）**：日常研究与点名治理采用纯程序化 `A + C + U1–U17`，追求确定性与稳定性；不设常驻或自动触发的多 Agent 审阅流程。
 
 

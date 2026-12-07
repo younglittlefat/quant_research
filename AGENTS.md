@@ -14,6 +14,7 @@
 | 趋势lane研究 | 另读[趋势skill](.agents/skills/trend-following-research/SKILL.md) |
 | 历史策略拾遗与重构 | [拾遗需求与全周期验收](docs/research-framework/historical-strategy-reconstruction.md) |
 | 独立回测服务、历史同周期复测或受控结果 | [服务要求](docs/research-framework/independent-backtest-service-requirements.md)和[调用及采用范围](ops/backtest_service/README.md)；只可将受信环境的完整回执用于对应已切换范围 |
+| 全 lane 防前视偏差、防投机治理与反例验收 | [防前视治理需求](docs/research-framework/anti-lookahead-governance-requirements.md)（全 6 线及新 lane 通用） |
 | NAS引用、归档或恢复 | [统一存储用法](docs/unified-storage-usage.md)的对应操作 |
 
 本机工程服务已登记的试验统一用 `ops/backtest_service/client.ps1` 提交冻结的试验 ID 和定义摘要。报告须写明环境、运行 ID 和归档产物摘要，引用前用 `verify` 核对完整角色与账表。未登记的新定义先交操作员准入；服务故障沿同一运行恢复。自行计算的收益只能用作诊断。生产采用范围以服务入口登记为准。
@@ -32,7 +33,7 @@ FIRE 用已支付分红选股时，按[公共信号组件](docs/research-framewo
 
 ## 研究正确性
 
-- **实盘候选点名规则（2026-11-30）**：现有及后续策略统一按[两项业绩条件](docs/research-framework/live-strategy-nomination.md)列单。2020 年起同本金、同日期、同费用滑点的普通连续账户与当前实盘策略直接比较，累计净收益严格更高且最大回撤不更深即合格。原科学评价、功效、未来窗口与影子期保留供参考。列单后由用户点名才切换。
+- **实盘候选点名规则（2026-11-30，2026-12-07 增补）**：现有及后续策略统一按[点名规则](docs/research-framework/live-strategy-nomination.md)与[防前视治理需求](docs/research-framework/anti-lookahead-governance-requirements.md)列单。2020 年起普通连续账户相对当前实盘策略须累计净收益严格更高且超过 `C3` 噪声余量、最大回撤不更深、`2×成本` 与 `+1日延迟` 均不倒挂；点名行强制展示 2020 全段 `C1–C10` 体检标记（不设多 Agent 常规审阅流程）。原科学评价、功效、未来窗口与影子期保留供参考。列单后由用户点名才切换。
 - 先精确检索中心历史并读相关原文；未命中不证明新颖性。新机制、继承、变体、重开、重复与未知分别说明，参数和控制不充当独立机制。
 - 数据必须在实际授权范围内可得（现有Tushare为8000积分范围）；来源、发布时点、修订版本、真实载体及执行单位须有证据。凭据只经既有机制读取，不进入日志或产物。
 - 看目标或收益前冻结假设、输入、公式、真实Base、必要控制、cohort、费用和停止规则；资本及角色从对应合同取得。独立cohort按规定资金空仓起账，禁止缩放旧净值冒充新账户。

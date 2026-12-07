@@ -11,7 +11,8 @@
 | 了解系统职责 | [架构](architecture.md)、[数据准入](data-access.md)、[复现](reproducibility.md) |
 | 开始或继续lane研究 | [共同skill](../.agents/skills/continuous-lane-research/SKILL.md)、[实际命令](research-efficiency-usage.md) |
 | 研究周期与比较 | [周期合同](research-period-coverage.md)；实际版本由中心取得 |
-| 筛选可点名替代每日实盘策略的候选 | [两项业绩条件与名单命令](research-framework/live-strategy-nomination.md) |
+| 筛选可点名替代每日实盘策略的候选 | [实盘点名规则与名单命令](research-framework/live-strategy-nomination.md) |
+| 全 lane 防前视偏差、防投机治理与反例验收 | [防前视治理需求](research-framework/anti-lookahead-governance-requirements.md)（长期规范；触发排查见[2026-12-07 审计报告](../reports/lookahead-audit-20261207/README.md)） |
 | 查历史、归档及取回原件 | [统一存储](unified-storage-usage.md) |
 | 开发或使用新信号/执行框架 | [框架README](research-framework/README.md)、[总需求与进度](research-signal-and-cohort-execution-requirements.md) |
 | 原生480／3840补录 | 2026-11-07已退役；[原契约](native-3840-execution-contract.md)仅作历史，不约束任何研究 |
