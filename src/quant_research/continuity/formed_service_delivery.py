@@ -106,7 +106,7 @@ def comparison_spec(state, plan_ref, workload_ref, account_root, workspace):
     formulas = set()
     for line in lines:
         if line.startswith('#'):
-            section = line.split()[1:2] if line.startswith('### ') else None
+            section = line.split('｜', 1)[0].split()[1:2] if line.startswith('### ') else None
         if section == [role] and line.startswith('**公式**'):
             formulas.add(line)
     require(any(ref['sha256']==p['proposal_ref']['sha256'] for ref in protocol['contracts'])

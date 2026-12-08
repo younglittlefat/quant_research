@@ -290,14 +290,15 @@ def diagnostics(spec, accounts, grids, panels, functions, symmetry, historical=N
 
 
 def variant_grid(panels, dates, rule, function, params, *, excluded_symbol=None):
-    from quant_research_signal_runtime.dynamic_etf_round import _formation
+    from quant_research_signal_runtime.dynamic_etf_round import _formation, market_input
     if excluded_symbol is not None:
         panels = {name: panel.drop(columns=excluded_symbol) for name,panel in panels.items()}
+    factor = market_input(panels, [rule])
     rule = dict(rule,parameters={**rule.get('parameters',{}),**params})
     prior = frozenset()
     result = {}
     for i in panels['price'].index.get_indexer(dates[:-1:rule['step']]):
-        chosen = _formation(panels,i,rule,function,prior,False)
+        chosen = _formation(panels,i,rule,function,prior,False,factor=factor)
         if chosen!=prior or not rule.get('changes_only',False):
             result[str(panels['price'].index[i].date())] = dict.fromkeys(sorted(chosen),1/len(chosen)) if chosen else {}
         prior = chosen

@@ -68,7 +68,14 @@ def sample_calendar(spec, calendar):
         return representative_days(candidates,count)
 
 
-def _formation(frames, i, rule, select, prior, control, *, truncated=False):
+def market_input(panels, rules):
+    if any(rule.get('market_factor') == 'anonymous_equal_weight' for rule in rules):
+        from quant_research_signals.dynamic_etf_secular import anonymous_market
+        return anonymous_market(panels['price'], panels['eligible'])
+    return None
+
+
+def _formation(frames, i, rule, select, prior, control, *, truncated=False, factor=None):
     mask = frames['eligible'].iloc[i]
     if mask.dtype != bool or mask.hasnans:
         raise ValueError('incomplete formation eligibility')
@@ -81,9 +88,18 @@ def _formation(frames, i, rule, select, prior, control, *, truncated=False):
         if truncated:
             return panel.loc[:mask.name, keep].tail(lookback+1)
         return panel.iloc[i-lookback:i+1, keep.to_numpy()]
+    extra = {}
+    if rule.get('market_factor'):
+        # Independently rebuild the sampled prefix from all symbols, before cropping columns.
+        if truncated or factor is None:
+            trailing = {k: frames[k].iloc[i-lookback:i+1] for k in ('price','eligible')}
+            tail = market_input(trailing, [rule])
+        else:
+            tail = factor.iloc[i-lookback:i+1]
+        extra['market_factor'] = tail.iloc[-lookback:]
     chosen = frozenset(select(price=window(frames['price']),opens=window(frames['open']),
                               closes=window(frames['close']),amount=window(frames['amount']),
-                              eligible=mask[keep],prior=prior,control=control,**rule.get('parameters', {})))
+                              eligible=mask[keep],prior=prior,control=control,**extra,**rule.get('parameters', {})))
     if not chosen <= set(mask.index[keep]):
         raise ValueError('signal selected a symbol outside its historical scope')
     return chosen
@@ -109,6 +125,8 @@ def form_round(spec, panels, functions):
     blind = {k:v.iloc[:,::-1].rename(columns=names) for k,v in panels.items()}
     offset = pd.Timedelta(days=863)
     shifted = {k:v.set_axis(calendar+offset) for k,v in panels.items()}
+    factor, blind_factor, shifted_factor = (market_input(world, spec["signals"].values())
+                                           for world in (panels, blind, shifted))
     output = {}
     for cohort, sessions in cohorts.items():
         targets = {}
@@ -125,10 +143,10 @@ def form_round(spec, panels, functions):
                 grid = {}
                 prior = frozenset()
                 for i in eligible_positions:
-                    chosen = _formation(panels, i, rule, functions[role], prior, direct)
+                    chosen = _formation(panels, i, rule, functions[role], prior, direct, factor=factor)
                     anonymous = _formation(blind, i, rule, functions[role],
-                                           frozenset(names[s] for s in prior), direct)
-                    translated = _formation(shifted, i, rule, functions[role], prior, direct)
+                                           frozenset(names[s] for s in prior), direct, factor=blind_factor)
+                    translated = _formation(shifted, i, rule, functions[role], prior, direct, factor=shifted_factor)
                     if anonymous != {names[s] for s in chosen} or translated != chosen:
                         raise ValueError(f'blind formation differs for {cohort}/{name}/{calendar[i]}')
                     if i in probes and _formation(panels,i,rule,functions[role],prior,direct,truncated=True) != chosen:

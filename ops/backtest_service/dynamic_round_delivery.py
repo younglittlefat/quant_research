@@ -18,6 +18,22 @@ def read(path):
     return json.loads(path.read_bytes())
 
 
+def proposal_formula(declaration, lines):
+    """Resolve a formula row with optional frozen Gate 1 parameter annotation."""
+    formula = declaration['formula']
+    if formula in lines:
+        return formula
+    for param,value in declaration['parameters'].items():
+        neighbors = declaration['neighbors']
+        if not all(param in neighbors.get(k,{}) for k in ('lower','upper')):
+            continue
+        annotation = (f" {param.upper()}={value} (Gate 1), lookback={declaration['lookback']}, "
+                      f"C1 {neighbors['lower'][param]}/{neighbors['upper'][param]}.")
+        if formula.endswith(annotation) and formula[:-len(annotation)] in lines:
+            return formula[:-len(annotation)]
+    raise ValueError('missing frozen proposal formula or mismatched parameter annotation')
+
+
 def collect(root, cohorts):
     ledger = MySQLResearchLedger('trend_following',workspace=Path.cwd())
     state = ledger.status()['state']
@@ -36,9 +52,7 @@ def collect(root, cohorts):
     mechanisms = set(proposal.read_text(encoding='utf8').splitlines())
     experiments = []
     for role in protocol['candidate_ids']:
-        line = protocol['signals'][role]['formula']
-        if line not in mechanisms:
-            raise ValueError('missing frozen formula for '+role)
+        line = proposal_formula(protocol['signals'][role], mechanisms)
         experiments.append(dict(item_id=role,round_number=protocol['round_number'],lane=task['lane'],formula=line,
                                 mechanism=protocol['signals'][role]['mechanism'],sources=protocol['source_sha256'],
                                 universe='formation-day dynamic ETF universe',decision_time='20:00',timezone='Asia/Shanghai',

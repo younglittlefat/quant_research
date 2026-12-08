@@ -149,6 +149,165 @@ def divergence_contributions(receipt, role, peer, grid, step):
     return rows
 
 
+def secular_details(spec, cohort, dates, grids, price, eligible, factor, receipt, original):
+    """Attribute observed held/skipped challenges and leader gates on each independent calendar."""
+    from math import fsum
+    from quant_research_signals.dynamic_etf_secular import alpha_scores
+    rows = []
+    for role,peer in zip(spec['candidate_ids'],spec['direct_controls'],strict=True):
+        rule = spec['signals'][role]
+        mechanism = rule['mechanism']
+        if role+'-control' in spec.get('inherited_controls',{}):
+            ancestor = spec['inherited_controls'][role+'-control'][-1]
+            if grids[peer] != original[ancestor]:
+                raise ValueError('inherited seat path differs from the prior funded cohort')
+        intervals = interval_attribution(receipt,grids,role,peer,rule['step'])
+        active, other = {}, {}
+        for day, interval in zip(dates[:-1:rule['step']],intervals.itertuples(),strict=True):
+            old = active
+            label = str(day.date())
+            active,other = grids[role].get(label,active),grids[peer].get(label,other)
+            row = dict(cohort=cohort,role=role,day=label,prior=list(old),chosen=list(active),peer=list(other),
+                       candidate_gross=interval.candidate_gross,control_gross=interval.control_gross,
+                       candidate_net=interval.candidate_net,control_net=interval.control_net)
+            window = price.loc[:day]
+            if mechanism == 'anonymous_alpha_leader':
+                cols = sorted(set(active)|set(other))
+                w = rule['parameters']['w']
+                tails = window[cols].tail(w+1)
+                x = factor.loc[tails.index[1:]].to_numpy()
+                scores = alpha_scores(tails,factor,w)
+                row['alpha_w'] = scores.to_dict()
+                if cols:
+                    centered = x-fsum(x)/w
+                    sxx = fsum(centered*centered)
+                    y = np.log(tails/tails.shift()).iloc[1:]
+                    row['beta'] = {k:fsum(centered*(v-fsum(v)/w))/sxx for k,v in y.items()}
+            elif mechanism == 'long_high_nearness':
+                tails = window.loc[:,eligible.loc[day]].tail(rule['parameters']['w'])
+                valid = (np.isfinite(tails)&tails.gt(0)).all()
+                highs = tails.loc[:,valid & tails.iloc[-1].eq(tails.max())]
+                row['exact_high_count'] = len(highs.columns)
+                row['distinct_secondary_scores'] = int(np.log(highs.iloc[-1]/highs.iloc[0]).nunique())
+                row['selected_highs'] = sum(s in highs for s in active)
+            elif mechanism == 'switch_advantage' and old:
+                symbol, = old
+                marks = window[symbol].tail(121).iloc[::40]
+                valid = window[symbol].tail(121)
+                if eligible.at[day,symbol] and valid.gt(0).all() and np.isfinite(valid).all() and marks.diff().iloc[1:].gt(0).all():
+                    row['anonymous_no_champion_hold'] = bool(not other and active == old)
+                    if other and other != old:
+                        winner, = other
+                        legs = window[[winner,symbol]].tail(121).iloc[::40]
+                        scores = np.log(legs/legs.shift()).iloc[1:].mean()
+                        row['challenger_advantage'] = 3*(scores[winner]-scores[symbol])
+                        row['rejected'] = active == old
+            elif mechanism == 'own_trend_line' and other:
+                winner, = other
+                row['leader_price'] = window[winner].iloc[-1]
+                row['leader_sma'] = fsum(window[winner].tail(rule['parameters']['w']))/rule['parameters']['w']
+                row['veto'] = not active
+            rows.append(row)
+    return rows
+
+
+def audit_secular_prefixes(spec, root, panels, grids):
+    """Reconstruct every scheduled role from the physically truncated, full-width panel."""
+    from quant_research_signal_runtime.dynamic_etf_round import _formation, registered_signals
+    functions = registered_signals(spec)
+    calendar = panels['price'].index
+    counts = {}
+    for cohort, targets in grids.items():
+        dates = pd.to_datetime(read(root/'studies'/(cohort+'-market.json'))['sessions'])
+        counts[cohort] = {}
+        for role,peer in zip(spec['candidate_ids'],spec['direct_controls'],strict=True):
+            rule = spec['signals'][role]
+            for arm, control in ((role,False),(peer,True)):
+                prior = frozenset()
+                observed = {}
+                count = 0
+                for day in dates[:-1:rule['step']]:
+                    pos = calendar.get_loc(day)
+                    frames = {k:v.iloc[pos-rule['lookback']:pos+1] for k,v in panels.items()}
+                    seats = _formation(frames,rule['lookback'],rule,functions[role],prior,control,truncated=True)
+                    if seats!=prior or not rule.get('changes_only'):
+                        observed[str(day.date())] = dict.fromkeys(sorted(seats),1/len(seats)) if seats else {}
+                    prior = seats
+                    count += 1
+                if observed != targets[arm]:
+                    raise ValueError(f'physical prefix grid differs for {cohort}/{arm}')
+                counts[cohort][arm] = count
+    return counts
+
+
+def secular_review(root, spec, results, grades, early_bases, live, details, receipts):
+    continuous, early = 'continuous_2020','early_2015_2019'
+    evidence = []
+    verdicts = []
+    economics = []
+    for role,peer in zip(spec['candidate_ids'],spec['direct_controls'],strict=True):
+        rule = spec['signals'][role]
+        books = results[continuous]
+        a,b = (books[r+'/normal'] for r in (role,peer))
+        first = results[early][role+'/normal']
+        _,_,theory,theory_ann,actual,actual_ann,_ = next(row for row in early_bases
+                if row[:2]==[early,rule['step']])
+        annual = [results[c][role+'/normal'] for c in spec['periods'] if c.startswith('cash_start')]
+        weighted = np.average([r['session_annual'] for r in annual],weights=[r['sessions'] for r in annual])
+        flags = grades[role]['flags']
+        c1,c2,c3 = (flags[k] for k in ('C1','C2','C3'))
+        costs = [books[role+'/'+s]['calendar_cagr'] for s in ('cost','delay')]
+        stress_diff = [books[role+'/'+s]['total_return']-books[peer+'/'+s]['total_return'] for s in ('cost','delay')]
+        checks = dict(continuous=a['calendar_cagr']>=.30,annual=weighted>=.30,cost=costs[0]>=.25,
+               delay=costs[1]>=.25,cost_vs_control=stress_diff[0]>=0,delay_vs_control=stress_diff[1]>=0,
+               c3=c3['unrounded_return_margin']>c3['bootstrap_se'],early_positive=first['calendar_cagr']>=0,
+               early_vs_theory=first['total_return']>theory and first['calendar_cagr']>theory_ann,
+               early_vs_funded=first['total_return']>actual and first['calendar_cagr']>actual_ann,
+               neighborhood=(c1.get('neighbor_mean') or 0)>=.25,loo=c1.get('service_loo_excess') is not None
+                   and c1['status']!='flagged' and c1['service_loo_excess']>0)
+        group = pd.DataFrame([row for row in details if row['role']==role and row['cohort']==continuous])
+        diverged = group.apply(lambda row:set(row.chosen)!=set(row.peer),axis=1)
+        div = group.loc[diverged]
+        net = a['last_nav']-b['last_nav']
+        saved = b['fees']+b['slippage']-a['fees']-a['slippage']
+        positions = book(account(receipts[continuous],role),'positions')
+        dates = pd.DatetimeIndex(book(account(receipts[continuous],role),'daily_account').trade_date)
+        durations = []
+        for _, held in positions.loc[positions.position_after.gt(0)].groupby('ts_code'):
+            ix = np.sort(dates.get_indexer(pd.to_datetime(held.trade_date)))
+            durations.extend(len(part) for part in np.split(ix,np.where(np.diff(ix)>1)[0]+1))
+        economics.append([role,len(div),len(group),div.candidate_gross.sum(),div.control_gross.sum(),
+                          div.candidate_net.sum(),div.control_net.sum(),net-saved,saved,net,
+                          a['gross_two_way_turnover_per_calendar_year'],b['gross_two_way_turnover_per_calendar_year'],
+                          float(np.median(durations)) if durations else None])
+        verdicts.append([role,*[k for k,v in checks.items() if not v]])
+        omitted = {}
+        for variant,value in c2.get('service_results',{}).items():
+            from quant_research_signal_runtime.dynamic_etf_round import account_results
+            receipt = read(root/'supplements/single_asset_exclusion/verified.json')
+            if receipt['run_id']!=value['run_id'] or receipt['artifact']!=value['artifact']:
+                raise ValueError('exclusion measurement differs from the supplemental receipt')
+            metrics_after = account_results(dict(accounts=[account(receipt,variant)]))[variant,'normal'][0]
+            omitted[variant] = dict(value,total_return=metrics_after['total_return'],concentration=metrics_after['C2'])
+        evidence.append(dict(role=role,continuous=a['calendar_cagr'],annual_weighted=float(weighted),
+              cost=costs[0],delay=costs[1],cost_margin=stress_diff[0],delay_margin=stress_diff[1],
+              early=first['calendar_cagr'],early_total=first['total_return'],early_theory=theory_ann,
+              early_funded=actual_ann,margin=c3['unrounded_return_margin'],se=c3['bootstrap_se'],
+              turnover=a['gross_two_way_turnover_per_calendar_year'],w2=c1.get('service_results',{}),
+              c2_share=c2['top_asset_share'],c2=omitted,
+              economic_checks={k:bool(v) for k,v in checks.items()},scheme_c=False,
+              u14_native_formation='unverified',nominations={r[1]:bool(r[-2]) for r in live if r[0]==role}))
+    report = Path('reports')/root.name
+    (report/'scorecard.json').write_text(json.dumps(evidence,ensure_ascii=False,indent=2,allow_nan=False),encoding='utf8')
+    return ['## 方案 C 与机制增量',
+            '形成代码按批准的匿名规则产生目标，默认 four-lane-rust-ac22bd1077c0 服务独立出账。主账户和补测的运行编号、SHA-256 见服务回执表。方案 C 的前瞻预承诺须在全部经济门、数据门与赢家原生重形成认证齐备后由 Root 处理。',
+            table(['候选','未通过或缺证的方案 C 经济项'],[[r,', '.join(gates) or '经济项须交 Root 逐门复核'] for r,*gates in verdicts]),
+            table(['候选','异选格','总格','异选候选毛利','异选对照毛利','异选候选净利','异选对照净利',
+                   '全段毛利差','全段节省摩擦','全段净利差','候选年双边换手','对照年双边换手','实际连续持仓会话中位数'],economics),
+            '每日实有股数按证券划分连续持仓段，含截至期末仍持有的区段。[未舍入判定与补测](scorecard.json) · [逐格席位、截距、挑战与否决证据](formation-details.json)',
+            '## 防前视证据与适用范围',
+            'U1 和 U10 在合成样例核对未来扰动、历史退池与匿名因子的敏感性。U2 在原始行情准备阶段抽取 50 个代表日复核合格池，另对实际候选及对照的每个形成格物理截断全宽面板，从空 prior 起逐格比对已冻结权重。[各周期逐臂次数](all-prefixes.json)。U3 和 U4 按生命周期与逐日合格面板形成，历史名册缺逐日独立版本见证。U5 由默认服务按盘前定量并在可执行开盘成交。U6、U7 在各周期逐格重命名反列序及平移 863 日。U8 核对现金、应收、成交、持仓与 NAV，U9 读取独立压力账户原值，U11 使用境内场内含息收盘。U12 见分歧与按规则触发的留一，U13 见 C8。U14 的 Python 冻结目标及 Rust 订单重建已有回执，赢家公式仍缺 Rust 原生重形成认证。U15 的同源例外与实际交集见 C10 及异常清单。U16 谱系按关口 1 冻结，U17 检索与多重试验限制见 C5。']
+
 def write_report(root, spec):
     from importlib import import_module
     # The same admitted source exceptions and theoretical index were established with the source packet.
@@ -204,7 +363,7 @@ def write_report(root, spec):
                          f['C1'].get('neighbor_mean'),f['C1'].get('service_loo_excess'),
                          json.dumps({**f['C1'].get('service_results',{}),**f['C2'].get('service_results',{})},ensure_ascii=False)])
         step = spec['signals'][role]['step']
-        for c in (cont,early):
+        for c in (spec['periods'] if 'inherited_controls' in spec else (cont,early)):
             if spec['signals'][role]['mechanism'] in ('strong_entry_balance_hold','linear_path_leaders'):
                 contribution_rows.extend([c,*v] for v in divergence_contributions(receipts[c],role,peer,grids[c],step))
             rows = interval_attribution(receipts[c],grids[c],role,peer,step)
@@ -244,6 +403,16 @@ def write_report(root, spec):
     price = pd.read_parquet(panel_root/'price.parquet')
     eligible = pd.read_parquet(panel_root/'eligible.parquet')
     opening = pd.read_parquet(panel_root/'open.parquet')*(price/pd.read_parquet(panel_root/'close.parquet'))
+    secular_rows = []
+    factor = None
+    if any(r.get('market_factor') == 'anonymous_equal_weight' for r in spec['signals'].values()):
+        from quant_research_signals.dynamic_etf_secular import anonymous_market
+        factor = anonymous_market(price, eligible)
+        panels = {k:pd.read_parquet(panel_root/(k+'.parquet')) for k in ('open','close','amount')}
+        panels.update(price=price,eligible=eligible)
+        counts = audit_secular_prefixes(spec,root,panels,grids)
+        (report/'all-prefixes.json').write_text(json.dumps(counts,indent=2),encoding='utf8')
+        del panels
     gate_rows,path_rows,stop_rows = [],[],[]
     for c in spec['periods']:
         if 'inherited_grid_source' in spec:
@@ -257,9 +426,13 @@ def write_report(root, spec):
         original = read(ancestor_root/'studies'/(c+'-grid.json'))
         dates = pd.DatetimeIndex(read(root/'studies'/(c+'-market.json'))['sessions'])
         details = formation_details(spec,c,dates,grids[c],price,eligible,receipts[c],original)
+        if spec.get('inherited_controls') and factor is not None:
+            secular_rows.extend(secular_details(spec,c,dates,grids[c],price,eligible,factor,receipts[c],original))
         gate_rows.extend(details[0])
         path_rows.extend(details[1])
         stop_rows.extend(details[2])
+    if secular_rows:
+        (report/'formation-details.json').write_text(json.dumps(secular_rows,ensure_ascii=False,allow_nan=False),encoding='utf8')
     gate_summary = []
     if gate_rows:
         df = pd.DataFrame(gate_rows,columns=['role','cohort','day','gate','leader','sessions','flat','gross','peer_gross','net','peer_net'])
@@ -298,4 +471,6 @@ def write_report(root, spec):
                   table(['部署周期','原服务运行','原归档 SHA-256'],[[c,v['run_id'],v['archive']['sha256']] for c,v in spec['incumbents'].items()]),
                   table(['候选','独立年度','部署','普通累计差','双成本差','延迟差'],incumbent_years),
                   '## 各独立账户与直接对照',table(['候选','周期','情景','会话','累计','252年化','日历 CAGR','回撤','对照累计','对照日历 CAGR','累计净差'],yearly)]
+    if secular_rows:
+        paragraphs.extend(secular_review(root,spec,results,grades,comparisons,live,secular_rows,receipts))
     (report/'README.md').write_text('\n\n'.join(paragraphs)+'\n',encoding='utf8')
