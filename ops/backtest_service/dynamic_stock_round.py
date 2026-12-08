@@ -1,0 +1,518 @@
+"""Run one frozen option-B stock round for an already active central task."""
+
+import argparse
+import json
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+from quant_research.continuity import session
+from quant_research.continuity.central_ledger import MySQLResearchLedger
+from quant_research.continuity.contracts import verify_ref
+from quant_research.core import lookahead_diagnostics as diag
+from quant_research.core.evaluation import metrics
+from quant_research.core.live_selection import nomination_decision_v2
+from quant_research_signal_runtime.dynamic_etf_round import supplemental_purposes
+from quant_research_signal_runtime.dynamic_stock_execution import file_reference
+
+from .admit_research_orders import immutable
+from .dynamic_etf_round import RoundInputs, target_states, measured, read, review_and_deliver, search_scores
+from .dynamic_round_delivery import collect
+from .dynamic_round_report import _books, daily, table
+from .dynamic_stock_orders import prepare_batch, fund_batch
+from .service_client import ServiceClient
+
+
+CONT = "continuous_2020"
+EARLY = "early_2015_2019"
+SCENARIOS = ("normal", "cost", "delay")
+
+
+def supplement(client, root, spec, label, updates, *, excluded=None):
+    """The native service independently reforms every supplemental role from source."""
+    folder = root / "supplements" / label
+    roles = {**spec["roles"], **updates}
+    variant = dict(spec, roles=roles, periods={CONT: spec["periods"][CONT]}, passive_references={})
+    parent = read(root / "service" / CONT / "verified.json")
+    variant.update(
+        parent_protocol_ref=file_reference(root / "protocol-freeze.json"),
+        parent_run={k: parent[k] for k in ("run_id", "artifact")},
+        supplement=label,
+    )
+    if excluded is not None:
+        variant["excluded_symbol"] = excluded
+    else:
+        affected = [r for r in spec["candidate_roles"] if r in updates]
+        controls = {r: spec["controls"][r] for r in affected}
+        peers = list(dict.fromkeys(p for group in controls.values() for p in group))
+        variant.update(
+            candidate_roles=affected,
+            candidate_ids=affected,
+            control_roles=peers,
+            direct_controls=peers,
+            controls=controls,
+            roles={r: roles[r] for r in (*affected, *peers, *spec["base_roles"])},
+        )
+        # Unchanged passives are reusable only after verified_passives checks the actual plan and targets.
+        plan = read(root / "service" / CONT / "service-plan.json")
+        original = plan["execution"]["source_execution"].get("passive_reference")
+        if original is None:
+            original = {k: parent[k] for k in ("run_id", "trial_id", "artifact")}
+            original["definition_sha256"] = read(root / "service" / CONT / "prepared.json")[
+                "definition_sha256"
+            ]
+        variant["passive_references"] = {CONT: original}
+    folder.mkdir(parents=True, exist_ok=True)
+    immutable(folder / "protocol-freeze.json", variant)
+    inputs = RoundInputs(
+        folder / "studies", MySQLResearchLedger("trend_following", workspace=Path.cwd()), client
+    )
+    studies, counts = prepare_batch(client, inputs, variant, inputs.pin(folder / "protocol-freeze.json"))
+    result = fund_batch(client, folder, spec["round_id"] + "-" + label, studies, counts)[CONT]
+    receipt = read(folder / "service" / CONT / "verified.json")
+    return result, dict(
+        run_id=receipt["run_id"],
+        artifact=receipt["artifact"],
+        study_ref=studies[CONT],
+        factor=read(inputs.root / (CONT + "-factor.json")),
+    )
+
+
+def divergence_event(grid, peer, step, a, b):
+    """Allocate terminal wealth difference to each individual scheduled formation interval."""
+    left, right = target_states(grid, a.index).align(target_states(peer, a.index), axis=1, fill_value=0)
+    census = (
+        diag.c1_trigger_census(a, b, candidate_weights=left, baseline_weights=right)
+        if len(left.columns)
+        else diag.c1_trigger_census(a, b, triggers=pd.Series(False, index=a.index))
+    )
+    x, y = a.to_numpy(), b.to_numpy()
+    contributions = (
+        np.r_[1.0, np.cumprod(1 + x[:-1])] * (x - y) * np.r_[np.cumprod((1 + y[1:])[::-1])[::-1], 1.0]
+    )
+    events = []
+    for start in range(0, len(a) - 1, step):
+        if not left.iloc[start + 1].equals(right.iloc[start + 1]):
+            events.append(
+                dict(
+                    day=str(a.index[start].date()),
+                    contribution=float(contributions[start + 1 : start + 1 + step].sum()),
+                )
+            )
+    positive = [e for e in events if e["contribution"] > 0]
+    census["formation_events"] = events
+    return census, max(positive, key=lambda e: e["contribution"])["day"] if positive else None
+
+
+def diagnostics(root, spec, results, inputs, client):
+    accounts = results[CONT]
+    grids = read(inputs.root / (CONT + "-grid.json"))
+    historical = (
+        pd.read_parquet(inputs.resolve(spec["historical_returns_ref"]))
+        if spec.get("historical_returns_ref")
+        else None
+    )
+    scope = read(inputs.resolve(spec["historical_search_ref"])) if historical is not None else None
+    scores = search_scores(spec, accounts, grids, historical, scope)
+    source = root / "service" / CONT
+    plan = read(source / "service-plan.json")["execution"]
+    proof = read(source / "formation" / "formation.json")["details"]
+    market = read(inputs.root / (CONT + "-market.json"))
+    market_ref = file_reference(inputs.root / (CONT + "-market.json"))
+    shared = proof["shared_market_ref"]
+    if (
+        plan["source_execution"]["runtime_ref"] != market_ref
+        or proof["runtime_ref"] != market_ref
+        or market["packet"] != spec["packet"]
+        or set(proof["roles"]) != set(spec["roles"])
+        or any(
+            binding["account_identity"]["identity"]["shared_market_ref"] != shared
+            for binding in plan["accounts"]
+        )
+    ):
+        raise ValueError("stock adjudication market differs across roles or scenarios")
+    symmetry = dict(
+        status="observed",
+        runtime_ref=market_ref,
+        shared_market_ref=shared,
+        roles=sorted(proof["roles"]),
+        passive_reference=plan["source_execution"].get("passive_reference"),
+    )
+    grades = {}
+    for role in spec["candidate_roles"]:
+        (peer,) = spec["controls"][role]
+        cfg, declaration = spec["roles"][role], spec["signals"][role]
+        main, a = accounts[role, "normal"]
+        control, b = accounts[peer, "normal"]
+        stresses = {
+            k: dict(candidate=accounts[role, s][0], control=accounts[peer, s][0])
+            for k, s in (("cost_2x", "cost"), ("delay_1d", "delay"))
+        }
+        census, loo_day = divergence_event(grids[role], grids[peer], cfg["step"], a, b)
+        flags = dict(
+            C1=census,
+            C2=dict(main["C2"]),
+            C3=diag.c3_margin_and_stress(a, b, **stresses),
+            C4=diag.c4_placebo_comparison(
+                main,
+                {
+                    p: accounts[p, "normal"][0]
+                    for p in (peer, *spec["base_roles"])
+                    if spec["roles"][p]["step"] == cfg["step"]
+                },
+            ),
+            C5=scores[role],
+            C6=diag.c6_patch_depth(declaration["lineage"]),
+            C7=diag.c7_prospective_shrinkage(spec["prospective_records"]),
+            C9=main["C9"],
+            C10=symmetry,
+        )
+        if control["exposure"]:
+            flags["C8"] = diag.c8_equal_exposure_derisk(b, a, main["exposure"], control["exposure"])
+        purposes = supplemental_purposes(main["calendar_cagr"], flags)
+
+        def rerun(label, updates, excluded=None):
+            observed, identity = measured(
+                root,
+                "supplement/" + label,
+                supplement,
+                client,
+                root,
+                spec,
+                label,
+                updates,
+                excluded=excluded,
+            )
+            m = observed[role, "normal"][0]
+            return dict(
+                **identity,
+                calendar_cagr=m["calendar_cagr"],
+                net_excess=m["total_return"] - observed[peer, "normal"][0]["total_return"],
+                bootstrap_se=diag.c3_margin_and_stress(
+                    observed[role, "normal"][1], observed[peer, "normal"][1]
+                )["bootstrap_se"],
+            )
+
+        if "parameter_neighborhood" in purposes:
+            neighbors = declaration["neighbors"]
+            if len(neighbors) < 2:
+                raise ValueError("missing frozen parameter neighborhood")
+            values = {}
+            for name, overrides in neighbors.items():
+                updates = {}
+                for r in (role, peer):
+                    rule = spec["roles"][r]
+                    params = {k: v for k, v in overrides.items() if k not in ("step", "lookback", "slots")}
+                    updates[r] = dict(
+                        rule,
+                        **({"parameters": {**rule.get("parameters", {}), **params}} if params else {}),
+                        **{k: v for k, v in overrides.items() if k not in params},
+                    )
+                values[name] = rerun(role + "-" + name, updates)
+            census["neighbors"] = values
+            census["neighbor_mean"] = float(np.mean([v["calendar_cagr"] for v in values.values()]))
+            if loo_day:
+                census["loo"] = dict(
+                    day=loo_day,
+                    **rerun(role + "-LOO", {role: dict(cfg, override_day=loo_day, override_role=peer)}),
+                )
+            if (
+                census["neighbor_mean"] < spec["neighbor_cagr_floor"]
+                or census.get("loo", {}).get("net_excess", 1) <= 0
+            ):
+                census["status"] = "flagged"
+        if (
+            "single_asset_exclusion" in purposes
+            or spec.get("independent_concentration_probe")
+            and (main["C2"]["top_asset_share"] or 0) > 0.5
+        ):
+            symbol = max(main["asset_pnl"], key=main["asset_pnl"].get)
+            flags["C2"]["exclusion"] = dict(symbol=symbol, **rerun(role + "-omit", {}, symbol))
+        grades[role] = diag.summarize_c1_to_c10(
+            flags, start=str(a.index[0].date()), end=str(a.index[-1].date()), sessions=len(a)
+        )
+    return grades
+
+
+def write_report(root, spec, results, grades, report):
+    report.mkdir(parents=True, exist_ok=True)
+    scores, friction, comparisons, live = [], [], [], []
+    for cohort, accounts in results.items():
+        receipt = read(root / "service" / cohort / "verified.json")
+        theory = read(root / "studies" / (cohort + "-theory.json"))
+        entry = spec["incumbents"].get(cohort)
+        deployed = {}
+        if entry:
+            path = Path(entry["receipt"]["path"])
+            if file_reference(path)["sha256"] != entry["receipt"]["sha256"]:
+                raise ValueError("incumbent receipt digest differs")
+            origin = read(path)
+            if origin["run_id"] != entry["run_id"] or origin["artifact"] != entry["archive"]:
+                raise ValueError("incumbent run or archive differs")
+            token = _books.set({})
+            try:
+                deployed = {
+                    role: {s: daily(origin, role, s) for s in SCENARIOS} for role in ("family_mix", "t43")
+                }
+            finally:
+                _books.reset(token)
+        if cohort == CONT and not deployed:
+            raise ValueError("continuous stock comparison requires frozen incumbents")
+        for role in spec["candidate_roles"]:
+            (peer,) = spec["controls"][role]
+            step = spec["roles"][role]["step"]
+            bases = [r for r in spec["base_roles"] if spec["roles"][r]["step"] == step]
+            (full,) = [r for r in bases if spec["roles"][r].get("signal") == "equal"]
+            (liquid,) = [
+                r
+                for r in bases
+                if spec["roles"][r].get("signal") == "liquidity" and spec["roles"][r]["slots"] == 20
+            ]
+            main = accounts[role, "normal"][0]
+            theoretical = theory[full]
+            limit = theoretical["limitation"]
+            comparisons.append(
+                dict(
+                    role=role,
+                    cohort=cohort,
+                    candidate_return=main["total_return"],
+                    theory=theoretical,
+                    funded_full=accounts[full, "normal"][0],
+                    funded_top20=accounts[liquid, "normal"][0],
+                    early_gate=(
+                        main["calendar_cagr"] >= 0
+                        and main["calendar_cagr"] > theoretical["calendar_cagr"]
+                        and main["total_return"] > theoretical["total_return"]
+                    )
+                    if cohort == EARLY and not limit
+                    else None,
+                )
+            )
+            for s in SCENARIOS:
+                m, series = accounts[role, s]
+                scores.append(
+                    dict(
+                        cohort=cohort,
+                        role=role,
+                        scenario=s,
+                        archive=receipt["artifact"],
+                        run_id=receipt["run_id"],
+                        metrics=m,
+                        control_return=accounts[peer, s][0]["total_return"],
+                    )
+                )
+                friction.append([cohort, role, s, m["fees"], m.get("slippage"), m["exposure"]])
+            for name, history in deployed.items():
+                if not all(history[s].index.equals(accounts[role, s][1].index) for s in SCENARIOS):
+                    raise ValueError("incumbent calendar differs")
+                stresses = {
+                    k: dict(candidate=accounts[role, s][0], control=metrics(history[s]))
+                    for k, s in (("cost_2x", "cost"), ("delay_1d", "delay"))
+                }
+                c3 = diag.c3_margin_and_stress(accounts[role, "normal"][1], history["normal"], **stresses)
+                row = dict(
+                    cohort=cohort,
+                    role=role,
+                    incumbent=name,
+                    C3=c3,
+                    stresses=stresses,
+                    incumbent_run_id=entry["run_id"],
+                    incumbent_archive=entry["archive"],
+                    candidate_normal=main["total_return"],
+                    incumbent_normal=metrics(history["normal"])["total_return"],
+                )
+                if cohort == CONT:
+                    health = dict(grades[role], flags=dict(grades[role]["flags"], C3=c3))
+                    row["decision"] = nomination_decision_v2(
+                        main, metrics(history["normal"]), diagnostics_2020=health, receipt=receipt
+                    )
+                live.append(row)
+    years = [c for c in results if c.startswith("cash_start_")]
+    aggregate = {}
+    for role in spec["candidate_roles"]:
+        annual = [results[c][role, "normal"][0] for c in years]
+        if annual:
+            aggregate[role] = dict(
+                years=years,
+                session_weighted_annual=float(
+                    np.average(
+                        [m["annual_return"] for m in annual], weights=[m["sessions"] for m in annual]
+                    )
+                ),
+            )
+    immutable(
+        report / "scorecard.json",
+        dict(
+            execution=read(root / "execution-environment.json"),
+            accounts=scores,
+            passives=comparisons,
+            incumbents=live,
+            annual=aggregate,
+            prior_basis="previous_target",
+        ),
+    )
+    immutable(report / "diagnostics.json", grades)
+    (report / "cohort-friction.md").write_text(
+        table(["Cohort", "Role", "Scenario", "Fees CNY", "Slippage CNY", "Exposure"], friction) + "\n",
+        encoding="utf8",
+    )
+    rows = [
+        [
+            v["cohort"],
+            v["role"],
+            v["candidate_return"],
+            v["theory"]["total_return"],
+            v["funded_full"]["total_return"],
+            v["funded_top20"]["total_return"],
+            v["early_gate"],
+        ]
+        for v in comparisons
+    ]
+    (report / "README.md").write_text(
+        f"# {spec['round_id']} 个股趋势\n\n"
+        + table(
+            [
+                "周期",
+                "角色",
+                "候选累计收益",
+                "无摩擦全池累计收益",
+                "10 万全池累计收益",
+                "10 万流动性前 20 累计收益",
+                "早段门",
+            ],
+            rows,
+        )
+        + "\n\n## 连续账户实盘比较\n\n"
+        + table(
+            ["候选", "部署", "候选累计收益", "部署累计收益", "C3 标准误", "点名资格", "原因"],
+            [
+                [
+                    v["role"],
+                    v["incumbent"],
+                    v["candidate_normal"],
+                    v["incumbent_normal"],
+                    v["C3"]["bootstrap_se"],
+                    v["decision"]["qualified"],
+                    ", ".join(v["decision"]["reasons"]),
+                ]
+                for v in live
+                if "decision" in v
+            ],
+        )
+        + "\n\n## 连续账户邻域、事件与集中度\n\n"
+        + table(
+            ["候选", "邻域平均 CAGR", "LOO 形成日", "LOO 对照净差", "最大单股正利润占比", "剔除后对照净差"],
+            [
+                [
+                    r,
+                    g["flags"]["C1"].get("neighbor_mean"),
+                    g["flags"]["C1"].get("loo", {}).get("day"),
+                    g["flags"]["C1"].get("loo", {}).get("net_excess"),
+                    g["flags"]["C2"].get("top_asset_share"),
+                    g["flags"]["C2"].get("exclusion", {}).get("net_excess"),
+                ]
+                for r, g in grades.items()
+            ],
+        )
+        + "\n\n[分情景账户与实盘比较](scorecard.json) · [诊断](diagnostics.json) · [交易摩擦](cohort-friction.md)\n",
+        encoding="utf8",
+    )
+
+
+def run(spec_file):
+    spec = read(spec_file)
+    ledger = MySQLResearchLedger("trend_following", workspace=Path.cwd())
+    task, path, _ = session.load_session(ledger, materialize_accounts=False)
+    if (task["run_id"], task["scope"], task["status"], task["round_number"]) != (
+        spec["task_id"],
+        "research",
+        "active",
+        spec["round_number"],
+    ):
+        raise ValueError("stock round requires its matching active task")
+    root = Path(path).parent
+    for ref in spec["contracts"]:
+        verify_ref(ref, ledger.workspace)
+    if spec["proposal_ref"] not in spec["contracts"]:
+        raise ValueError("stock proposal absent from frozen contracts")
+    for r in spec["candidate_roles"]:
+        (peer,) = spec["controls"][r]
+        step = spec["roles"][r]["step"]
+        if spec["roles"][peer]["step"] != step:
+            raise ValueError("direct controls require the same formation cadence")
+        same_step = [spec["roles"][p] for p in spec["base_roles"] if spec["roles"][p]["step"] == step]
+        if (
+            any(not p.get("screen_limit_up") for p in same_step)
+            or sum(p.get("signal") == "equal" for p in same_step) != 1
+            or sum(p.get("signal") == "liquidity" and p["slots"] == 20 for p in same_step) != 1
+        ):
+            raise ValueError("each candidate cadence requires full equal and liquid top-20 accounts")
+    immutable(root / "protocol-freeze.json", spec)
+    roles = spec["candidate_roles"]
+    view = dict(spec, candidate_ids=roles, direct_controls=[spec["controls"][r][0] for r in roles])
+    report = Path("reports") / spec["task_id"]
+    with ServiceClient() as client:
+        inputs = RoundInputs(root / "studies", ledger, client)
+        immutable(
+            root / "execution-environment.json",
+            {k: client.settings[k] for k in ("environment", "build_sha256")},
+        )
+        protocol = inputs.pin(root / "protocol-freeze.json")
+        packet = inputs.resolve(spec["packet"])
+        obj = inputs.service.stage_object(packet, spec["packet"]["sha256"])
+        inputs.service.register_objects([obj])
+        studies, counts = measured(
+            root, "prepare_stock_studies", prepare_batch, client, inputs, spec, protocol
+        )
+        index = session.reference(inputs.root / "studies.json")
+        prefixes = {c: read(inputs.root / (c + "-prefixes.json")) for c in studies}
+        immutable(root / "prefixes.json", prefixes)
+        period = dict(
+            spec["period_plan"],
+            strategy_ids=roles,
+            data_admission_refs=[session.reference(root / "protocol-freeze.json"), index],
+        )
+        immutable(root / "period-plan.json", period)
+        session.record_period_plan(ledger, plan_ref=session.reference(root / "period-plan.json"))
+        events = [json.loads(line) for line in Path(task["timing_path"]).read_bytes().splitlines()]
+        if not any(e.get("evidence_kind") == "targets" and index in e["evidence_refs"] for e in events):
+            session.record_evidence(ledger, evidence_kind="targets", evidence_refs=[index])
+        results = measured(
+            root, "fund_stock_studies", fund_batch, client, root, spec["round_id"], studies, counts
+        )
+        grades = measured(root, "diagnostics", diagnostics, root, view, results, inputs, client)
+        immutable(root / "diagnostics.json", grades)
+        measured(root, "write_report", write_report, root, view, results, grades, report)
+        measured(root, "central_collect", collect, root, studies)
+        # Freeze the pre-closeout timing with the report. The central receipt owns final_timing.
+        timing = report / "stage-timing.json"
+        if not timing.exists():
+            logs = [
+                root / "round-stages.jsonl",
+                *sorted((root / "supplements").glob("*/round-stages.jsonl")),
+            ]
+            stages = [
+                dict(json.loads(line), log=str(log.relative_to(root)))
+                for log in logs
+                for line in log.read_bytes().splitlines()
+            ]
+            immutable(
+                timing,
+                dict(
+                    through="central_collect",
+                    elapsed_seconds=(
+                        max(s["started_ns"] + s["seconds"] * 1e9 for s in stages)
+                        - min(s["started_ns"] for s in stages)
+                    )
+                    / 1e9,
+                    stages=sorted(stages, key=lambda x: x["started_ns"]),
+                ),
+            )
+        return measured(root, "review_and_deliver", review_and_deliver, root, ledger, view, results, grades)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("frozen_spec", type=Path)
+    print(run(parser.parse_args().frozen_spec))

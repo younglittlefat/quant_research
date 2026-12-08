@@ -9,6 +9,7 @@ from functools import lru_cache
 from inspect import Parameter, signature
 from hashlib import sha256
 from importlib import import_module
+from importlib.util import find_spec, module_from_spec
 from math import isfinite, lcm
 from pathlib import Path
 from time import perf_counter
@@ -19,15 +20,31 @@ import pandas as pd
 from quant_research_signals.dynamic_etf import passive_weights
 
 
-def registered_signals(spec):
+def registered_signals(spec, *, load_verified_bytes=False):
     functions = {}
+    verified = {}
     for role, declaration in spec['signals'].items():
         module, name = declaration['function'].rsplit('.', 1)
         if not module.startswith('quant_research_signals.'):
             raise ValueError('seat function outside signal library')
-        source = import_module(module)
-        if sha256(Path(source.__file__).read_bytes()).hexdigest() != declaration['source_sha256']:
+        if load_verified_bytes:
+            module_spec = find_spec(module)
+            if module_spec is None or not module_spec.origin:
+                raise ValueError(f'missing signal module for {role}')
+            path = Path(module_spec.origin)
+        else:
+            source = import_module(module)
+            path = Path(source.__file__)
+        raw = path.read_bytes()
+        if sha256(raw).hexdigest() != declaration['source_sha256']:
             raise ValueError(f'frozen signal source differs for {role}')
+        if load_verified_bytes:
+            # A persistent formation process can still have the previous round's module in sys.modules.
+            if module not in verified:
+                fresh = module_from_spec(module_spec)
+                exec(compile(raw, str(path), 'exec', dont_inherit=True), fresh.__dict__)
+                verified[module] = fresh
+            source = verified[module]
         fn = getattr(source, name)
         if fn.__module__ != module or fn.__qualname__ != name:
             raise ValueError(f'signal declaration differs for {role}')

@@ -321,6 +321,12 @@ def search_scores(spec, accounts, grids, historical, history_scope=None):
             if day in observations_at:
                 rows.append(active)
         weights[role] = pd.DataFrame(rows,index=observations_at).fillna(0.)
+    # A never-invested arm has zero weight on every carrier in the sampled family.
+    if any(not len(frame.columns) for frame in weights.values()):
+        carrier = next((code for frame in weights.values() for code in frame.columns), '__cash_only__')
+        for role, frame in weights.items():
+            if not len(frame.columns):
+                weights[role] = frame.reindex(columns=[carrier], fill_value=0.)
     clusters = diag.deduplicate_behaviors(weights,promoted_controls=spec.get('promoted_controls',()))['clusters']
     reps = {r:k for k,group in clusters.items() for r in group}
     full = pd.DataFrame({r:observations[r] for r in clusters})

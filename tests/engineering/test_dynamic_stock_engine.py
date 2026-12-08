@@ -398,6 +398,10 @@ def source_fixture(path, dates, symbols):
 
 
 def test_stock_source_prefix_blindness_and_formed_admission(tmp_path):
+    check_formed_admission(tmp_path)
+
+
+def check_formed_admission(tmp_path, registered=None):
     from hashlib import sha256
     from quant_research_backtest_service.protocol import canonical_bytes
     from quant_research_signal_runtime.dynamic_stock_execution import file_reference
@@ -414,6 +418,7 @@ def test_stock_source_prefix_blindness_and_formed_admission(tmp_path):
         r: dict(signal=s, slots=n, lookback=4, step=3)
         for r, s, n in [("candidate", "momentum", 1), ("control", "liquidity", 2), ("passive", "equal", 4)]
     }
+    roles.update(registered or {})
     packet = tmp_path / "source.zip"
     packet_ref = source_fixture(packet, days, symbols)
 
@@ -485,7 +490,8 @@ def test_stock_source_prefix_blindness_and_formed_admission(tmp_path):
             task_id="engineering-stock",
             round_number=1,
             source_sha256=packet_ref["sha256"],
-            contracts=[proposal],
+            contracts=[proposal], roles=roles, controls={"candidate":["control"]},
+            packet=packet_ref, periods={"engineering":[dates[0],dates[-1]]}, face_values={},
             **groups,
         )
     )
@@ -634,3 +640,11 @@ def test_stock_source_prefix_blindness_and_formed_admission(tmp_path):
             exe,
             None,
         )
+
+    if registered:
+        from inspect import getfile
+        from quant_research_signal_runtime.dynamic_stock_round import stock_functions
+        file = Path(getfile(stock_functions(roles)["candidate"]))
+        file.write_bytes(file.read_bytes() + b"\n# changed")
+        with pytest.raises(ValueError, match="frozen signal source differs"):
+            form_stock_study(study,strategy,matrix,frozen,object_path,set(),Store(),tmp_path/"bad-source",exe,None)

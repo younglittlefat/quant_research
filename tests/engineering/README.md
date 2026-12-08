@@ -143,3 +143,15 @@ P7–P10 在 `test_dynamic_etf_performance_regressions.py` 随工程门禁运行
 | `effective_search_count`、`historical_returns_ref`、`historical_search_ref`、`prospective_records`、`neighbor_cagr_floor` | 历史检索冻结的有效试验数、历史代表收益矩阵及其冻结的有效数量和证券并集、前瞻记录及邻域标准 |
 
 纯信号函数来自 `quant_research_signals`，接收关键字参数 `price, opens, closes, amount, eligible, prior, control` 及冻结参数，返回等权席位的证券集合。输入截止当次形成日，每个 cohort 从空席位开始。W2 用普通连续户日历 CAGR 和未取整的 C3 标准误选择补充作业。单标正贡献份额超过 50% 且通过 W2 的候选另做剔除复测。
+
+## 方案 B 个股动态批研究
+
+在已有的活动趋势任务上运行 `python -m ops.backtest_service.dynamic_stock_round FROZEN_SPEC.json`。工程验收运行 `python -m pytest -q tests/engineering/test_dynamic_stock_round.py tests/engineering/test_dynamic_stock_engine.py`，仅使用合成行情与本地 Rust 工程 fixture。
+
+冻结协议沿用个股 `packet`、`source_sha256`、`face_values`、`periods`、`candidate_roles`、`control_roles`、`base_roles`、`controls` 及中央交付字段。每个 `roles` 声明冻结 `function`、模块文件的 `source_sha256`、`lookback`、`step`、`slots`，可带 `changes_only`、`parameters` 和 `market_factor: "anonymous_equal_weight"`。`signals` 保存同名候选的提案公式、假设、邻域、谱系和复盘字段。每一周期配同频的 `equal` 与 20 席 `liquidity` 基准，两者均声明 `screen_limit_up: true`。同历实盘回执在 `incumbents` 中按 cohort 冻结。
+
+信号按具名参数领取截止形成收盘的 `price`、未复权 `open/high/low/close`、`amount`（千元）、`turnover_rate`（百分数）、`circ_mv`（万元）、当日布尔 Series `eligible` 和 `buy_blocked_limit_up`。可选因子使用前一日合格池，成员缺终值时返回 NaN。函数返回席位代码，目标权重固定为 `1/slots`。`control` 默认由角色组确定。`prior_basis: "previous_target"` 指本 cohort、本角色上次目标席位。需要按实际成交持仓续持的 TS94-04 留待独立协议扩展。
+
+对照世界逐次读取月度行情，比较全量目标与因子摘要；前缀世界从空席位重放，按每个形成日的物理窗口独立重算因子。服务从原包再次形成，比较冻结目标后由 Rust 定量。报告列出同频分数份额全池、两种 10 万元实账、实盘比较和 W2/C2 服务补测。报告内 `stage-timing.json` 截至中央比较登记，收尾墙钟另见中央 `final_timing`。
+
+现有个股合同从 `periods` 的起始会话空仓起账，当天收盘首次形成，普通情景下一会话开盘执行。5,482 股离线容量样例使用 282 个源会话、277 日回看、八个数值面板、两个并行信号和五个执行会话。包含源包生成、四个形成世界及普通世界执行行情打包的 Python 进程实测峰值为 703 MiB。整轮多 cohort 服务的总工作集须按实际运行计量。
