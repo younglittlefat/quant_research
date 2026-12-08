@@ -92,3 +92,32 @@
 | Worker 采样峰值工作集 / 清理归档 | — | 4.50 GiB / 6 目录 + 16 日志移至 `D:\cleanup` | NAS 回读核对一致 | **通过** |
 
 > **验收说明**：① 原 R89 5,112.7 s 中 4,818.3 s 为订单服务机器墙钟，其余 294.4 s 为中央研究登记/结案（纯工程禁止写入中央研究库，故同口径订单服务基线为 4,818.3 s → 357.3 s = **13.49×**）；② 委托形成 263.0 s 中，已部署参照 `family_mix` 占 146.9 s，R90+ 直接复用 R89 已核 `family_mix` 账表后该项为 0 s，纯动态 ETF 形成仅约 116 s；③ 通用入口 `python -m ops.backtest_service.dynamic_etf_round <冻结规格.json>` 已通过 9 周期 126 组角色目标、连续户 42 组指标与 50 代表日 1,878 证券面板逐值抽核（25.5 s），全链路中央结案将在 R90 实战验收。
+
+---
+
+## 五、第二阶段 3× 零降准再提速方案（O1–O4）与性能反例契约（P7–P10，2026-12-09 立项）
+
+基于 R90–R93 四轮实战计时（详见 [R93 阶段计时](../../reports/research-9fcbd2913b74453da82745be4713e5fb/stage-timing.json) 与 [R93 结案回执](../../reports/research-9fcbd2913b74453da82745be4713e5fb/closeout.json)），四轮最大独占机器阶段连续均为 `delivery_register`（52–85 s），且 R93 总墙钟 763.3 s 中真正机器计算约 600 s（中央登记 382.5 s + 未挂中央计时器的 Python 形成/全量前缀/读表/报告 ~218 s），实际模拟回放 `order_replay` 仅 52.9 s。用户已批准在不降低任何正确率、零前视与账表 exact 前提下实施第二阶段 **O1–O4 3× 再提速**（目标：纯机器 ~600 s → ~180–210 s，整轮 ~5–6 分钟，同时服务后续方案 B 个股研究）：
+
+### 5.1 O1–O4 改造清单
+
+| 编号 | 改造内容 | 涉及模块 | 预计节省 | 正确率边界 |
+| --- | --- | --- | ---: | --- |
+| **O1** | **中央收集 / 复盘 / 交付全批处理 + CAS 去重投影**：把 `collect` + `review_and_deliver` 中 9 次 `register_campaign` + 45 次逐条 `register_campaign_comparison` + 9 次 `economic_reviews` + 9 次 `record_deliveries`（共 72 次整包读写 MySQL/CAS session）合批为 **1–2 次事务写回**；对已存在且字节/SHA 匹配的 CAS 对象跳过冗余拷贝与重哈希。 | `src/quant_research/continuity/session.py`、`ops/backtest_service/dynamic_round_delivery.py`、`ops/backtest_service/dynamic_etf_round.py` | **~150 s** | MySQL 最终状态、归档 SHA 与读回 100% 一致；旧逐条 API 保持兼容 |
+| **O2** | **复用已验签不变被动基准户 + LPT 调度 + 并行 `prepare`**：按 `(market_ref, build_sha, step)` 经 `verify` 复用已冻不变被动基准回执（砍掉每轮重复重算的 108 个被动户及 R93 54.1 MB 日频被动冗余；未命中缓存时自动回退正常计算）；按会话量降序 **LPT 调度**（优先派发 `continuous_2020`、`early_2015_2019`）并并行化 9 周期 `prepare`（共享一次解包后的冻结行情）。 | `ops/backtest_service/dynamic_etf_round.py`、`src/quant_research_signal_runtime/dynamic_etf_round.py`、`ops/backtest_service/admit_research_orders.py` | **~140–180 s** | 复用被动户账表与重新计算逐行 exact；单 owner 提交序不变 |
+| **O3** | **Python 形成 / U6 / U7 / 全量物理前缀多核并行 + 最小列视图切片**：将独立的 `normal / u6 / u7 / passive / full_physical_prefixes` 改为只读多进程/并行执行，并按信号声明最小面板集避免每格 4 次全面板 pandas 拷贝。 | `src/quant_research_signal_runtime/dynamic_etf_round.py`、`ops/backtest_service/dynamic_round_report.py` | **~75–85 s** | `PYTHONHASHSEED=0` 下目标权重与 11,016 格全量前缀计数逐位一致 |
+| **O4** | **报告同进程已验 SHA 缓存 + 复用内存 `panels`**：`book()` 按 `(path, size, mtime, sha256)` 缓存同进程已验 Parquet（消除单表 5–10× 重复读盘与 SHA 重算）；`write_report` 直接接收 `run()` 内存 `panels` 避免重读 5 张全市场 Parquet。 | `ops/backtest_service/dynamic_round_report.py`、`ops/backtest_service/dynamic_etf_round.py` | **~30–35 s** | 首次读盘仍全字节验 SHA；输出 `scorecard.json` 与 `README.md` 逐字节一致 |
+
+### 5.2 新增性能损失反例测试契约（P7–P10，接入 `ops/verify_gate.ps1`）
+
+| 反例编号 | 拦截的具体性能退化 | 最小反例构造与必须断言 |
+| --- | --- | --- |
+| **P7｜中央写放大与冗余投影反例** | 登记 9 周期 × 5 候选触发 O(N_cohorts × N_candidates) 次整包 session 写入或重复拷贝已归档 CAS 文件 | 在隔离工程 fixture 上模拟 9 周期 × 5 候选收集/复盘/交付，计数拦截 `_save` 与 `stage_object`/文件拷贝次数：断言整轮 session 写入次数 `≤ 4`（而非 72+），已命中 CAS 的文件不重复拷贝，且最终 session 记录与逐条模式字段完全一致。 |
+| **P8｜被动基准重复重算与尾部大作业阻塞反例** | 每轮重跑完全相同的 108 个被动基准户，或把最长周期 `continuous_2020` 排在尾部串行阻塞 | ① 传入匹配的已验被动基准引用，断言提交给服务的账户列表含 `0` 个重复被动户、而最终被动对比表完整且与重算模式 exact；② 对 9 周期调用 `funded_pipeline`，断言派发顺序严格按会话数降序（`continuous_2020` 首派）且 `prepare` 与上一作业运行有效重叠。 |
+| **P9｜形成单核串行与冗余面板拷贝反例** | `normal/u6/u7/full_prefix` 串行且对只读 `price` 的信号反复复制 4 张全宽 DataFrame | ① 对比并行与串行形成在 `PYTHONHASHSEED=0` 下的 `normal/u6/u7` 权重与全量物理前缀计数逐位相等；② 用列访问计数包装未声明面板，断言仅使用 `price` 的信号不触发 `open/close/amount` 的冗余切片拷贝。 |
+| **P10｜报告重复读盘验哈希与重读面板反例** | `write_report` 对同一 Parquet 反复读盘重算 SHA-256 或忽略已传入内存 `panels` 重新读盘 | 用计数包装 `read_parquet` 与 `sha256`：断言每张已验账户 Parquet 文件在单次 `write_report` 中读盘与 SHA 校验次数 `== 1`；传入内存 `panels` 时不重读磁盘面板 Parquet；生成报告指标与无缓存基线逐值 exact。 |
+
+### 5.3 A/B 实测验收标准
+
+- 以 **R93 冻结规格（`research-9fcbd2913b74453da82745be4713e5fb`）** 为固定输入，在**独立工程输出根**（不写入生产中央研究任务）执行优化前后完整 A/B 实测；
+- 必须证明：① 全部账户 8 张 Parquet 账表、11,016 格全量前缀、未舍入 `scorecard.json` 与中央登记记录 **100% exact**；② 实测纯机器耗时与总耗时相对 R93 基线达成显著大幅压缩（目标 ~3×）；③ P1–P10 全套性能反例与 `ops/verify_gate.ps1` 全绿；④ 验收报告落盘至 `reports/dynamic-etf-3x-o1o4-benchmark-20261209/README.md`。
