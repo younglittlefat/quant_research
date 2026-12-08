@@ -1,11 +1,11 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-font-scale="large">
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <meta name="theme-color" content="#13282b">
-    <title>研究观测台 · Quant Research</title>
-    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Crect width='40' height='40' rx='10' fill='%2313282b'/%3E%3Cpath d='M9 28V15m8 13V9m8 19V18m8 10V12' stroke='%2398d8be' stroke-width='3'/%3E%3C/svg%3E">
+    <meta name="theme-color" content="#0f2428">
+    <title>研究观测台 · Quant Research Observatory</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Crect width='40' height='40' rx='10' fill='%230f2428'/%3E%3Cpath d='M9 28V16m7.5 12V9m7.5 19V18m7.5 10V12' stroke='%235eead4' stroke-width='3.2' stroke-linecap='round'/%3E%3C/svg%3E">
     <link rel="stylesheet" href="/static/styles.css">
     <script type="module" src="/static/app.js"></script>
   </head>
@@ -18,16 +18,70 @@
           <span>研究观测台<small>QUANT OBSERVATORY</small></span>
         </a>
         <div class="sidebar-label">WORKSPACE <span>研究空间</span></div>
-        <nav id="navigation" aria-label="研究方向"><a href="#overview" class="nav-link active" aria-current="page"><span class="nav-icon">◫</span><span>研究总览</span></a></nav>
-        <div class="sidebar-bottom"><div class="workspace-note"><span class="status-dot"></span>证据驱动的研究</div><p>历史表现与部署资格分列。<br>每一个结果，都可追溯。</p><span class="sidebar-version">RESEARCH SYSTEM / 01</span></div>
+        <nav id="navigation" aria-label="研究方向">
+          <a href="#overview" class="nav-link active" aria-current="page">
+            <span class="nav-icon" aria-hidden="true">◫</span>
+            <span>研究总览</span>
+          </a>
+        </nav>
+        <div class="sidebar-bottom">
+          <div class="workspace-note"><span class="status-dot"></span>证据驱动 · 防前视审计</div>
+          <p>历史表现、前视偏差与实盘资格严格分列。<br>每一个结果，都可按摘要追溯。</p>
+          <p class="sidebar-legend"><span class="nav-warn-dot" aria-hidden="true"></span>红点 = 含前视偏差不可用策略</p>
+          <span class="sidebar-version">OBSERVATORY · 4K EDITION</span>
+        </div>
       </aside>
       <div class="main-shell">
-        <header class="topbar"><div class="breadcrumb"><span>研究空间</span><span aria-hidden="true">/</span><strong id="breadcrumb-current">总览</strong></div><div class="topbar-actions"><span id="source-status" class="source-status" role="status">正在连接数据源</span><button id="refresh-button" class="button button-quiet" type="button"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M5.7 7a7 7 0 0 1 11.6-1L20 9M4 15l2.7 3A7 7 0 0 0 18.3 17"/></svg><span>刷新数据</span></button></div></header>
-        <main id="main-content" tabindex="-1"><div id="page-content" aria-busy="true"><div class="page-heading"><div><p class="eyebrow">RESEARCH OVERVIEW</p><h1>研究全景</h1><p class="page-description">正在读取研究目录与真实结果。</p></div></div><div class="loading-state"><span class="loader" aria-hidden="true"></span><p>正在连接研究数据源…</p></div></div></main>
-        <footer class="footer"><span>QUANT RESEARCH OBSERVATORY</span><span>历史收益不代表未来表现 · 本页不构成部署建议</span></footer>
+        <header class="topbar">
+          <div class="topbar-inner">
+            <div class="breadcrumb">
+              <span>研究空间</span>
+              <span class="breadcrumb-sep" aria-hidden="true">/</span>
+              <strong id="breadcrumb-current">总览</strong>
+            </div>
+            <div class="topbar-actions">
+              <div class="font-scale-group" role="group" aria-label="字号缩放（适配 4K 显示器）">
+                <button type="button" data-font-scale="standard" aria-pressed="false" title="标准字号">A</button>
+                <button type="button" data-font-scale="large" aria-pressed="true" title="大号字号（4K 推荐）">A+</button>
+                <button type="button" data-font-scale="xlarge" aria-pressed="false" title="特大字号">A++</button>
+              </div>
+              <span id="source-status" class="source-status" role="status">正在连接数据源</span>
+              <button id="refresh-button" class="button button-quiet" type="button">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                  <path d="M20 7v5h-5M4 17v-5h5"/>
+                  <path d="M5.7 7a7 7 0 0 1 11.6-1L20 9M4 15l2.7 3A7 7 0 0 0 18.3 17"/>
+                </svg>
+                <span>刷新数据</span>
+              </button>
+            </div>
+          </div>
+        </header>
+        <main id="main-content" tabindex="-1">
+          <div id="page-content" aria-busy="true">
+            <div class="page-heading">
+              <div>
+                <p class="eyebrow">RESEARCH OVERVIEW</p>
+                <h1>研究全景</h1>
+                <p class="page-description">正在读取研究目录、螺旋进展与防前视审计结果。</p>
+              </div>
+            </div>
+            <div class="loading-state">
+              <span class="loader" aria-hidden="true"></span>
+              <p>正在连接研究数据源…</p>
+            </div>
+          </div>
+        </main>
+        <footer class="footer">
+          <div class="footer-inner">
+            <span>QUANT RESEARCH OBSERVATORY</span>
+            <span>历史收益不代表未来表现 · 标注前视偏差的策略不可用于实盘</span>
+          </div>
+        </footer>
       </div>
     </div>
     <div id="notice" class="notice" role="status" hidden></div>
-    <dialog id="strategy-dialog" class="strategy-dialog" aria-labelledby="detail-title"><div id="detail-content"></div></dialog>
+    <dialog id="strategy-dialog" class="strategy-dialog" aria-labelledby="detail-title">
+      <div id="detail-content"></div>
+    </dialog>
   </body>
 </html>

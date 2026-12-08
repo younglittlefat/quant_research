@@ -1,0 +1,178 @@
+"""Unit tests for observatory lookahead annotations, dividend deliveries, and R89+ formed reviews."""
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+from quant_research_observatory.app import create_app
+from quant_research_observatory.data import ObservatoryData, project_index
+from quant_research_observatory.lookahead import annotate_snapshot, classify_strategy
+from test_observatory_app import service
+from test_observatory_data import write_ref
+
+
+WORKSPACE = Path(__file__).resolve().parents[1]
+
+
+def test_lookahead_classifies_dividend_trend_and_debiased_rounds():
+    div = classify_strategy(
+        {'id': 'dividend:DSZ04', 'lane': 'a_share_dividend_income', 'item_id': 'DSZ04', 'aliases': ['DSZ04']},
+        workspace=WORKSPACE,
+    )
+    assert div['usable'] is False
+    assert div['status'] == 'unusable_hard_lookahead'
+    assert '不可用' in div['badge']
+
+    ts88 = classify_strategy(
+        {'id': 'cid88', 'lane': 'trend_following', 'item_id': 'TS88-09', 'aliases': ['TS88-09']},
+        workspace=WORKSPACE,
+    )
+    assert ts88['usable'] is False
+    assert ts88['status'] == 'unusable_hindsight_patching'
+    assert '不可用' in ts88['badge']
+
+    ts63 = classify_strategy(
+        {'id': 'cid63', 'lane': 'trend_following', 'item_id': 'TS63-01', 'aliases': ['TS63-01']},
+        workspace=WORKSPACE,
+    )
+    assert ts63['usable'] is False
+    assert ts63['status'] == 'unusable_survivor_exposed'
+
+    ts92 = classify_strategy(
+        {'id': 'cid92', 'lane': 'trend_following', 'item_id': 'TS92-04', 'aliases': ['TS92-04']},
+        comparisons=[{'qualification': {'formation_authenticated': True}}],
+        workspace=WORKSPACE,
+    )
+    assert ts92['usable'] is True
+    assert ts92['status'] == 'verified_debiased'
+    assert '无前视认证' in ts92['badge']
+
+    aer = classify_strategy(
+        {'id': 'aer228', 'lane': 'adaptive_etf_rotation', 'item_id': 'AER228-05', 'aliases': ['AER228-05']},
+        workspace=WORKSPACE,
+    )
+    assert aer['usable'] is False
+    assert aer['status'] == 'unusable_hard_lookahead'
+
+    opening_bug = classify_strategy(
+        {'id': 'custom1', 'lane': 'trend_following', 'item_id': 'LEGACY-01', 'aliases': ['LEGACY-01']},
+        comparisons=[{'qualification': {'limitations': {'opening_full_session_bar_lookahead': {'status': 'confirmed'}}}}],
+        workspace=WORKSPACE,
+    )
+    assert opening_bug['usable'] is False
+    assert opening_bug['status'] == 'unusable_hard_lookahead'
+
+
+def test_formed_service_r92_review_projection_extracts_metrics_and_nav_refs(tmp_path):
+    res_ref = write_ref(tmp_path, 'result.json', {
+        'delivery_comparison_id': 'cmp-r92',
+        'status': 'completed',
+        'deployment_allowed': False,
+        'qualification': {'formation_authenticated': True},
+        'accounts': {
+            'candidate:normal': {'account_id': 'cand_acc', 'manifest_sha256': '1' * 64, 'identity': {'initial_cash': 100000}},
+            'Passive-Top20-Liq-20:normal': {'account_id': 'base_acc', 'manifest_sha256': '2' * 64, 'identity': {'initial_cash': 100000}},
+        },
+    })
+    rev_ref = write_ref(tmp_path, 'review.json', {
+        'comparison_id': 'cmp-r92',
+        'candidate_id': 'cid-r92',
+        'complete': True,
+        'cohorts': {'Passive-Top20-Liq-20:normal': {'start': '2020-01-02', 'end': '2026-12-07', 'initial_cash': 100000}},
+        'comparisons': {
+            'Passive-Top20-Liq-20:normal': {
+                'candidate': {'annual_return': 0.1228, 'max_drawdown': -0.5085, 'sharpe': 0.52, 'total_return': 1.15, 'sessions': 1679},
+                'control': {'annual_return': 0.031, 'max_drawdown': -0.29, 'sharpe': 0.25, 'total_return': 0.22, 'sessions': 1679},
+            },
+        },
+        'account_refs': [
+            {'path': str(tmp_path / 'accounts' / 'cand_acc' / 'daily_equity.parquet'), 'sha256': 'a' * 64},
+            {'path': str(tmp_path / 'accounts' / 'base_acc' / 'daily_equity.parquet'), 'sha256': 'b' * 64},
+        ],
+    })
+    row = {
+        'lane': 'trend_following',
+        'comparison_id': 'cmp-r92',
+        'candidate_id': 'cid-r92',
+        'candidate_role': 'candidate:normal',
+        'base_role': ['Passive-Full-Equal-20', 'Passive-Top20-Liq-20'],
+        'start': '2020-01-02',
+        'end': '2026-12-07',
+        'initial_cash': 100000,
+        'result_ref': res_ref,
+        'economic_review_ref': rev_ref,
+    }
+    proj = ObservatoryData(store=object())._result_projection(row)
+    assert proj['metrics_available'] is True
+    assert proj['comparability'] == 'same_cohort_base'
+    assert proj['metrics']['annual_return'] == 0.1228
+    assert proj['base_metrics']['annual_return'] == 0.031
+    assert proj['candidate_account']['nav_ref']['sha256'] == 'a' * 64
+    assert proj['base_account']['nav_ref']['sha256'] == 'b' * 64
+
+
+def test_dividend_delivery_projection_normalizes_drawdown_and_handles_unavailable(tmp_path):
+    vr_ref = write_ref(tmp_path, 'review.json', {
+        'accounts': {
+            'DSZ04': {'normal': {'continuous': {
+                'start': '2020-01-02', 'end': '2026-11-30', 'initial_cash': 1_000_000.0,
+                'annual_return': 0.1996, 'max_drawdown': 0.1117, 'sharpe': 1.25, 'total_return': 2.35, 'sessions': 1674, 'status': 'verified',
+            }}},
+            'DSB01': {'normal': {'continuous': {'status': 'unavailable', 'reason': 'fractional bonus unresolved'}}},
+            'base': {'normal': {'continuous': {
+                'start': '2020-01-02', 'end': '2026-11-30', 'initial_cash': 1_000_000.0,
+                'annual_return': 0.085, 'max_drawdown': 0.196, 'sharpe': 0.58, 'total_return': 0.72, 'sessions': 1674, 'status': 'verified',
+            }}},
+        },
+    })
+    res_ref = write_ref(tmp_path, 'res.json', {'schema': 'dividend-signed-v1', 'candidate': 'DSZ04'})
+    repo = ObservatoryData(store=object())
+
+    ok = repo._result_projection({
+        'lane': 'a_share_dividend_income', 'comparison_id': 'div:z:DSZ04:continuous', 'candidate_id': 'dividend:DSZ04',
+        'cohort': 'continuous', 'start': '2020-01-02', 'end': '2026-11-30', 'initial_cash': 1_000_000.0,
+        'dividend_delivery': True, 'dividend_candidate': 'DSZ04', 'dividend_cohort_key': 'continuous',
+        'base_role': 'base', 'result_ref': res_ref, 'dividend_verified_report_ref': vr_ref,
+    })
+    assert ok['metrics_available'] is True
+    assert ok['metrics']['max_drawdown'] == -0.1117
+    assert ok['base_metrics']['max_drawdown'] == -0.196
+    assert ok['qualified'] is False
+
+    blocked = repo._result_projection({
+        'lane': 'a_share_dividend_income', 'comparison_id': 'div:b:DSB01:continuous', 'candidate_id': 'dividend:DSB01',
+        'cohort': 'continuous', 'start': '2020-01-02', 'end': '2026-11-30', 'initial_cash': 1_000_000.0,
+        'dividend_delivery': True, 'dividend_candidate': 'DSB01', 'dividend_cohort_key': 'continuous',
+        'base_role': 'base', 'result_ref': res_ref, 'dividend_verified_report_ref': vr_ref,
+    })
+    assert blocked['metrics_available'] is False
+    assert blocked['status'] == 'blocked'
+    assert 'fractional bonus' in blocked['failure_reason']
+
+
+def test_api_exposes_lookahead_stats_and_recent_spirals():
+    task = {
+        'record_key': 'trend_following/r92', 'revision': 'rev1', 'lane': 'trend_following', 'run_id': 'r92',
+        'scope': 'research', 'started_at': '2026-12-08T15:00:00+00:00', 'round_number': 92,
+        'mandate_sha256': 'a' * 64,
+        'flow_identity': {k: 'a' * 64 for k in ('runner.py', 'continuity/session.py', 'adapters/storage.py')},
+        'period_windows': [{'cohort': 'continuous', 'start': '2020-01-02', 'end': '2026-12-07'}],
+    }
+    comp = {
+        'record_key': 'trend_following/r92', 'candidate_id': 'cid92', 'comparison_id': 'cmp92',
+        'item_id': 'TS92-04', 'name': 'TS92-04', 'kind': 'campaign',
+        'provider_id': 'b' * 64, 'plan_ref': {'path': 'p', 'sha256': 'c' * 64}, 'workload_ref': {'path': 'w', 'sha256': 'd' * 64},
+        'start': '2020-01-02', 'end': '2026-12-07', 'initial_cash': 100000,
+    }
+    snap = project_index([task], [comp], [], [])
+    snap.update(source_revision='rev-x', generated_at='2026-12-08', source={})
+    annotate_snapshot(snap, workspace=WORKSPACE)
+    svc = service()
+    svc.workspace = WORKSPACE
+    svc._snapshot = snap
+    with TestClient(create_app(svc, start=False)) as client:
+        ov = client.get('/api/overview').json()
+        assert ov['lookahead_stats']['verified_debiased'] == 1
+        assert any(s['id'] == 'trend-R92' for s in ov['recent_spirals'])
+        lane = client.get('/api/lanes/trend_following').json()
+        assert lane['strategies'][0]['lookahead']['status'] == 'verified_debiased'
+        assert lane['strategies'][0]['round_label'] == 'R92'

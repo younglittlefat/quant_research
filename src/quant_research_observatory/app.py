@@ -21,6 +21,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from .benchmarks import BenchmarkStore, CATALOG, METHOD
 from .data import ObservatoryData, LANE_NAMES, metrics, now
 from .live import fetch_live
+from .lookahead import annotate_snapshot
 from .scope import select_scope
 
 ResearchScope = Literal['quant_research', 'historical_reference', 'unverified']
@@ -55,7 +56,7 @@ HISTORICAL_LIMITATION_LABELS = {
 class DashboardService:
     def __init__(self, workspace=None, reader=None, benchmarks=None, live_loader=None, refresh_seconds=300):
         self.workspace = Path(workspace or Path(__file__).resolve().parents[2])
-        self.reader = reader or ObservatoryData()
+        self.reader = reader or ObservatoryData(cache_frozen_reads=True)
         self.benchmarks = benchmarks or BenchmarkStore(self.reader.store)
         self.live_loader = live_loader or (lambda: fetch_live(self.reader.store))
         self._lock = threading.RLock()
@@ -64,6 +65,8 @@ class DashboardService:
         self._loaded = set()
         self._detail_cache = OrderedDict()
         self._market_cache = OrderedDict()
+        self._reserves_stores = {}
+        self._reserves_manifests = OrderedDict()
         self._snapshot = None
         self._scope_views = {}
         self._live = {'status': 'loading', 'label': '实盘证据读取中', 'strategies': []}
@@ -182,9 +185,15 @@ class DashboardService:
                     return
                 snapshot = deepcopy(self._snapshot)
             self.reader.hydrate_metrics(snapshot, lane=lane, cohort=cohort)
-            for row in snapshot['comparisons']:
-                if (lane is None or row['lane'] == lane) and row['cohort'] == cohort and row.get('metrics_available'):
-                    row['market_references'] = self._market_projection(row)
+            market_rows = [
+                row for row in snapshot['comparisons']
+                if (lane is None or row['lane'] == lane) and row['cohort'] == cohort and row.get('metrics_available')
+            ]
+            if market_rows:
+                with ThreadPoolExecutor(max_workers=6, thread_name_prefix='obs-market') as pool:
+                    futures = [(row, pool.submit(self._market_projection, row)) for row in market_rows]
+                    for row, fut in futures:
+                        row['market_references'] = fut.result()
             with self._lock:
                 self._snapshot = snapshot
                 self._scope_views.clear()
@@ -196,10 +205,51 @@ class DashboardService:
             with self._lock:
                 self._pending.discard(key)
 
+    def _resolve_reserves_nav(self, reserves_nav):
+        """Read a verified daily_equity.parquet from a dividend reserves CentralStore."""
+        from quant_research.adapters.central import CentralStore
+        import json
+        prefix = reserves_nav.get('reserves_prefix') or 'qr_bt_eng_reserves_'
+        raw_root = reserves_nav.get('reserves_archive') or ''
+        remapped = str(raw_root).replace('\\', '/')
+        if remapped.lower().startswith('//fnos/backtesting_archive/'):
+            remapped = '//FNOS/quant/backtesting_archive/' + remapped[len('//fnos/backtesting_archive/'):]
+        archive_root = Path(remapped) if remapped else None
+        store_key = (prefix, str(archive_root or ''))
+        with self._lock:
+            store = self._reserves_stores.get(store_key)
+            if store is None:
+                store = CentralStore(prefix=prefix, archive_root=archive_root)
+                self._reserves_stores[store_key] = store
+        le_ref = reserves_nav.get('ledger_evidence_ref') or {}
+        le_sha = le_ref.get('sha256')
+        if not le_sha:
+            raise ValueError('红利账本清单缺少 SHA256 引用')
+        with self._lock:
+            manifest = self._reserves_manifests.get(le_sha)
+            if manifest is not None:
+                self._reserves_manifests.move_to_end(le_sha)
+        if manifest is None:
+            manifest_path = store.resolve(le_sha)
+            manifest = json.loads(Path(manifest_path).read_bytes().decode('utf-8-sig'))
+            with self._lock:
+                self._reserves_manifests[le_sha] = manifest
+                while len(self._reserves_manifests) > 64:
+                    self._reserves_manifests.popitem(last=False)
+        files = manifest.get('files') or {}
+        role = reserves_nav.get('role')
+        cohort_key = reserves_nav.get('cohort_key')
+        entry = (files.get(f'{role}/normal/{cohort_key}/daily_equity.parquet')
+                 or files.get(f'{role}/{cohort_key}/daily_equity.parquet'))
+        if not isinstance(entry, dict) or not entry.get('sha256'):
+            raise ValueError('红利账本清单未包含当前窗口的 daily_equity.parquet')
+        return store.resolve(entry['sha256'])
+
     def _market_projection(self, row):
         """Read each actual account calendar once per immutable market revision."""
         account = row.get('candidate_account') or {}
-        key = (account.get('manifest_sha256'), self.benchmarks.source['revision'],
+        cache_id = account.get('manifest_sha256') or account.get('account_id')
+        key = (cache_id, self.benchmarks.source['revision'],
                row.get('start'), row.get('end'), row.get('metrics', {}).get('sessions'))
         if not key[0] or not key[1]:
             return []
@@ -209,8 +259,15 @@ class DashboardService:
                 return self._market_cache[key]
         try:
             descriptor = self.reader._account_ref(row, account)
-            path = self.reader.resolve_ref(descriptor['nav_ref'])
-            days, _ = normalized_nav(pd.read_parquet(path))
+            if descriptor and descriptor.get('reserves_nav'):
+                path = self._resolve_reserves_nav(descriptor['reserves_nav'])
+                frame = pd.read_parquet(path)
+            elif self.reader.readback is not None and descriptor and descriptor.get('nav_ref'):
+                frame = self.reader.readback.table(descriptor['nav_ref']).to_pandas(use_threads=False)
+            else:
+                path = self.reader.resolve_ref(descriptor['nav_ref'])
+                frame = pd.read_parquet(path)
+            days, _ = normalized_nav(frame)
             if not days or days[0] != row['start'] or days[-1] != row['end'] or len(days) != row['metrics']['sessions']:
                 raise ValueError('Market reference calendar does not match recorded metrics')
             result = self.benchmarks.for_dates(days)['items']
@@ -230,7 +287,7 @@ class DashboardService:
             if scope is None:
                 return self._snapshot
             if scope not in self._scope_views:
-                self._scope_views[scope] = select_scope(self._snapshot, scope)
+                self._scope_views[scope] = select_scope(self._snapshot, scope, workspace=self.workspace)
             return self._scope_views[scope]
 
     def live(self, lane=None):
@@ -262,6 +319,8 @@ class DashboardService:
                 view_revision=self.status()['view_revision'],
                 source_revision=snapshot['source_revision'], refreshing=bool(self._pending), stale=bool(self._error),
                 error=self._error, stats=stats, lanes=lanes, live=self.live(), activity=self.activity(snapshot),
+                lookahead_stats=snapshot.get('lookahead_stats', {}),
+                recent_spirals=snapshot.get('recent_spirals', []),
                 research_scope=scope, scope_counts=snapshot.get('scope_counts', {}),
                 source={**snapshot['source'], 'label':'NAS MySQL · 只读研究投影',
                         'note':'按真实定义ID去重；参数、账户角色、cohort和重试不另计策略。'}, benchmark_catalog=CATALOG)
@@ -291,7 +350,7 @@ class DashboardService:
             if selected.get('comparison_group') and selected.get('comparability') == 'same_cohort_base':
                 selected_rows.append(selected)
             item = {k: source.get(k) for k in ('id','candidate_id','name','item_id','periods','coverage','full_period_coverage','origin',
-                                              'research_scope','ownership_label','ownership_evidence')}
+                                              'research_scope','ownership_label','ownership_evidence','lookahead','round_label','round_number')}
             item.update({k: selected.get(k) for k in ('qualified','comparison_group','start','end','initial_cash','status','comparison_id')})
             item.update(cohort=cohort, metrics=selected.get('metrics') or metrics(),
                         base_metrics=selected.get('base_metrics') or metrics(), excess_market=None,
@@ -355,9 +414,13 @@ class DashboardService:
                 continue
             reference = (detail.get('account_refs') or {}).get(name) or {}
             try:
-                if not reference.get('nav_ref'):
+                if reference.get('reserves_nav'):
+                    nav_path = self._resolve_reserves_nav(reference['reserves_nav'])
+                elif reference.get('nav_ref'):
+                    nav_path = self.reader.resolve_ref(reference['nav_ref'])
+                else:
                     raise ValueError('没有可核验的账户净值引用')
-                frame = pd.read_parquet(self.reader.resolve_ref(reference['nav_ref']))
+                frame = pd.read_parquet(nav_path)
                 days, values = normalized_nav(frame)
                 if not days or days[0] != selected.get('start') or days[-1] != selected.get('end'):
                     raise ValueError('账户净值日期与比较窗口不一致')
@@ -376,6 +439,9 @@ class DashboardService:
         for point in reference['nav']:
             nav[point['date']].update(point)
         detail.update(nav=list(nav.values()), benchmarks=reference['items'], research_scope=scope,
+                      lookahead=(detail.get('strategy') or {}).get('lookahead'),
+                      round_label=(detail.get('strategy') or {}).get('round_label'),
+                      round_number=(detail.get('strategy') or {}).get('round_number'),
                       limitations=limits, live=self.live(lane), source=snapshot['source'],
                       benchmark_source=self.benchmarks.source)
         for entry in detail['benchmarks']:

@@ -120,11 +120,16 @@ class ObservatoryData:
         return digest({'heads': heads, 'events': events})
 
     def original_path(self, ref):
-        path = Path(ref.get('path') or '__missing_reference__')
-        if path.is_relative_to(_OLD_ARCHIVE_ROOT) and self.store.archive_root == _MOVED_ARCHIVE_ROOT:
-            moved = self.store.archive_root / path.relative_to(_OLD_ARCHIVE_ROOT)
-            if moved.is_file():
-                return moved
+        raw = ref.get('path') or '__missing_reference__'
+        path = Path(raw)
+        if getattr(self.store, 'archive_root', None) == _MOVED_ARCHIVE_ROOT:
+            norm = str(raw).replace('\\', '/')
+            old_prefix = '//fnos/backtesting_archive/'
+            if norm.lower().startswith(old_prefix):
+                rel = norm[len(old_prefix):]
+                return self.store.archive_root / Path(rel)
+            if path.is_relative_to(_OLD_ARCHIVE_ROOT):
+                return self.store.archive_root / path.relative_to(_OLD_ARCHIVE_ROOT)
         return path
 
     def resolve_ref(self, ref):
@@ -255,13 +260,122 @@ class ObservatoryData:
             except Exception as exc:
                 errors.append({'source': 'period_plan', 'ref': ref, 'error': str(exc)})
 
+    def _dividend_delivery_rows(self, tasks, comparisons, deliveries, errors):
+        """Project signed-historical dividend spiral deliveries when stored outside comparisons."""
+        task_by_key = {t['record_key']: t for t in tasks}
+        existing_keys = {(c['record_key'], c.get('comparison_id') or c.get('trial_id')) for c in comparisons}
+        signed = [
+            (idx, d) for idx, d in enumerate(deliveries)
+            if task_by_key.get(d['record_key'], {}).get('lane') == 'a_share_dividend_income'
+            and d.get('status') in ('completed', 'blocked')
+            and isinstance(d.get('result_ref'), dict)
+            and str(d.get('item_id') or '').endswith('/signed-historical')
+            and (d['record_key'], d.get('comparison_id') or d.get('trial_id')) not in existing_keys
+        ]
+        if not signed:
+            return []
+        if self.readback is not None:
+            from quant_research.adapters.readback import prefetch_refs
+            prefetch_refs(self.readback.warm_json, (d['result_ref'] for _, d in signed), max_workers=8)
+        docs = []
+        report_refs = []
+        for idx, delivery in signed:
+            try:
+                doc = self._json(delivery['result_ref'])
+                docs.append((idx, delivery, doc))
+                if isinstance(doc.get('verified_report'), dict) and doc['verified_report'].get('sha256'):
+                    report_refs.append(doc['verified_report'])
+            except Exception as exc:
+                errors.append({'source': 'dividend_delivery', 'ref': delivery.get('result_ref'), 'error': str(exc)})
+        if self.readback is not None and report_refs:
+            from quant_research.adapters.readback import prefetch_refs
+            prefetch_refs(self.readback.warm_json, report_refs, max_workers=8)
+        extra_rows = []
+        cohort_map = {'continuous': 'continuous', **{str(y): f'cash_start_{y}' for y in range(2020, 2027)}}
+        for idx, delivery, doc in docs:
+            candidate = doc.get('candidate')
+            if not candidate:
+                continue
+            task = task_by_key[delivery['record_key']]
+            study_id = str(doc.get('study_id') or '')
+            batch = study_id.rsplit('-', 1)[-1]
+            if study_id.endswith(('-a-r1', '-b-r1', '-c-r1', '-m-r3', '-n-r3', '-p-r3')):
+                batch = '-'.join(study_id.split('-')[-2:])
+            def_sha = (doc.get('frozen_definition') or {}).get('sha256') or delivery['result_ref']['sha256']
+            provider_id = def_sha if len(str(def_sha)) == 64 else digest({'lane': 'a_share_dividend_income', 'candidate': candidate})
+            vr_ref = doc.get('verified_report') if isinstance(doc.get('verified_report'), dict) else None
+            vr = None
+            if vr_ref:
+                try:
+                    vr = self._json(vr_ref)
+                except Exception as exc:
+                    errors.append({'source': 'dividend_verified_report', 'ref': vr_ref, 'error': str(exc)})
+            accounts_map = (vr or {}).get('accounts') or {}
+            cand_normal = (accounts_map.get(candidate) or {}).get('normal') or {}
+            if not cand_normal and isinstance(doc.get('ordinary_continuous'), dict):
+                cand_normal = {'continuous': doc['ordinary_continuous']}
+            active_ref_role = (doc.get('active_reference') or {}).get('batch_role')
+            base_role_name = 'base' if 'base' in accounts_map else (active_ref_role or 'base')
+            started_base = task.get('started_at') or '2026-12-01T00:00:00+00:00'
+            started_ordered = f'{started_base}#{idx:04d}'
+            review_ref = doc.get('human_economic_review') if isinstance(doc.get('human_economic_review'), dict) else None
+            for raw_cohort, cell in cand_normal.items():
+                if not isinstance(cell, dict):
+                    continue
+                mapped = cohort_map.get(str(raw_cohort))
+                if not mapped:
+                    continue
+                start = cell.get('start') or ('2020-01-02' if mapped == 'continuous' else f'{raw_cohort}-01-02')
+                end = cell.get('end') or ('2026-11-30' if mapped == 'continuous' else f'{raw_cohort}-12-31')
+                initial_cash = cell.get('initial_cash') if cell.get('initial_cash') is not None else 1_000_000.0
+                cmp_id = f"dividend:{study_id}:{candidate}:{mapped}"
+                extra_rows.append({
+                    'record_key': delivery['record_key'],
+                    'revision': delivery.get('revision'),
+                    'comparison_id': cmp_id,
+                    'candidate_id': f'dividend:{candidate}',
+                    'trial_id': doc.get('service_trial_id'),
+                    'kind': 'signed_historical_delivery',
+                    'item_id': candidate,
+                    'name': f'{candidate} ({batch.upper()} 批)',
+                    'formula_key': study_id,
+                    'candidate_role': candidate,
+                    'base_role': base_role_name,
+                    'provider_id': provider_id,
+                    'plan_hash': def_sha,
+                    'mandate_sha256': task.get('mandate_sha256'),
+                    'start': start,
+                    'end': end,
+                    'initial_cash': float(initial_cash),
+                    'started_at': started_ordered,
+                    'dividend_delivery': True,
+                    'dividend_candidate': candidate,
+                    'dividend_batch': batch,
+                    'dividend_cohort_key': str(raw_cohort),
+                    'dividend_study_id': study_id,
+                    'dividend_result_ref': delivery['result_ref'],
+                    'dividend_verified_report_ref': vr_ref,
+                    'dividend_ledger_evidence_ref': doc.get('ledger_evidence'),
+                    'dividend_reserves_prefix': doc.get('engineering_prefix') or 'qr_bt_eng_reserves_',
+                    'dividend_reserves_archive': doc.get('engineering_archive'),
+                    'dividend_service_run_id': doc.get('service_run_id'),
+                    'dividend_active_reference_role': active_ref_role,
+                    'dividend_review_ref': review_ref,
+                    'dividend_delivery_item_id': delivery.get('item_id'),
+                    'dividend_delivery_status': delivery.get('status') or 'completed',
+                    'dividend_classification': delivery.get('classification'),
+                    'cohort_override': mapped,
+                })
+        return extra_rows
+
     def build_snapshot(self, *, include_metrics=False):
         started = time.perf_counter()
         errors = []
         self.query_cost = {'queries': 0, 'rows': 0, 'seconds': 0., 'projected_bytes': 0}
         comparison_fields = [(name, 'VARCHAR(255)', '$.' + name) for name in
             ['comparison_id', 'candidate_id', 'trial_id', 'kind', 'item_id', 'formula_key',
-             'candidate_role', 'base_role', 'provider_id', 'plan_hash', 'mandate_sha256']]
+             'candidate_role', 'provider_id', 'plan_hash', 'mandate_sha256']]
+        comparison_fields += [('base_role', 'JSON', '$.base_role')]
         comparison_fields += [('name', 'TEXT', '$.name'), ('start', 'VARCHAR(32)', '$.window.start'),
              ('end', 'VARCHAR(32)', '$.window.end'), ('initial_cash', 'DOUBLE', '$.initial_cash'),
              ('account_root', 'TEXT', '$.account_root'), ('result_path', 'TEXT', '$.result_path'),
@@ -290,6 +404,9 @@ class ObservatoryData:
         members, manifest_refs = self._native_members(tasks, errors)
         aliases = self._historical_aliases(tasks, errors)
         self._period_windows(tasks, errors)
+        dividend_rows = self._dividend_delivery_rows(tasks, comparisons, deliveries, errors)
+        if dividend_rows:
+            comparisons.extend(dividend_rows)
         for row in comparisons:
             alias = aliases.get((row['record_key'], row['candidate_id']))
             if alias:
@@ -310,6 +427,77 @@ class ObservatoryData:
         if include_metrics: self.hydrate_metrics(snapshot)
         return snapshot
 
+    def _dividend_result_projection(self, row):
+        ref = row['result_ref']
+        candidate = row['dividend_candidate']
+        cohort_key = row['dividend_cohort_key']
+        base_role = row.get('base_role') or 'base'
+        vr_ref = row.get('dividend_verified_report_ref')
+        doc = self._json(ref)
+        accounts_map = {}
+        if vr_ref:
+            vr = self._json(vr_ref)
+            accounts_map = vr.get('accounts') or {}
+        cand_cell = ((accounts_map.get(candidate) or {}).get('normal') or {}).get(cohort_key)
+        if cand_cell is None and cohort_key == 'continuous':
+            cand_cell = doc.get('ordinary_continuous') or {}
+        base_cell = ((accounts_map.get(base_role) or {}).get('normal') or {}).get(cohort_key) or {}
+        def norm_metrics(cell):
+            if not isinstance(cell, dict) or cell.get('status') == 'unavailable':
+                return metrics()
+            m = metrics(cell)
+            if isinstance(m.get('max_drawdown'), float) and m['max_drawdown'] > 0:
+                m['max_drawdown'] = -m['max_drawdown']
+            return m
+        cm = norm_metrics(cand_cell)
+        bm = norm_metrics(base_cell)
+        available = cm['annual_return'] is not None
+        exact = available and bm['annual_return'] is not None
+        if exact:
+            cm['excess_base'] = cm['annual_return'] - bm['annual_return']
+        else:
+            cm['excess_base'] = None
+        reason = cand_cell.get('reason') if isinstance(cand_cell, dict) and cand_cell.get('status') == 'unavailable' else None
+        reserves_meta = {
+            'ledger_evidence_ref': row.get('dividend_ledger_evidence_ref'),
+            'reserves_prefix': row.get('dividend_reserves_prefix') or 'qr_bt_eng_reserves_',
+            'reserves_archive': row.get('dividend_reserves_archive'),
+            'cohort_key': cohort_key,
+        }
+        cand_acc = {'account_id': f"{row.get('dividend_service_run_id') or ''}:{candidate}:{cohort_key}",
+                    'reserves_nav': {**reserves_meta, 'role': candidate}} if available else None
+        base_acc = {'account_id': f"{row.get('dividend_service_run_id') or ''}:{base_role}:{cohort_key}",
+                    'reserves_nav': {**reserves_meta, 'role': base_role}} if exact else None
+        return {
+            'metrics': cm,
+            'base_metrics': bm if exact else metrics(),
+            'qualified': False,
+            'qualification': {'eligible': False, 'schema': doc.get('schema'), 'basis': 'signed_historical_dividend'},
+            'comparability': 'same_cohort_base' if exact else 'unverified_base_identity',
+            'candidate_account': cand_acc,
+            'base_account': base_acc,
+            'base_account_id': f"dividend:{base_role}:{row.get('start')}:{row.get('end')}",
+            'result_status': 'completed' if available else 'unavailable',
+            'initial_cash': row.get('initial_cash'),
+            'comparison_context': {
+                'initial_cash': row.get('initial_cash'),
+                'account_window': {'start': row.get('start'), 'end': row.get('end')},
+                'cost': 1, 'delay': 1, 'withdrawal': False,
+                'engine': 'RustDividendSigned', 'sources': {'base_role': base_role},
+            },
+            'result_item_id': row.get('dividend_delivery_item_id') or candidate,
+            'result_comparison_id': row.get('comparison_id'),
+            'metrics_source': ref,
+            'metrics_loaded': True,
+            'comparability_evidence': vr_ref or ref,
+            'comparability_error': None,
+            'metrics_available': available,
+            'failure_reason': reason,
+            'failure_kind': 'corporate_action' if reason else None,
+            'status': 'completed' if available else 'blocked',
+            'metrics_missing_reason': reason or (None if available else '该红利账户在当前周期不可用。'),
+        }
+
     def _result_projection(self, row):
         ref = row.get('result_ref')
         if not ref:
@@ -322,6 +510,10 @@ class ObservatoryData:
                      (row.get('plan_ref') or {}).get('sha256'), (row.get('economic_review_ref') or {}).get('sha256'),
                      digest(row.get('current_service_result')), digest(row.get('current_service_review_refs')))
         if cache_key in self._result_cache: return self._result_cache[cache_key]
+        if row.get('dividend_delivery'):
+            out = self._dividend_result_projection(row)
+            self._result_cache[cache_key] = out
+            return out
         current = None
         if 'current_service_result' in row:
             from quant_research_backtest_service.historical_replacement import read_active_replacement
@@ -395,23 +587,50 @@ class ObservatoryData:
         exact = exact and all((a.get('audit') or {}).get('status') == 'passed' for a in (candidate, base))
         review_evidence = None
         comparability_error = None
-        if not current and not exact and candidate and base and row.get('economic_review_ref'):
-            # Some native result files retain original pre-binding identities.
-            # The registered economic review is the authoritative verification
-            # of the final frozen comparison; do not guess equivalent sources.
+        review_account_refs = {}
+        needs_review = (not current and candidate and row.get('economic_review_ref')
+                        and (not exact or not candidate_metrics or not base_metrics))
+        if needs_review:
+            # Signed-service & formed-service deliveries store verified normal metrics
+            # and frozen account_refs inside the registered economic review.
             try:
                 review = self._json(row['economic_review_ref'])
                 review_id = row.get('economic_candidate_id', row['candidate_id'])
                 if review.get('comparison_id') != row['comparison_id'] or review.get('candidate_id') != review_id:
                     raise ValueError('review economic identity differs')
-                names = ['base:' + role, 'base:candidate', str(row.get('base_role')) + ':normal']
-                pair_key = next((k for k in names if k in review.get('comparisons', {}) and k in review.get('cohorts', {})), None)
-                span = review.get('cohorts', {}).get(pair_key, {})
-                if review.get('complete') is True and pair_key and span.get('start') == row.get('start') and span.get('end') == row.get('end') and span.get('initial_cash') == row.get('initial_cash'):
-                    pair = review['comparisons'][pair_key]
+                names = ['base:' + role, 'base:candidate', 'base:candidate:normal']
+                raw_base_role = row.get('base_role')
+                if isinstance(raw_base_role, str):
+                    names.append(raw_base_role + ':normal')
+                elif isinstance(raw_base_role, list):
+                    top20 = [f'{b}:normal' for b in raw_base_role if str(b).startswith('Passive-Top20-Liq')]
+                    full_eq = [f'{b}:normal' for b in raw_base_role if str(b).startswith('Passive-Full-Equal')]
+                    others = [f'{b}:normal' for b in raw_base_role if f'{b}:normal' not in top20 and f'{b}:normal' not in full_eq]
+                    names.extend(top20 + full_eq + others)
+                rcomps = review.get('comparisons') or {}
+                rcohorts = review.get('cohorts') or {}
+                pair_key = next((k for k in names if k in rcomps and k in rcohorts), None)
+                if pair_key is None and isinstance(raw_base_role, list):
+                    pair_key = next((k for k in sorted(rcomps) if k.endswith(':normal') and k in rcohorts), None)
+                span = rcohorts.get(pair_key, {})
+                if (review.get('complete') is True and pair_key
+                        and span.get('start') == row.get('start')
+                        and span.get('end') == row.get('end')
+                        and span.get('initial_cash') == row.get('initial_cash')):
+                    pair = rcomps[pair_key]
                     candidate_metrics, base_metrics = pair['candidate'], pair['control']
                     exact = True
                     review_evidence = row['economic_review_ref']
+                    if not base and pair_key in accounts:
+                        base = accounts[pair_key]
+                        bi = dict(base.get('identity') or {})
+                    for aref in review.get('account_refs') or []:
+                        p = Path(aref.get('path', ''))
+                        aid = p.parent.name
+                        if p.name == 'daily_equity.parquet':
+                            review_account_refs.setdefault(aid, {})['nav_ref'] = aref
+                        elif p.name == 'manifest.json':
+                            review_account_refs.setdefault(aid, {})['manifest_ref'] = aref
             except Exception as exc:
                 comparability_error = str(exc)
         qualification = contract.get('native_qualification') or contract.get('qualification') or {}
@@ -421,9 +640,13 @@ class ObservatoryData:
         def descriptor(account):
             if not account: return None
             identity = account.get('identity') or {}
-            return {'account_id': account.get('account_id'), 'manifest_sha256': account.get('manifest_sha256'),
-                    'identity': {k: identity.get(k) for k in (*compare_keys, source_key)},
-                    'audit_status': (account.get('audit') or {}).get('status')}
+            aid = account.get('account_id')
+            out_acc = {'account_id': aid, 'manifest_sha256': account.get('manifest_sha256'),
+                       'identity': {k: identity.get(k) for k in (*compare_keys, source_key)},
+                       'audit_status': (account.get('audit') or {}).get('status')}
+            if aid and aid in review_account_refs:
+                out_acc.update(review_account_refs[aid])
+            return out_acc
         if current:
             manifest, new_books = current['manifest'], current['accounts']
             candidate_name = next((name for name in (role, role + ':normal', 'candidate', 'candidate:normal')
@@ -522,11 +745,24 @@ class ObservatoryData:
     def hydrate_metrics(self, snapshot, *, continuous_only=True, progress=None, lane=None, cohort=None):
         started = time.perf_counter()
         loaded = failed = 0
-        for row in snapshot['comparisons']:
-            if lane and row['lane'] != lane: continue
-            if cohort and row['cohort'] != cohort: continue
-            if not cohort and continuous_only and row['cohort'] != 'continuous': continue
-            if not row.get('result_ref') and 'current_service_result' not in row: continue
+        targets = [
+            row for row in snapshot['comparisons']
+            if (not lane or row['lane'] == lane)
+            and (not cohort or row['cohort'] == cohort)
+            and (cohort or not continuous_only or row['cohort'] == 'continuous')
+            and (row.get('result_ref') or 'current_service_result' in row)
+        ]
+        if self.readback is not None and targets:
+            from quant_research.adapters.readback import prefetch_refs
+            refs = []
+            for row in targets:
+                for key in ('result_ref', 'economic_review_ref', 'dividend_verified_report_ref'):
+                    ref = row.get(key)
+                    if isinstance(ref, dict) and ref.get('sha256'):
+                        refs.append(ref)
+            if refs:
+                prefetch_refs(self.readback.warm_json, refs, max_workers=8)
+        for row in targets:
             try:
                 row.update(self._result_projection(row))
                 row['comparison_group'] = comparable_group(row)
@@ -542,8 +778,10 @@ class ObservatoryData:
 
     def _account_ref(self, row, account):
         if not account: return None
-        if row.get('service_result'):
+        if row.get('service_result') or account.get('nav_ref') or account.get('reserves_nav'):
             return account
+        if not row.get('account_root'):
+            return {**account, 'nav_ref': None, 'error': 'result has no account_root'}
         root = Path(row['account_root']) / 'accounts' / account['account_id']
         ref = {'path': str(root / 'manifest.json'), 'sha256': account.get('manifest_sha256')}
         descriptor = {**account, 'manifest_ref': ref, 'nav_ref': None}
@@ -619,18 +857,31 @@ def project_index(tasks, comparisons, deliveries, members, activity=(), legacy=(
         identity = (lane, comparison.get('comparison_id') or comparison.get('trial_id'), comparison['record_key'])
         if identity in seen: continue
         seen.add(identity)
-        ds = delivery_by_comparison[(task['record_key'], comparison.get('comparison_id') or comparison.get('trial_id'))]
-        result_ref = next((d['result_ref'] for d in reversed(ds) if d.get('result_ref')), None)
-        review_ref = next((d['economic_review_ref'] for d in reversed(ds) if d.get('economic_review_ref')), None)
-        statuses = [d.get('status') for d in ds if not str(d.get('item_id', '')).endswith(':economic-review')]
-        status = 'completed' if result_ref and 'completed' in statuses else ('failed' if 'failed' in statuses else ('blocked' if 'blocked' in statuses else 'missing'))
-        row = {**comparison, 'lane': lane, 'run_id': task['run_id'], 'started_at': task.get('started_at'),
-            'cohort': cohort_name(comparison.get('start'), comparison.get('end'), task.get('period_windows', [])),
+        if comparison.get('dividend_delivery'):
+            ds = []
+            result_ref = comparison.get('dividend_result_ref')
+            review_ref = comparison.get('dividend_review_ref')
+            status = comparison.get('dividend_delivery_status') or 'completed'
+            cohort_val = comparison.get('cohort_override') or cohort_name(comparison.get('start'), comparison.get('end'), task.get('period_windows', []))
+            started_at_val = comparison.get('started_at') or task.get('started_at')
+            classification_val = comparison.get('dividend_classification')
+        else:
+            ds = delivery_by_comparison[(task['record_key'], comparison.get('comparison_id') or comparison.get('trial_id'))]
+            result_ref = next((d['result_ref'] for d in reversed(ds) if d.get('result_ref')), None)
+            review_ref = next((d['economic_review_ref'] for d in reversed(ds) if d.get('economic_review_ref')), None)
+            statuses = [d.get('status') for d in ds if not str(d.get('item_id', '')).endswith(':economic-review')]
+            status = 'completed' if result_ref and 'completed' in statuses else ('failed' if 'failed' in statuses else ('blocked' if 'blocked' in statuses else 'missing'))
+            cohort_val = cohort_name(comparison.get('start'), comparison.get('end'), task.get('period_windows', []))
+            started_at_val = task.get('started_at')
+            classification_val = next((d['classification'] for d in ds if d.get('classification')), None)
+        row = {**comparison, 'lane': lane, 'run_id': task['run_id'], 'started_at': started_at_val,
+            'round_number': task.get('round_number'),
+            'cohort': cohort_val,
             'cohort_label': str(comparison.get('start')) + ' — ' + str(comparison.get('end')), 'scenario': 'normal',
             'status': status, 'economic_review': bool(review_ref), 'result_ref': result_ref,
             'economic_review_ref': review_ref, 'metrics': metrics(), 'base_metrics': metrics(),
             'qualified': None, 'metrics_loaded': False, 'comparability': 'not_loaded',
-            'classification': next((d['classification'] for d in ds if d.get('classification')), None)}
+            'classification': classification_val}
         supersessions = task.get('service_supersessions')
         if supersessions is not None and not isinstance(supersessions, dict):
             row['current_service_result'] = None
@@ -651,6 +902,7 @@ def project_index(tasks, comparisons, deliveries, members, activity=(), legacy=(
         if comparison.get('item_id') and comparison['item_id'] not in item['aliases']: item['aliases'].append(comparison['item_id'])
         if comparison.get('formula_key') and comparison['formula_key'] not in item['formula_keys']: item['formula_keys'].append(comparison['formula_key'])
         if comparison.get('name'): item['name'] = comparison['name']
+        if comparison.get('dividend_batch'): item['dividend_batch'] = comparison['dividend_batch']
         if task['run_id'] not in item['task_ids']: item['task_ids'].append(task['run_id'])
     # Failed/blocked source deliveries without a comparison retain their own
     # identity. They must not be fabricated into successful account rows.

@@ -28,9 +28,11 @@ def comparison_scope(task, row):
     campaign = (row.get('kind') == 'campaign' and bound(row.get('plan_ref'))
                 and bound(row.get('workload_ref')))
     trial = bool(row.get('trial_id')) and sha(row.get('plan_hash'))
+    signed_delivery = (row.get('kind') == 'signed_historical_delivery'
+                       and bound(row.get('result_ref')))
     # Older valid registrations lack a repeated mandate/account digest. The
     # owning task already binds the mandate; don't turn newer fields into a gate.
-    if project_task(task) and sha(row.get('provider_id')) and (campaign or trial):
+    if project_task(task) and sha(row.get('provider_id')) and (campaign or trial or signed_delivery):
         return 'quant_research'
     if row.get('binding_ref') or row.get('kind') == 'historical_import':
         return 'historical_reference'
@@ -63,9 +65,10 @@ def assign_ownership(snapshot):
     snapshot['scope_counts'] = {scope: sum(s['research_scope'] == scope for s in snapshot['strategies']) for scope in SCOPES}
 
 
-def select_scope(snapshot, scope):
+def select_scope(snapshot, scope, *, workspace=None):
     """Recompute counts/coverage/rankings from the same selected evidence."""
     from .data import summarize
+    from .lookahead import annotate_snapshot
     if scope not in SCOPES:
         raise ValueError('Unknown research scope')
     selected = deepcopy([s for s in snapshot['strategies'] if s.get('research_scope', 'unverified') == scope])
@@ -83,4 +86,5 @@ def select_scope(snapshot, scope):
            'unmatched_deliveries': [d for d in snapshot.get('unmatched_deliveries', []) if d['record_key'] in selected_task_keys],
            'source_blockers': [b for b in snapshot.get('source_blockers', []) if (b['lane'], b['candidate_id']) in keys]}
     summarize(out)
+    annotate_snapshot(out, workspace=workspace)
     return out

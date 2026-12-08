@@ -4,6 +4,7 @@ import json
 import urllib.request
 
 from quant_research.adapters.central import CentralStore
+from .lookahead import LIVE_AUDIT_NOTES
 
 
 def classify_live(config, portfolio=None, execution=None):
@@ -79,7 +80,8 @@ def fetch_live(store=None, service_url='http://127.0.0.1:8000'):
                          'last_fill_record_at': str(fill.get(sid, {}).get('last_fill_record_at') or '') or None,
                          'equity': float(p['total_value']) if p.get('total_value') is not None else None,
                          'evidence': 'daily_signal配置 / 最新signal run / ths_portfolio_sync策略账本 / 自动交易回执',
-                         'research_verdict': entry.get('research_verdict')})
+                         'research_verdict': entry.get('research_verdict'),
+                         'audit': LIVE_AUDIT_NOTES.get(sid)})
         return {'status': 'available', 'label': '每日信号与实盘证据', 'strategies': rows,
                 'generated_at': datetime.now(timezone.utc).isoformat(),
                 'evidence': '现有每日信号服务 + NAS MySQL的信号、策略账本及成交回执；只读。'}
