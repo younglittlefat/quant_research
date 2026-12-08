@@ -27,6 +27,60 @@ from ops.backtest_service.verify import approved_release
 
 
 ROOT = Path(__file__).resolve().parents[1]
+SPIRAL_ERRATA = ROOT / 'reports/spiral-full-reaudit-20261208/errata.json'
+
+
+def contamination_status(*sources):
+    for source in sources:
+        if not isinstance(source, dict):
+            continue
+        status = source.get('hard_lookahead_status')
+        if status in ('hard_lookahead_contaminated', 'contaminated_sw2021_taxonomy') or source.get('hard_lookahead_contaminated') is True:
+            return status or 'hard_lookahead_contaminated'
+    return None
+
+
+def apply_errata(rows, entries):
+    """Bind historical result hashes and registered item IDs before merging versions."""
+    index = {(e['lane'], key): contamination_status(e) for e in entries if contamination_status(e)
+             for key in ((e.get('result_ref') or {}).get('sha256'), e['item'], e['role']) if key}
+    identified = {}
+    for row in rows:
+        status = contamination_status(row) or next((index[row['lane'], key] for key in
+            (row.get('result_sha256'), row.get('item'), row.get('candidate_id'))
+            if (row['lane'], key) in index), None)
+        if status:
+            identified[row['lane'],row['candidate_id']] = status
+    result = []
+    for row in rows:
+        status = identified.get((row['lane'],row['candidate_id']))
+        if status:
+            row = {**row, 'qualified': False, 'hard_lookahead_contaminated': True, 'hard_lookahead_status': status,
+                   'reasons': list(dict.fromkeys([*row.get('reasons', []), status]))}
+        result.append(row)
+    return result
+
+
+def nomination_lists(rows, entries):
+    rows = apply_errata(rows, entries)
+    latest = merge_versions(rows)
+    winners = [r for r in latest if r['performance_match']]
+    blocked = [r for r in rows if contamination_status(r)]
+    visible_refs = {(r['lane'], r.get('result_sha256')) for r in blocked}
+    visible_roles = {(r['lane'], r['candidate_id'], r.get('run_id')) for r in blocked}
+    for entry in entries:
+        digest = (entry.get('result_ref') or {}).get('sha256')
+        if (contamination_status(entry) and (entry['lane'], digest) not in visible_refs
+                and (digest or (entry['lane'], entry['role'], entry.get('run_id')) not in visible_roles)):
+            blocked.append({**entry, 'source': 'historical_erratum', 'qualified': False})
+    return dict(evaluated_comparisons=len(latest), decision_counts=dict(Counter(r['lane'] for r in latest)),
+                performance_matches=len(winners), contaminated=blocked, historical_errata=entries,
+                eligible=[r for r in winners if r['qualified'] and not r.get('full_day_opening_source')
+                          and not contamination_status(r)],
+                requires_nomination_review=[r for r in winners if not r['qualified'] and not r.get('full_day_opening_source')],
+                requires_corrected_opening=[r for r in winners if r.get('full_day_opening_source')])
+
+
 # Frozen replay names for the same deployed policies. Never map a research
 # benchmark or a different policy merely because it belongs to the same lane.
 REPLAY_NAMES = {
@@ -157,6 +211,11 @@ def comparison(lane, item, cid, incumbent, window, cash, pair, source, reference
     decision = nomination_decision_v2(a, b, formation_authenticated=authenticated,
         noise_margin=evidence.get('noise_margin'), stress_checks=evidence.get('stress_checks'),
         diagnostics_2020=diagnostics)
+    status = contamination_status(evidence, findings, provenance)
+    if status:
+        provenance.update(hard_lookahead_contaminated=True, hard_lookahead_status=status)
+        decision['qualified'] = False
+        decision['reasons'].append(status)
     return dict(lane=lane, item=item, candidate_id=cid, incumbent=incumbent,
                 start=window['start'], end=window['end'], initial_cash=cash,
                 candidate_return=a['total_return'], incumbent_return=b['total_return'],
@@ -203,6 +262,9 @@ def registered_books(reader, snapshot, active, counts, errors):
             run = service.get('run_id')
             qualification = book.get('qualification')
             evidence = {**(qualification if isinstance(qualification, dict) else {}), **nomination_evidence(book)}
+            status = contamination_status(r, book, service, (book.get('nomination_evidence') or {}))
+            if status:
+                evidence.update(hard_lookahead_contaminated=True, hard_lookahead_status=status)
             for field in ('prior_results_visible', 'parent_strategy', 'declared_universe'):
                 evidence.setdefault(field, r.get(field))
             nav_refs = [(book.get(field) or {}).get('nav_ref') for field in ('candidate_account', 'base_account')]
@@ -317,6 +379,9 @@ class SignedBooks:
         qual = evaluation.get('qualification')
         evidence = {**(qual if isinstance(qual, dict) else {}),
                     **nomination_evidence(evaluation, candidate_role='candidate', control_role=base)}
+        status = contamination_status(m, evaluation, evidence)
+        if status:
+            evidence.update(hard_lookahead_contaminated=True, hard_lookahead_status=status)
         if plan['runner'] == 'aer_reconstruction':
             # The original AER cost cell is 4x. Only its delayed cell matches rule A.
             checks = dict(evidence.get('stress_checks') or {})
@@ -407,15 +472,9 @@ def build():
             by_run[row['run_id']] = row
         except Exception as exc:
             errors.append({'task': task, 'item': item, 'error': str(exc)})
-    latest = merge_versions(rows)
-    winners = [row for row in latest if row['performance_match']]
     return {'as_of': datetime.now(timezone.utc).isoformat(), 'source_revision': snapshot['source_revision'],
             'active': active, 'verified_comparisons': len(rows), 'counts': dict(counts), 'errors': errors,
-            'decision_counts': dict(Counter(r['lane'] for r in latest)),
-            'evaluated_comparisons': len(latest), 'performance_matches': len(winners),
-            'eligible': [r for r in winners if r['qualified'] and not r.get('full_day_opening_source')],
-            'requires_nomination_review': [r for r in winners if not r['qualified'] and not r.get('full_day_opening_source')],
-            'requires_corrected_opening': [r for r in winners if r.get('full_day_opening_source')]}
+            **nomination_lists(rows, json.loads(SPIRAL_ERRATA.read_bytes())['entries'])}
 
 
 if __name__ == '__main__':
