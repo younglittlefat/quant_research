@@ -120,6 +120,8 @@ def verified_result(root, response, args, *, live_settings=None):
             expected_accounts=plan["accounts"], resolve_many=archive.resolve_many, build_sha256=settings["build_sha256"],
             run_id=args.run_id, plan_sha256=canonical_hash(plan), resolve_expected=resolve_expected)
     result = verification_summary(manifest)
+    if getattr(args, "include_plan", False):
+        result["verified_plan"] = plan
     if args.tables:
         result["accounts"] = [
             {**{key: account[key] for key in ("role", "cohort", "scenario", "computation_id")},

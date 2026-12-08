@@ -104,7 +104,8 @@ def adjudicated_dividends(symbol, rows, dates, cash_decisions, payment_terms):
     return dividends
 
 
-def trend_market(path, reference, share_events, cash_decisions, post_split_cash, *, payment_terms=None):
+def trend_market(path, reference, share_events, cash_decisions, post_split_cash, *, payment_terms=None,
+                 prefix_dates=None):
     """Build session-close signal panels from raw quotes and adjudicated entitlements.
 
     Lifecycle dates refer to the supplied directory vintage. Calling this loader
@@ -131,6 +132,10 @@ def trend_market(path, reference, share_events, cash_decisions, post_split_cash,
         identities = directory(master)
         dates = pd.Index(sorted(r['cal_date'] for p,rows in read_pages(master) if
                         p['api']=='trade_cal' and p['params']['exchange']=='SSE' for r in rows))
+        prefix_indices = [] if prefix_dates is None else dates.get_indexer(
+            pd.DatetimeIndex(prefix_dates(pd.to_datetime(dates))).strftime('%Y%m%d'))
+        if any(i < 60 for i in prefix_indices):
+            raise ValueError('prefix date lacks market history')
         columns = {k:{} for k in ('price','open','close','amount','eligible','liquidity')}
         for row in identities:
             symbol = row['ts_code']
@@ -165,6 +170,17 @@ def trend_market(path, reference, share_events, cash_decisions, post_split_cash,
             price = close*adjustment.cumprod()
             eligible,liquidity = eligibility(dates,row['list_date'],row['delist_date'],bars.vol,
                                             bars.amount,np.log(price/price.shift()))
+            if len(prefix_indices):
+                log_returns = np.log(price/price.shift()).to_numpy()
+                amounts = bars.amount.to_numpy()
+                volumes = bars.vol.to_numpy()
+                mature = dates.searchsorted(row['list_date'])+62 if row['list_date'] else len(dates)
+                for i in prefix_indices:
+                    median = np.median(amounts[i-19:i+1])
+                    active = (i >= mature and (not row['delist_date'] or dates[i] < row['delist_date'])
+                              and volumes[i]>0 and median>=10000 and log_returns[i-59:i+1].std()>=.003)
+                    if bool(eligible.iloc[i]) != bool(active) or (active and liquidity.iloc[i]!=median):
+                        raise ValueError(f'prefix membership differs for {symbol} on {dates[i]}')
             for name,values in zip(columns,(price,bars.open,close,bars.amount,eligible,liquidity.where(eligible))):
                 columns[name][symbol] = values
     frames = {name:pd.DataFrame(values) for name,values in columns.items()}

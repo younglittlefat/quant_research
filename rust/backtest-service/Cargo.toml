@@ -13,7 +13,7 @@ hex = "0.4"
 mysql = { version = "28", default-features = false, features = ["minimal-rust"] }
 parquet = { version = "56.2", default-features = false, features = ["snap"] }
 ryu = "1"
-serde = { version = "1", features = ["derive"] }
+serde = { version = "1", features = ["derive", "rc"] }
 serde_json = { version = "1", features = ["arbitrary_precision", "raw_value", "float_roundtrip"] }
 sha2 = "0.10"
 subtle = "2"

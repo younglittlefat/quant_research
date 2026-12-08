@@ -13,6 +13,7 @@ from quant_research_signal_runtime import aer_base_admissions, aer_deployed
 
 LANES = {
     'trend_round': 'trend_following',
+    'trend_diagnostic': 'trend_following',
     'aer_reconstruction': 'adaptive_etf_rotation',
     'fire_historical_cost': 'bank_fire_cashflow',
     'dividend_search': 'a_share_dividend_income',
@@ -39,7 +40,8 @@ def study_matrix(study, matrix, *, dynamic_inventory=None):
     role_sets = []
     for field in ('candidate_roles', 'base_roles', 'control_roles'):
         values = study[field]
-        require(isinstance(values, list) and values and all(token(r) for r in values)
+        require(isinstance(values, list) and (values or contract == 'trend_diagnostic' and field != 'candidate_roles')
+                and all(token(r) for r in values)
                 and len(set(values)) == len(values), 'formed_study_role_inventory_invalid')
         role_sets.append(set(values))
     candidates, bases, controls = role_sets
@@ -47,7 +49,9 @@ def study_matrix(study, matrix, *, dynamic_inventory=None):
     require(sum(map(len, role_sets)) == len(roles) and roles == {r['role'] for r in rows},
             'formed_study_role_inventory_differs')
     if dynamic_inventory is not None:
-        require(contract == 'trend_round' and role_sets == dynamic_inventory, 'dynamic_etf_role_inventory_differs')
+        require(contract in ('trend_round','trend_diagnostic') and role_sets == dynamic_inventory, 'dynamic_etf_role_inventory_differs')
+    elif contract == 'trend_diagnostic':
+        require(False, 'dynamic_diagnostic_requires_frozen_inventory')
     elif contract == 'trend_round':
         require(bases == {'family_mix'}, 'trend_formed_study_deployed_role_differs')
     elif contract == 'aer_reconstruction':
@@ -66,7 +70,10 @@ def study_matrix(study, matrix, *, dynamic_inventory=None):
         scoped = [r for r in rows if r['cohort'] == cohort]
         scenarios = {r['scenario'] for r in scoped}
         require({r['role'] for r in scoped if r['scenario'] == 'normal'} == roles, 'formed_study_normal_roles_missing')
-        if contract != 'fire_historical_cost':
+        if contract == 'trend_diagnostic':
+            require(not bases and not controls and scenarios == {'normal'} and len(scoped) == len(candidates),
+                    'dynamic_diagnostic_variants_only')
+        elif contract != 'fire_historical_cost':
             expected = ({'normal', 'cost', 'delay'} if contract in ('aer_reconstruction', 'trend_round')
                         else {'normal', 'high_cost', 'delayed', 'capital_500k'})
             require(scenarios == expected and len(scoped) == len(roles) * len(expected),
@@ -75,7 +82,7 @@ def study_matrix(study, matrix, *, dynamic_inventory=None):
             expected = {(role, scenario) for role in roles for scenario in FIRE_SCENARIOS
                         if role not in ('reverse', 'control:reverse') or scenario == 'normal'}
             require({(r['role'], r['scenario']) for r in scoped} == expected, 'formed_fire_comparison_missing')
-    if contract in ('trend_round', 'aer_reconstruction'):
+    if contract in ('trend_round', 'trend_diagnostic', 'aer_reconstruction'):
         require(len({r['cohort'] for r in rows}) == 1, 'form_one_order_plan_per_cohort')
 
 
@@ -140,7 +147,7 @@ def check_stock_targets(account, table, role, *, dividend):
     pd.testing.assert_frame_equal(compare(actual), compare(table), check_exact=True, check_dtype=False)
 
 
-def external_study(source, target, digest_value, output, binary, *, trial=None, observed_start=None):
+def external_study(source, target, digest_value, output, binary, *, trial=None, observed_start=None, timer=None):
     require(digest(digest_value), 'invalid_formed_study_sha256')
     source_file = source.resolve(digest_value)
     study = parse_json(source_file.read_bytes())
@@ -148,7 +155,7 @@ def external_study(source, target, digest_value, output, binary, *, trial=None, 
               'formation_ref', 'accounts', 'candidate_roles', 'base_roles', 'control_roles'}
     require(isinstance(study, dict) and fields <= set(study) <= fields | {'source_execution', 'c889_request_ref'}
             and study['schema'] == 'qr-formed-research-study-v1', 'invalid_formed_research_study')
-    timer = task_timer(study['task_id'], study['lane'], trial)
+    timer = timer or task_timer(study['task_id'], study['lane'], trial)
     with stage(timer, 'order_form', observed_start=observed_start):
         return _form(source, target, study, source_file, output, binary, timer)
 

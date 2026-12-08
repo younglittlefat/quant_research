@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 import subprocess
 from collections import Counter
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from quant_research.adapters.storage import ResearchTiming, timing_context
 
 import pandas as pd
@@ -79,35 +79,68 @@ def market_input(account, scenario, destination, scopes, files):
     return entry, False
 
 
-def run_live(binary, path, digest, decide, trace=None):
+def _exchange(proc, digest, decide, trace):
     last_day = None
-    with subprocess.Popen([binary, 'replay-trend-days', path, digest], stdin=subprocess.PIPE,
-                          stdout=subprocess.PIPE, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)) as proc:
+    for line in proc.stdout:
+        message = json.loads(line)
+        if message['type'] == 'completed':
+            if message['input_sha256'] != digest:
+                raise ValueError('Rust account completion differs from frozen input')
+            return message['book']
+        if message['type'] != 'close':
+            raise ValueError('Unexpected Rust account frame')
+        portfolio = message['portfolio']
+        day = portfolio['as_of_date']
+        if last_day is not None and last_day >= day:
+            raise ValueError('Rust closes are out of order')
+        last_day = day
+        decision = decide(day, portfolio)
+        reply = {'decision': decision, 'target_order': list(decision['target_portfolio']['target_positions'])}
+        if trace is not None:
+            trace[day] = reply
+        proc.stdin.write(canonical_bytes(reply) + b'\n')
+        proc.stdin.flush()
+    raise RuntimeError(f'Rust account exited before completion, last close {last_day}')
+
+
+@contextmanager
+def _formation_process(command):
+    with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)) as proc:
         try:
-            for line in proc.stdout:
-                message = json.loads(line)
-                if message['type'] == 'completed':
-                    proc.stdin.close()
-                    if message['input_sha256'] != digest or proc.wait(timeout=30) != 0:
-                        raise ValueError('Rust account completion differs from frozen input')
-                    return message['book']
-                if message['type'] != 'close':
-                    raise ValueError('Unexpected Rust account frame')
-                portfolio = message['portfolio']
-                day = portfolio['as_of_date']
-                if last_day is not None and last_day >= day:
-                    raise ValueError('Rust closes are out of order')
-                last_day = day
-                decision = decide(day, portfolio)
-                reply = {'decision': decision, 'target_order': list(decision['target_portfolio']['target_positions'])}
-                if trace is not None:
-                    trace[day] = reply
-                proc.stdin.write(canonical_bytes(reply) + b'\n')
-                proc.stdin.flush()
-            raise RuntimeError(f'Rust account exited before completion, last close {last_day}')
+            yield proc
+            proc.stdin.close()
+            if proc.wait(timeout=30) != 0:
+                raise RuntimeError('Rust account formation failed')
         finally:
             if proc.poll() is None:
                 proc.kill()
+
+
+def run_live(binary, path, digest, decide, trace=None):
+    with _formation_process([binary, 'replay-trend-days', path, digest]) as proc:
+        return _exchange(proc, digest, decide, trace)
+
+
+@contextmanager
+def trend_batch(binary, directory):
+    with _formation_process([binary, 'replay-trend-batch', directory]) as proc:
+        def run(path, digest, decide, trace):
+            proc.stdin.write(canonical_bytes({'file': path.name, 'sha256': digest}) + b'\n')
+            proc.stdin.flush()
+            return _exchange(proc, digest, decide, trace)
+        def form_grid(path, digest, grid_ref):
+            proc.stdin.write(canonical_bytes({'file': path.name, 'sha256': digest, 'grid': grid_ref}) + b'\n')
+            proc.stdin.flush()
+            line = proc.stdout.readline()
+            if not line:
+                raise RuntimeError('Rust grid formation ended before account completion')
+            result = json.loads(line)
+            if result['input_sha256'] != digest or result['grid'] != grid_ref:
+                raise ValueError('Rust grid completion differs from frozen account')
+            return result['book'], result['orders']
+        run.form_grid = form_grid
+        yield run
 
 
 def standard_orders(trace, sessions, delay):
@@ -116,7 +149,7 @@ def standard_orders(trace, sessions, delay):
             for i, day in enumerate(sessions[:-delay]) for order in trace[day]['decision']['orders']]
 
 
-def stress_orders(book, binary, path, digest, account, targets):
+def stress_orders(book, binary, path, digest, account, targets, *, run=None):
     fills = sorted((row['trade_date'],row['ts_code'],row['fill_quantity'] > 0) for row in book['fills'] if row['fill_quantity'])
     if not fills:
         return []
@@ -151,7 +184,10 @@ def stress_orders(book, binary, path, digest, account, targets):
                 else:
                     keep.append(order)
             return dict(decision, orders=keep)
-        run_live(binary, path, digest, stressed, trace)
+        if run is None:
+            run_live(binary, path, digest, stressed, trace)
+        else:
+            run(path, digest, stressed, trace)
         result.append({'case':name,'selection':selection,'suppressed':sorted(suppressed),
                        'orders':standard_orders(trace,sessions,1),'close_state_sha256':state})
     return result

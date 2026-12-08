@@ -125,7 +125,8 @@ impl NormalWorker<'_> {
             let (replay, audited) = fresh_directories(self.work_root, wire::text(&job, "run_id"),
                 matches!(runner, NativeRunner::CashOrders), plan["execution"]["formation_contract"] == "trend_round")?;
             started = Instant::now();
-            let receipt = runner.replay(&plan, release, &origin, &replay)?;
+            let mut markets = crate::trend_replay::MarketCache::default();
+            let receipt = runner.replay(&plan, release, &origin, &replay, &mut markets)?;
             let seconds = started.elapsed().as_secs_f64();
             job = queue.transition(&job, "verifying", None, Some(seconds))?;
             started = Instant::now();
@@ -136,7 +137,7 @@ impl NormalWorker<'_> {
                 evidence_files(&replay)?
             };
             let packet = json!({"plan":plan,"origin":origin,"replay_receipt":receipt,"replay_files":files});
-            let (report, files) = runner.audit(&packet, release, &replay, &audited)?;
+            let (report, files) = runner.audit(&packet, release, &replay, &audited, &mut markets)?;
             let audit = json!({"report":report,"files":files,
                 "attested_at":chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Micros,false)});
             let seconds = started.elapsed().as_secs_f64();

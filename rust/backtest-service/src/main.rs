@@ -267,6 +267,7 @@ fn run() -> Result<()> {
             Ok(())
         }
         ["replay-order-days", input, digest] => orders_interactive::run(Path::new(input), digest),
+        ["replay-trend-batch", directory] => orders_interactive::run_trend_batch(Path::new(directory)),
         ["replay-trend-days", input, digest] => orders_interactive::run_trend(Path::new(input), digest),
         ["form-target-orders", input, digest] => {
             let bytes = fs::read(checked_file(Path::new(input))?).map_err(|_| Error::bad("formation_input_unavailable"))?;

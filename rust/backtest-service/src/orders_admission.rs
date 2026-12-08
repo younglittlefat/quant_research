@@ -54,7 +54,11 @@ pub(crate) fn check(admission: &Value, plan: &Value) -> Result<()> {
                     Some("dividend_search") => dividend_source_fields(source)
                         && reference(&source["freeze_ref"])
                         && ["input_zip_sha256","packet_sha256"].iter().all(|key| wire::digest(wire::text(source,key))),
-                    Some("trend_round") => !(source["schema"] != "trend_round_v1" || source["runtime_ref"] != admission["market_ref"]
+                    Some("trend_round" | "trend_diagnostic") => !(source["schema"] != "trend_round_v1"
+                    || admission["formation_contract"] == "trend_diagnostic" && !(matches!(source["purpose"].as_str(),
+                        Some("parameter_neighborhood" | "event_exclusion" | "single_asset_exclusion"))
+                        && wire::run_id(wire::text(&source["parent_run"],"run_id"))
+                        && reference(&source["parent_run"]["artifact"])) || source["runtime_ref"] != admission["market_ref"]
                     || source["cost_policy"] != "trend_live_daily_20261204" || source["initial_cash"].as_f64()!=Some(100_000.0)
                     || source.get("minimum_rebalance_notional").is_some()
                     || plan["accounts"].as_array().is_none_or(|rows|rows.iter().any(|row| row["cohort"]!=source["cohort"]))),
@@ -65,9 +69,10 @@ pub(crate) fn check(admission: &Value, plan: &Value) -> Result<()> {
                 }
             }
             wire::fields(admission, &fields)
+                && (admission["formation_contract"] != "trend_diagnostic" || admission.get("source_execution").is_some())
                 && admission.get("source_execution") == plan["execution"].get("source_execution")
                 && matches!(admission["formation_contract"].as_str(),
-                    Some("trend_round" | "dividend_search" | "dividend_core_satellite" | "fire_historical_cost" | "aer_reconstruction"))
+                    Some("trend_round" | "trend_diagnostic" | "dividend_search" | "dividend_core_satellite" | "fire_historical_cost" | "aer_reconstruction"))
                 && admission["formation_contract"] == plan["execution"]["formation_contract"]
         }
         _ => false,

@@ -121,6 +121,13 @@ def comparison_spec(state, plan_ref, workload_ref, account_root, workspace):
                             targets=formation['targets']['sha256'],input=binding['input_ref']['sha256'],
                             cost_policy=study['source_execution']['cost_policy'],cost=cost,delay=delay,
                             slippage_bps=bps,withdrawal=False)
+            # The worker binds the consumed pack to both the admitted input and the sealed evidence.
+            if 'shared_market_ref' in ref['identity']:
+                from quant_research_backtest_service.protocol import digest
+                shared = ref['identity']['shared_market_ref']
+                require(isinstance(shared, dict) and set(shared) == {'sha256', 'bytes'} and digest(shared['sha256'])
+                        and type(shared['bytes']) is int and shared['bytes'] > 0, 'invalid shared trend market reference')
+                expected['shared_market_ref'] = shared
             require(ref['identity']==expected and ref['account_id']==canonical_hash(expected)
                     and binding['account_rule']==study['source_execution']['opening_policy'],
                     'formed financial identity or scenario differs')

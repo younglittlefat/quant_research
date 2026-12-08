@@ -85,11 +85,11 @@ class ServiceClient:
             raise ValueError("Invalid run ID")
         return self._request(f"/runs/{run_id}")
 
-    def verify(self, run_id, trial_id, definition_sha256, *, tables=False):
+    def verify(self, run_id, trial_id, definition_sha256, *, tables=False, include_plan=False):
         if not run_id_valid(run_id):
             raise ValueError("Invalid run ID")
         response = self._request(f"/runs/{run_id}/result")
-        args = Namespace(run_id=run_id, trial_id=trial_id, definition_sha256=definition_sha256, tables=tables)
+        args = Namespace(run_id=run_id, trial_id=trial_id, definition_sha256=definition_sha256, tables=tables, include_plan=include_plan)
         return verified_result(self.release, response, args, live_settings=self.settings)
 
     def poll_until_done(self, run_id, *, timeout=3600, initial_delay=.2, max_delay=2.,

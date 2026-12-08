@@ -1,6 +1,13 @@
 //! Cash/share execution for the v2 trend contract using frozen close targets or formed orders.
 use crate::error::{Error, Result};
 use chrono::NaiveDate;
+use std::sync::Arc;
+
+#[path = "trend_shared_market.rs"]
+mod shared_market;
+pub(crate) use shared_market::MarketCache;
+#[cfg(test)]
+pub(crate) fn market_decode_count() -> usize { shared_market::DECODES.get() }
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -21,7 +28,10 @@ struct Input {
     opening_policy: Option<OpeningPolicy>,
     opening_buy_allocation: Option<BuyAllocation>,
     #[serde(default)] sessions: Vec<String>,
-    #[serde(default)] quotes: BTreeMap<String, BTreeMap<String, Quote>>,
+    #[serde(default)] quotes: Arc<BTreeMap<String, BTreeMap<String, Quote>>>,
+    #[serde(skip)] cash_target_marks: Option<BTreeMap<String, usize>>,
+    #[serde(skip)] shared_market_ref: Option<Value>,
+    #[serde(skip)] carriers: Option<BTreeSet<String>>,
     orders: Option<BTreeMap<String, Vec<Order>>>,
     targets: Option<BTreeMap<String, BTreeMap<String, f64>>>,
     native_source: Option<NativeSource>,
@@ -155,14 +165,14 @@ struct Order {
     shares: i64,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Basis {
     ratio: String,
     rounding: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum Action {
     Split {
@@ -568,7 +578,7 @@ fn apply_projection(input: &mut Input, projection: trend_signal_source::SourcePr
         open:q.open, close:q.close, high:q.high, low:q.low, pre_close:q.pre_close, volume:q.volume,
         valuation_only:q.valuation_only, up_limit:q.up_limit, down_limit:q.down_limit,
         observed_open:None, opening_halt:None, full_session_halt:None,
-    })).collect())).collect();
+    })).collect())).collect::<BTreeMap<_,_>>().into();
     input.corporate_actions = actions;
     Ok(projection.series)
 }
@@ -605,7 +615,7 @@ fn validate(input: &Input) -> Result<()> {
     }
     if input.opening_policy.is_some() && (input.native_source.is_some()
         || !matches!((input.delay, input.slippage_bps), (1, 25.0 | 50.0) | (2, 25.0))
-        || input.sessions.iter().any(|day| input.quotes.get(day).is_none_or(|quotes| quotes.is_empty()
+        || input.carriers.is_none() && input.sessions.iter().any(|day| input.quotes.get(day).is_none_or(|quotes| quotes.is_empty()
             || quotes.values().any(|quote| quote.opening_halt != Some(quote.valuation_only)
                 || quote.full_session_halt.is_none()
                 || (quote.full_session_halt == Some(true) && !quote.valuation_only))))) {
@@ -669,6 +679,12 @@ type DecisionCallback<'a> = dyn FnMut(&Value) -> Result<Value> + 'a;
 fn replay_with_callback<'a>(input: &'a Input, native: Option<(&[trend_signal_formation::ObservedSeries],
     Option<trend_signal::Role>, Option<&[trend_signal_formation::FormationDay]>)>,
     declared: Option<&DeclaredPolicy>, mut decide: Option<&mut DecisionCallback<'_>>) -> Result<Book<'a>> {
+    replay_with_records(input,native,declared,decide,true)
+}
+
+fn replay_with_records<'a>(input: &'a Input, native: Option<(&[trend_signal_formation::ObservedSeries],
+    Option<trend_signal::Role>, Option<&[trend_signal_formation::FormationDay]>)>,
+    declared: Option<&DeclaredPolicy>, mut decide: Option<&mut DecisionCallback<'_>>, record_decisions: bool) -> Result<Book<'a>> {
     validate(input)?;
     if usize::from(native.is_some()) + usize::from(declared.is_some()) + usize::from(decide.is_some()) > 1 {
         return Err(invalid());
@@ -938,7 +954,7 @@ fn replay_with_callback<'a>(input: &'a Input, native: Option<(&[trend_signal_for
                 let decision = &response["decision"];
                 let mut requested = BTreeSet::new();
                 let orders = decision["orders"].as_array().ok_or_else(invalid)?.iter().map(|order| {
-                    let symbol = order["symbol"].as_str().filter(|symbol| quotes.contains_key(*symbol)).ok_or_else(invalid)?;
+                    let symbol = order["symbol"].as_str().filter(|symbol| quotes.contains_key(*symbol) && input.carriers.as_ref().is_none_or(|scope| scope.contains(*symbol))).ok_or_else(invalid)?;
                     let side = match order["action"].as_str() {
                         Some("buy") => Side::Buy, Some("sell") => Side::Sell, _ => return Err(invalid()),
                     };
@@ -946,6 +962,9 @@ fn replay_with_callback<'a>(input: &'a Input, native: Option<(&[trend_signal_for
                     if !requested.insert((symbol, side)) { return Err(invalid()); }
                     Ok(Order { symbol: symbol.to_owned(), side, shares })
                 }).collect::<Result<Vec<_>>>()?;
+                if input.cash_target_marks.is_some() && (!orders.is_empty() || !holdings.is_empty() || nav != input.initial_cash) {
+                    return Err(invalid());
+                }
                 let positions = decision["target_portfolio"]["target_positions"].as_object().ok_or_else(invalid)?;
                 let order = response["target_order"].as_array().filter(|order| order.len() == positions.len()).ok_or_else(invalid)?;
                 let mut seen = BTreeSet::new();
@@ -955,18 +974,27 @@ fn replay_with_callback<'a>(input: &'a Input, native: Option<(&[trend_signal_for
                     let target = positions.get(symbol).ok_or_else(invalid)?;
                     let weight = target.get("target_weight").or_else(|| target.get("weight"))
                         .map(|value| value.as_f64().ok_or_else(invalid)).transpose()?.unwrap_or(0.0);
-                    if (!quotes.contains_key(symbol) && weight > 0.0) || !weight.is_finite() || weight < 0.0 {
+                    let price_available = if let Some(marks) = &input.cash_target_marks {
+                        weight * nav < 500. && marks.get(symbol).is_some_and(|first| *first <= i)
+                    } else {
+                        quotes.contains_key(symbol) && input.carriers.as_ref().is_none_or(|scope| scope.contains(symbol))
+                    };
+                    if (!price_available && weight > 0.0) || !weight.is_finite() || weight < 0.0 {
                         return Err(Error::bad("invalid_trend_close_target_weight"));
                     }
                     exposure += weight;
-                    book.native_targets.as_mut().unwrap().push(serde_json::json!({
-                        "formation_date":day,"ts_code":symbol,"target_weight":weight}));
+                    if record_decisions {
+                        book.native_targets.as_mut().unwrap().push(serde_json::json!({
+                            "formation_date":day,"ts_code":symbol,"target_weight":weight}));
+                    }
                 }
                 if exposure > 1.0 + 1e-8 { return Err(invalid()); }
                 let executes = i + input.delay < input.sessions.len();
-                book.decisions.as_mut().unwrap().push(CompleteDecision { formation_date: day,
-                    portfolio_json: decision_json(&portfolio)?, result_json: decision_json(decision)?,
-                    execution_in_window: executes });
+                if record_decisions {
+                    book.decisions.as_mut().unwrap().push(CompleteDecision { formation_date: day,
+                        portfolio_json: decision_json(&portfolio)?, result_json: decision_json(decision)?,
+                        execution_in_window: executes });
+                }
                 if executes { queued.insert(i+input.delay, orders); }
             } else if let Some((market, role, cached)) = native.as_ref() {
                 let formation_day = NaiveDate::parse_from_str(day, "%Y-%m-%d").map_err(|_| invalid())?;
@@ -1154,15 +1182,96 @@ fn response_orders(response: &Value) -> Result<Vec<Value>> {
 
 /// Engineering signal bridge. The callback sees the just-closed account only;
 /// order formation cannot read subsequent account states from this interface.
-pub(crate) fn observed_order_days(raw: &[u8], digest: &str, decide: &mut DecisionCallback<'_>) -> Result<Value> {
+pub(crate) fn decode_observed(raw: &[u8], digest: &str) -> Result<ObservedOrders> {
     if crate::wire::sha256(raw) != digest { return Err(Error::bad("trend_replay_input_digest_differs")); }
     let value = crate::wire::parse(raw)?;
-    let input = ObservedOrders::decode(if value["schema"] == "qr-trend-orders-v1" {
+    ObservedOrders::decode(if value["schema"] == "qr-trend-orders-v1" {
         if !crate::wire::fields(&value, &["schema", "account"]) { return Err(invalid()); }
         value["account"].clone()
-    } else { value })?;
-    let book = replay_with_callback(&input.0, None, None, Some(decide))?;
-    serde_json::to_value(book).map_err(|_| invalid())
+    } else { value })
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct FormationTrace<'a> {
+    pub raw: &'a Value,
+    pub grid: Option<&'a Value>,
+}
+
+impl<'a> FormationTrace<'a> {
+    fn response(&self, day: &str, cutoff: &str) -> Result<std::borrow::Cow<'a,Value>> {
+        use std::borrow::Cow;
+        let Some(grid) = self.grid else {
+            return self.raw.get(day).map(Cow::Borrowed).ok_or_else(invalid);
+        };
+        let entry = grid.get(day).filter(|_| day < cutoff);
+        let mut symbols = Vec::new();
+        let mut positions = serde_json::Map::new();
+        if let Some(targets) = entry {
+            for pair in targets.as_array().ok_or_else(invalid)? {
+                let pair = pair.as_array().filter(|p|p.len()==2).ok_or_else(invalid)?;
+                let symbol = pair[0].as_str().ok_or_else(invalid)?;
+                if positions.insert(symbol.to_owned(),serde_json::json!({"target_weight":pair[1]})).is_some() {
+                    return Err(invalid());
+                }
+                symbols.push(symbol);
+            }
+        }
+        let orders = self.raw["orders"].get(day).cloned().unwrap_or_else(||serde_json::json!([]));
+        Ok(Cow::Owned(serde_json::json!({"target_order":symbols, "decision":{"decision_date":day,
+            "decision_model":"frozen_dynamic_etf_targets", "rebalance":entry.is_some(), "orders":orders,
+            "target_portfolio":{"target_positions":positions}}})))
+    }
+}
+
+impl ObservedOrders {
+    pub(crate) fn observe_fills(&self, decide: &mut DecisionCallback<'_>) -> Result<Value> {
+        let book = replay_with_records(&self.0,None,None,Some(decide),false)?;
+        Ok(serde_json::json!({"fills":book.fills}))
+    }
+
+    pub(crate) fn form_grid(&self, grid: &BTreeMap<String,Vec<(String,f64)>>) -> Result<Value> {
+        let cutoff = &self.0.sessions[self.0.sessions.len()-self.0.delay];
+        let mut formed = BTreeMap::new();
+        let book = self.observe_fills(&mut |portfolio| {
+            let day = crate::wire::text(portfolio,"as_of_date");
+            let targets = grid.get(day).filter(|_| day < cutoff.as_str());
+            let mut orders = Vec::new();
+            let mut target_order = Vec::new();
+            let mut positions = serde_json::Map::new();
+            if let Some(targets) = targets {
+                let mut weights = BTreeMap::new();
+                for (symbol,weight) in targets {
+                    if weights.insert(symbol.clone(),*weight).is_some() { return Err(invalid()); }
+                    target_order.push(symbol);
+                    positions.insert(symbol.clone(),serde_json::json!({"target_weight":weight}));
+                }
+                let held: Holdings = portfolio["holdings"].as_object().ok_or_else(invalid)?.iter()
+                    .map(|(code,row)| Ok((code.as_str(),row["shares"].as_i64().ok_or_else(invalid)?)))
+                    .collect::<Result<_>>()?;
+                let nav = portfolio["total_value"].as_f64().ok_or_else(invalid)?;
+                if self.0.cash_target_marks.is_none() {
+                    let quotes = self.0.quotes.get(day).ok_or_else(invalid)?;
+                    for order in declared_orders(&weights,quotes,&held,nav)? {
+                        let reason = if weights.get(&order.symbol).copied().unwrap_or(0.) == 0. {
+                            "target_exit"
+                        } else { "declared_rebalance" };
+                        orders.push(serde_json::json!({"symbol":order.symbol,"action":order.side,
+                            "shares":order.shares,"reason":reason}));
+                    }
+                }
+            }
+            if !orders.is_empty() { formed.insert(day.to_owned(),orders.clone()); }
+            Ok(serde_json::json!({"target_order":target_order,"decision":{"decision_date":day,
+                "decision_model":"frozen_dynamic_etf_targets","rebalance":targets.is_some(),"orders":orders,
+                "target_portfolio":{"target_positions":positions}}}))
+        })?;
+        Ok(serde_json::json!({"book":book,"orders":formed}))
+    }
+
+    pub(crate) fn observe(&self, decide: &mut DecisionCallback<'_>) -> Result<Value> {
+        let book = replay_with_callback(&self.0, None, None, Some(decide))?;
+        serde_json::to_value(book).map_err(|_| invalid())
+    }
 }
 
 /// The shared order worker selects this account contract by schema, regardless of lane.
@@ -1172,6 +1281,8 @@ impl ObservedOrders {
     pub(crate) fn engineering_vintage(&self) -> Option<&Value> {
         self.0.engineering_vintage.as_ref()
     }
+
+    pub(crate) fn market_ref(&self) -> Option<&Value> { self.0.shared_market_ref.as_ref() }
 
     pub(crate) fn sessions(&self) -> &[String] { &self.0.sessions }
 
@@ -1237,7 +1348,10 @@ impl ObservedOrders {
     }
 
     pub(crate) fn decode(value: Value) -> Result<Self> {
-        let input: Input = serde_json::from_value(value).map_err(|_| invalid())?;
+        Self::checked(serde_json::from_value(value).map_err(|_| invalid())?)
+    }
+
+    fn checked(input: Input) -> Result<Self> {
         if input.schema != "qr-trend-v2-close-targets-v1" || input.opening_policy != Some(OpeningPolicy::Observed)
             || input.targets.as_ref().is_none_or(|targets| !targets.is_empty()) || input.initial_cash != 100_000.0 {
             return Err(invalid());
@@ -1266,6 +1380,7 @@ impl ObservedOrders {
             let day = self.0.sessions[formed].as_str();
             let side = if order.side == OrderSide::Buy { "buy" } else { "sell" };
             if order.price.limit().is_some() || order.quantity <= 0
+                || self.0.carriers.as_ref().is_some_and(|scope| !scope.contains(&order.ts_code))
                 || !self.0.quotes[day].contains_key(&order.ts_code)
                 || !self.0.quotes[&order.trade_date].contains_key(&order.ts_code)
                 || !seen.insert((execution, &order.ts_code, side)) {
@@ -1281,13 +1396,26 @@ impl ObservedOrders {
     }
 
     pub(crate) fn validate_formation(&self, orders: &[crate::strategy_order::StrategyOrder],
-        formation: &Value) -> Result<()> {
-        let trace = formation.as_object().filter(|days| days.len() == self.0.sessions.len()-1).ok_or_else(invalid)?;
+        formation: FormationTrace<'_>) -> Result<()> {
+        let sessions = &self.0.sessions;
+        if let Some(grid) = formation.grid {
+            let is_date = |day: &String| sessions[..sessions.len()-1].binary_search(day).is_ok();
+            if !crate::wire::fields(formation.raw,&["grid_role","orders"])
+                || !grid.as_object().is_some_and(|m| m.keys().all(is_date))
+                || !formation.raw["orders"].as_object().is_some_and(|m| m.keys().all(is_date)) { return Err(invalid()); }
+        } else if !formation.raw.as_object().is_some_and(|days| days.len()==sessions.len()-1) {
+            return Err(invalid());
+        }
         let mut submitted = self.submitted(orders)?;
-        for (i, day) in self.0.sessions.iter().take(trace.len()).enumerate() {
-            let response = trace.get(day).ok_or_else(invalid)?;
-            if !crate::wire::fields(response, &["decision", "target_order"]) { return Err(invalid()); }
-            let formed = response_orders(response)?;
+        for (i,day) in sessions.iter().take(sessions.len()-1).enumerate() {
+            let formed = if formation.grid.is_some() {
+                let rows = formation.raw["orders"].get(day).cloned().unwrap_or_else(||serde_json::json!([]));
+                response_orders(&serde_json::json!({"decision":{"orders":rows}}))?
+            } else {
+                let response = formation.raw.get(day).ok_or_else(invalid)?;
+                if !crate::wire::fields(response, &["decision", "target_order"]) { return Err(invalid()); }
+                response_orders(response)?
+            };
             if i + self.0.delay < self.0.sessions.len() && formed != submitted.remove(day.as_str()).unwrap_or_default() {
                 return Err(Error::bad("trend_formation_orders_differ"));
             }
@@ -1296,12 +1424,12 @@ impl ObservedOrders {
         Ok(())
     }
 
-    pub(crate) fn replay_orders(&self, orders: &[crate::strategy_order::StrategyOrder], formation: Option<&Value>) -> Result<Value> {
+    pub(crate) fn replay_orders(&self, orders: &[crate::strategy_order::StrategyOrder], formation: Option<FormationTrace<'_>>) -> Result<Value> {
         self.replay_orders_checked(orders, formation, None)
     }
 
     pub(crate) fn replay_orders_checked(&self, orders: &[crate::strategy_order::StrategyOrder],
-        formation: Option<&Value>, state: Option<&Value>) -> Result<Value> {
+        formation: Option<FormationTrace<'_>>, state: Option<&Value>) -> Result<Value> {
         if state.is_some_and(|s|s.as_object().is_none_or(|days|days.len()+1 != self.0.sessions.len())) {
             return Err(Error::bad("trend_order_feedback_clock_differs"));
         }
@@ -1311,7 +1439,7 @@ impl ObservedOrders {
             if let Some(state) = state {
                 if state[day] != crate::wire::hash(portfolio)? {return Err(Error::bad("trend_order_feedback_state_differs"));}
             }
-            if let Some(trace) = formation { return trace.get(day).cloned().ok_or_else(invalid); }
+            if let Some(trace) = formation { return Ok(trace.response(day,&self.0.sessions[self.0.sessions.len()-self.0.delay])?.into_owned()); }
             Ok(serde_json::json!({"target_order":[],"decision":{"decision_date":day,
                 "decision_model":"submitted_orders","target_portfolio":{"target_positions":{}},
                 "orders":submitted.remove(day).unwrap_or_default()}}))
@@ -1320,7 +1448,7 @@ impl ObservedOrders {
     }
 
     pub(crate) fn audit_orders(&self, orders: &[crate::strategy_order::StrategyOrder], book: &Value,
-        cohort: &str, formation: Option<&Value>) -> Result<Value> {
+        cohort: &str, formation: Option<FormationTrace<'_>>) -> Result<Value> {
         if let Some(trace) = formation { self.validate_formation(orders, trace)?; }
         let mut submitted = self.submitted(orders)?;
         let mut targets = book["native_targets"].as_array().ok_or_else(invalid)?.iter();
@@ -1329,7 +1457,7 @@ impl ObservedOrders {
             let actual = crate::wire::parse(crate::wire::text(row, "result_json").as_bytes())?;
             let expected_orders = submitted.remove(day).unwrap_or_default();
             if let Some(trace) = formation {
-                let frozen = trace.get(day).ok_or_else(invalid)?;
+                let frozen = trace.response(day,&self.0.sessions[self.0.sessions.len()-self.0.delay])?;
                 if actual != frozen["decision"] { return Err(Error::bad("trend_formation_decision_differs")); }
                 for key in frozen["target_order"].as_array().ok_or_else(invalid)? {
                     let row = targets.next().ok_or_else(invalid)?;
@@ -1344,11 +1472,7 @@ impl ObservedOrders {
         if !submitted.is_empty() || targets.next().is_some() { return Err(Error::bad("trend_submitted_orders_differ")); }
         let source = trend_signal_source::SourceProjection {
             sessions: self.0.sessions.clone(), series: Vec::new(),
-            quotes: self.0.quotes.iter().map(|(day, quotes)| (day.clone(), quotes.iter().map(|(code, quote)|
-                (code.clone(), trend_signal_source::SourceQuote { open:quote.open, close:quote.close,
-                    high:quote.high, low:quote.low, pre_close:quote.pre_close, volume:quote.volume,
-                    valuation_only:quote.valuation_only, up_limit:quote.up_limit, down_limit:quote.down_limit }))
-                .collect())).collect(),
+            quotes: BTreeMap::new(),
             events: Value::Array(self.0.corporate_actions.iter().map(|event| match event {
                 Action::Split { symbol, ex_date, basis } => serde_json::json!({"kind":"split","symbol":symbol,
                     "ex_date":ex_date,"share_ratio":basis.ratio,"rounding":basis.rounding}),

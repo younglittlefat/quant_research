@@ -116,3 +116,24 @@ ops/backtest_service/cargo.cmd test --offline --locked --manifest-path rust/back
 | signal_source_extension.py | 当前工程核验 | 有限FSTA来源版本扩展的工程检查 |
 
 36个脚本全部登记（2026-11-06基线后新增execution_b3.py、legacy_cell_timing.py与trend_pilot.py）。原阶段命令及证据由对应报告定位，当前公共入口直接调用src。文件移动和历史冻结副本在维护量中分别记录。
+
+### 动态 ETF 性能反例与 R89 金样
+
+`tests/engineering/test_dynamic_etf_performance_regressions.py` 覆盖 P1 共享行情体积、P2 冻结包读取次数、P4 批量委托进程数与订单一致性、P5 补充角色与空户估值。P3 在 Rust worker_orders 单元测试中检查解码次数、可用并发和账表字节。相关源码的普通门禁和 `ops/verify_gate.ps1 -Full` 运行这些反例。
+
+运行 `python tests/engineering/dynamic_etf_r89_benchmark.py <独立工程输出目录> all --check` 执行 P6。输出目录名须以 `eng-perf-r89-<当前构建 SHA 前 12 位>` 开头，新一组定时使用独立后缀。每个周期分别保存服务回执、8 张逐户对账结果和机器计时。轻量诊断引用相同 cohort 的已核主运行。
+
+### 动态 ETF 批研究入口
+
+在已领取的趋势任务中运行 `python -m ops.backtest_service.dynamic_etf_round <冻结规格.json>`。入口核对活动任务与轮号，通过默认 Rust 服务出账和回读，沿中央研究 API 登记复盘并结案。工程金样使用上一节的 P6 命令。
+
+| 规格字段 | 内容 |
+| --- | --- |
+| `task_id`、`round_id`、`round_number`、`proposal_ref`、`contracts` | 活动任务、唯一轮次标签、轮号、原提案和冻结合同路径及摘要 |
+| `source_sha256`、`market` | 整包 SHA，packet、opening、splits、cash、payments 的 CAS 引用，post_split_cash 及无目标账户的 empty_account_quote_symbol |
+| `periods`、`period_plan` | 九组独立起止日、官方交易日历、截止日、分段与既有曝光说明；连续账户使用 continuous_2020 |
+| `candidate_ids`、`direct_controls`、`passives`、`grids` | 对应顺序的候选和直接对照，以及全池等权、流动性前二十的形成频率 |
+| `signals[候选]` | function、source_sha256、lookback、step、changes_only、parameters、neighbors、lineage、formula、mechanism、hypothesis、classification、reopen_condition。formula 逐字引用提案中的机制行 |
+| `effective_search_count`、`historical_returns_ref`、`historical_search_ref`、`prospective_records`、`neighbor_cagr_floor` | 历史检索冻结的有效试验数、历史代表收益矩阵及其冻结的有效数量和证券并集、前瞻记录及邻域标准 |
+
+纯信号函数来自 `quant_research_signals`，接收关键字参数 `price, opens, closes, amount, eligible, prior, control` 及冻结参数，返回等权席位的证券集合。输入截止当次形成日，每个 cohort 从空席位开始。W2 用普通连续户日历 CAGR 和未取整的 C3 标准误选择补充作业。单标正贡献份额超过 50% 且通过 W2 的候选另做剔除复测。

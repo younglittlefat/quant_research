@@ -124,13 +124,60 @@ pub(crate) fn run_trend(input: &Path, digest: &str) -> Result<()> {
     let raw = fs::read(input).map_err(|_| Error::bad("trend_replay_input_unavailable"))?;
     let mut responses = io::stdin().lock();
     let mut output = BufWriter::new(io::stdout().lock());
+    let input = crate::trend_replay::decode_observed(&raw, digest)?;
+    exchange_trend(&input, digest, &mut responses, &mut output, false)
+}
+
+pub(crate) fn run_trend_batch(directory: &Path) -> Result<()> {
+    let mut responses = io::stdin().lock();
+    let mut output = BufWriter::new(io::stdout().lock());
+    let mut markets = crate::trend_replay::MarketCache::default();
+    let mut grid_cache = None;
+    let mut line = String::new();
+    loop {
+        line.clear();
+        if responses.read_line(&mut line).map_err(|_| Error::bad("trend_day_input_failed"))? == 0 { return Ok(()); }
+        let job = wire::parse(line.as_bytes())?;
+        let name = wire::text(&job, "file");
+        let digest = wire::text(&job, "sha256");
+        let grid = job.get("grid");
+        let fields_ok = if grid.is_some() {wire::fields(&job, &["file", "sha256", "grid"])}
+            else {wire::fields(&job, &["file", "sha256"])};
+        if !fields_ok || !wire::token(name) || !wire::digest(digest) {
+            return Err(Error::bad("invalid_trend_batch_binding"));
+        }
+        let raw = fs::read(directory.join(name)).map_err(|_| Error::bad("trend_replay_input_unavailable"))?;
+        if wire::sha256(&raw) != digest { return Err(Error::bad("trend_replay_input_digest_differs")); }
+        let binding = wire::parse(&raw)?;
+        let account = markets.bind(&binding, |r| fs::read(directory.join(wire::text(r, "sha256")))
+            .map_err(|_| Error::bad("trend_replay_market_unavailable")))?;
+        if let Some(grid) = grid {
+            let key = grid.as_str().filter(|s| wire::digest(s)).ok_or_else(|| Error::bad("invalid_trend_grid"))?;
+            if grid_cache.as_ref().is_none_or(|(previous, _)| previous != key) {
+                let bytes = fs::read(directory.join(key)).map_err(|_| Error::bad("trend_grid_unavailable"))?;
+                if wire::sha256(&bytes) != key { return Err(Error::bad("trend_grid_digest_differs")); }
+                grid_cache = Some((key.to_owned(),serde_json::from_slice(&bytes).map_err(|_| Error::bad("invalid_trend_grid"))?));
+            }
+            let mut frame = account.form_grid(&grid_cache.as_ref().unwrap().1)?;
+            frame["input_sha256"] = serde_json::json!(digest);
+            frame["grid"] = serde_json::json!(key);
+            serde_json::to_writer(&mut output,&frame).map_err(|_| Error::bad("trend_day_output_failed"))?;
+            writeln!(output).and_then(|_|output.flush()).map_err(|_| Error::bad("trend_day_output_failed"))?;
+        } else {
+            exchange_trend(&account, digest, &mut responses, &mut output, true)?;
+        }
+    }
+}
+
+fn exchange_trend(input: &crate::trend_replay::ObservedOrders, digest: &str, responses: &mut impl BufRead,
+    output: &mut impl Write, fills_only: bool) -> Result<()> {
     let mut send = |frame: serde_json::Value| -> Result<()> {
         let bytes = wire::canonical(&frame)?;
         writeln!(output, "{bytes}").and_then(|()| output.flush())
             .map_err(|_| Error::bad("trend_day_output_failed"))
     };
     let mut line = String::new();
-    let book = crate::trend_replay::observed_order_days(&raw, digest, &mut |portfolio| {
+    let mut decide = |portfolio: &serde_json::Value| {
         send(serde_json::json!({"type":"close","portfolio":portfolio}))?;
         line.clear();
         if responses.read_line(&mut line).map_err(|_| Error::bad("trend_day_input_failed"))? == 0 {
@@ -141,7 +188,8 @@ pub(crate) fn run_trend(input: &Path, digest: &str) -> Result<()> {
             return Err(Error::bad("trend_day_invalid_decision"));
         }
         Ok(response)
-    })?;
+    };
+    let book = if fills_only { input.observe_fills(&mut decide)? } else { input.observe(&mut decide)? };
     send(serde_json::json!({"type":"completed","input_sha256":digest,"book":book}))
 }
 

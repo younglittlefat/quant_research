@@ -6,6 +6,7 @@ use crate::{
     wire, worker,
 };
 use serde_json::{json, Map, Value};
+use crate::trend_replay::{self, MarketCache};
 use std::{collections::{BTreeMap, BTreeSet}, fs::{self, OpenOptions}, io::Write, path::Path, sync::Arc};
 use parquet::file::reader::{FileReader, SerializedFileReader};
 
@@ -165,6 +166,12 @@ pub(crate) fn supports(plan: &Value) -> bool {
 }
 
 fn read_object(root: &Path, reference: &Value) -> Result<Vec<u8>> {
+    let raw = read_object_bytes(root, reference)?;
+    if wire::sha256(&raw) != wire::text(reference, "sha256") { return Err(Error::bad("cash_orders_source_differs")); }
+    Ok(raw)
+}
+
+fn read_object_bytes(root: &Path, reference: &Value) -> Result<Vec<u8>> {
     let member: SourceRef = serde_json::from_value(reference.clone()).map_err(|_| invalid())?;
     let digest = &member.sha256;
     if !wire::digest(digest) || member.bytes == 0 { return Err(invalid()); }
@@ -179,19 +186,26 @@ fn read_object(root: &Path, reference: &Value) -> Result<Vec<u8>> {
     let path = crate::checked_file(&path)?;
     if !path.starts_with(root) { return Err(invalid()); }
     let raw = fs::read(path).map_err(|_| Error::new("cash_orders_source_unavailable",503))?;
-    if raw.len() != member.bytes || wire::sha256(&raw) != *digest { return Err(Error::bad("cash_orders_source_differs")); }
+    if raw.len() != member.bytes { return Err(Error::bad("cash_orders_source_differs")); }
     Ok(raw)
 }
 
-struct Account {
+struct Account<'a> {
     row: Value,
     input: Arc<OrderInput>,
     orders: Arc<Vec<StrategyOrder>>,
     legacy: Option<(Arc<Vec<u8>>,Arc<FormationOrderRules>)>,
-    formation: Option<Value>,
+    formation: Option<std::borrow::Cow<'a, Value>>,
+    grid: Option<&'a Value>,
     id: String,
     is_alias: bool,
     remaining_aliases: usize,
+}
+
+impl Account<'_> {
+    fn trace(&self) -> Option<trend_replay::FormationTrace<'_>> {
+        self.formation.as_deref().map(|raw| trend_replay::FormationTrace { raw, grid:self.grid })
+    }
 }
 
 // Share immutable market inputs within one preflight, replay or independent audit.
@@ -203,7 +217,12 @@ struct AccountInputs {
 }
 
 impl AccountInputs {
-    fn load(&mut self, root: &Path, reference: &Value, formed_stock: bool, shared: bool)
+    #[cfg(test)]
+    fn load(&mut self, root: &Path, reference: &Value, formed_stock: bool, shared: bool) -> Result<(Arc<Vec<u8>>, Arc<OrderInput>)> {
+        self.load_cached(root, reference, formed_stock, shared, &mut MarketCache::default())
+    }
+
+    fn load_cached(&mut self, root: &Path, reference: &Value, formed_stock: bool, shared: bool, markets: &mut MarketCache)
         -> Result<(Arc<Vec<u8>>, Arc<OrderInput>)> {
         let meta: SourceRef = serde_json::from_value(reference.clone()).map_err(|_| invalid())?;
         let key = (meta.sha256, formed_stock);
@@ -215,7 +234,12 @@ impl AccountInputs {
         let input = Arc::new(if formed_stock {
             decode_formed_stock(&raw)?
         } else {
-            decode_input(&wire::parse(&raw)?)?
+            let binding = wire::parse(&raw)?;
+            if binding["schema"] == "qr-trend-orders-v2" {
+                OrderInput::ObservedTrend(markets.bind(&binding, |r| read_object_bytes(root, r))?)
+            } else {
+                decode_input(&binding)?
+            }
         });
         const MAX_RAW_BYTES: usize = 32 * 1024 * 1024;
         if shared && self.entries.len() < 32 && raw.len() <= MAX_RAW_BYTES - self.retained_bytes {
@@ -230,6 +254,7 @@ struct Prepared {
     plan_sha256: String,
     root: std::path::PathBuf,
     admission_files: BTreeMap<String, Vec<u8>>,
+    formation: Option<Value>,
 }
 
 const RESEARCH_EVIDENCE: [&str; 3] = ["strategy_ref", "market_ref", "formation_ref"];
@@ -238,7 +263,7 @@ fn formation_evidence(plan: &Value) -> Result<BTreeSet<String>> {
     let bindings = plan["execution"]["accounts"].as_array().ok_or_else(invalid)?;
     let (lane, rule, tables) = match plan["execution"]["formation_contract"].as_str() {
         None if plan["execution"].get("formation_contract").is_none() => return Ok(BTreeSet::new()),
-        Some("trend_round") => ("trend_following", OBSERVED_TREND_RULE, &["targets", "receipt"][..]),
+        Some("trend_round" | "trend_diagnostic") => ("trend_following", OBSERVED_TREND_RULE, &["targets", "receipt"][..]),
         Some("dividend_search" | "dividend_core_satellite") => ("a_share_dividend_income", FORMED_STOCK_RULE, &[][..]),
         Some("fire_historical_cost") => ("bank_fire_cashflow", FORMED_STOCK_RULE, &[][..]),
         Some("aer_reconstruction") => ("adaptive_etf_rotation", FORMED_ETF_RULE, &["frozen_targets", "formation_receipt"][..]),
@@ -252,8 +277,10 @@ fn formation_evidence(plan: &Value) -> Result<BTreeSet<String>> {
     if rule == OBSERVED_TREND_RULE {
         let roles: BTreeSet<_> = accounts.iter().map(|(role, _, _)| role.as_str()).collect();
         let cohorts: BTreeSet<_> = accounts.iter().map(|(_, cohort, _)| cohort.as_str()).collect();
-        if cohorts.len() != 1 || accounts.len() != 3 * roles.len() || accounts.iter()
-            .any(|(_, _, scenario)| !matches!(scenario.as_str(), "normal" | "cost" | "delay")) {
+        let diagnostic = plan["execution"]["formation_contract"] == "trend_diagnostic";
+        let complete = if diagnostic { accounts.len() == roles.len() && accounts.iter().all(|(_,_,s)| s == "normal") }
+            else { accounts.len() == 3 * roles.len() && accounts.iter().all(|(_,_,s)| matches!(s.as_str(), "normal" | "cost" | "delay")) };
+        if cohorts.len() != 1 || !complete {
             return Err(invalid());
         }
     }
@@ -268,13 +295,21 @@ fn formation_evidence(plan: &Value) -> Result<BTreeSet<String>> {
 fn require_formation_schema(plan: &Value, proof: Option<&Value>) -> Result<()> {
     let expected = match plan["execution"]["formation_contract"].as_str() {
         None => return Ok(()),
-        Some("trend_round") => "qr-order-formation-v1",
+        Some("trend_round" | "trend_diagnostic") => "qr-order-formation-v1",
         Some("aer_reconstruction") => "qr-order-aer-formation-v1",
         _ => "qr-order-stock-formation-v1",
     };
     let proof = proof.filter(|proof| proof["schema"] == expected).ok_or_else(invalid)?;
     let details = &proof["details"];
     let compatible = match plan["execution"]["formation_contract"].as_str() {
+        Some("trend_diagnostic") => {
+            let refs = &proof["diagnostic_references"];
+            refs["parent_run"] == plan["execution"]["source_execution"]["parent_run"]
+                && refs["accounts"].as_object().is_some_and(|rows| !rows.is_empty() && rows.values().all(|row|
+                    wire::digest(wire::text(row,"account_id")) && row["tables"].as_object().is_some_and(|t|
+                        t.len() == TREND_TABLES.len() && TREND_TABLES.iter().all(|name|
+                            t.get(&format!("{name}.parquet")).is_some_and(orders_admission::reference)))))
+        }
         Some("dividend_search") => {
             let contract = &details["source_contract"];
             orders_admission::dividend_source_fields(contract)
@@ -403,13 +438,13 @@ fn prepare(plan: &Value, release: &Path, audit_evidence: bool) -> Result<Prepare
         }
     }
     if audit_evidence { require_formation_evidence(plan, &admission_files.keys().cloned().collect())?; }
-    Ok(Prepared { plan_sha256: wire::hash(plan)?, root, admission_files })
+    Ok(Prepared { plan_sha256: wire::hash(plan)?, root, admission_files, formation })
 }
 
 impl Prepared {
-fn for_each_account(&self, plan: &Value, mut visit: impl FnMut(Account, &Value) -> Result<()>) -> Result<()> {
+fn for_each_account<'a>(&'a self, plan: &Value, markets: &mut MarketCache, mut visit: impl FnMut(Account<'a>, &Value) -> Result<()>) -> Result<()> {
     let admission = self.admission_files.get("admission.json").map(|raw| wire::parse(raw)).transpose()?;
-    let formation = self.admission_files.get("formation_ref.json").map(|raw| wire::parse(raw)).transpose()?;
+    let formation = &self.formation;
     let traces = formation.as_ref().filter(|value| value["schema"] == "qr-order-formation-v1")
         .map(|value| value["accounts"].as_object().ok_or_else(invalid)).transpose()?;
     let declared = plan::account_matrix(&plan["accounts"],true)?;
@@ -448,8 +483,8 @@ fn for_each_account(&self, plan: &Value, mut visit: impl FnMut(Account, &Value) 
         let order_ref = &binding["orders_ref"];
         let order_meta: SourceRef = serde_json::from_value(order_ref.clone()).map_err(|_| invalid())?;
         let order_hash = order_meta.sha256;
-        let (_, input) = inputs.load(&self.root, input_ref, binding["account_rule"] == FORMED_STOCK_RULE,
-            repeated_inputs.contains(wire::text(input_ref, "sha256")))?;
+        let (_, input) = inputs.load_cached(&self.root, input_ref, binding["account_rule"] == FORMED_STOCK_RULE,
+            repeated_inputs.contains(wire::text(input_ref, "sha256")), markets)?;
         if !orders.contains_key(&order_hash) {
             let raw = read_object(&self.root,order_ref)?;
             let list = serde_json::from_value::<Vec<StrategyOrder>>(wire::parse(&raw)?).map_err(|_| invalid())?;
@@ -463,10 +498,11 @@ fn for_each_account(&self, plan: &Value, mut visit: impl FnMut(Account, &Value) 
         }
         if binding.get("account_rule").and_then(Value::as_str) != input.rule() { return Err(invalid()); }
         if let OrderInput::ObservedTrend(input) = input.as_ref() {
+            if input.market_ref() != binding["account_identity"]["identity"].get("shared_market_ref") { return Err(invalid()); }
             if tuple[2] != input.scenario() {
                 return Err(Error::bad("trend_order_contract_scenario_differs"));
             }
-            if trend_round {
+            if trend_round || plan["execution"]["formation_contract"] == "trend_diagnostic" {
                 let identity = &binding["account_identity"]["identity"];
                 let cost = if input.scenario() == "cost" { 2.0 } else { 1.0 };
                 if identity["cost_policy"] != TREND_COST_POLICY || identity["cost"].as_f64() != Some(cost)
@@ -532,15 +568,21 @@ fn for_each_account(&self, plan: &Value, mut visit: impl FnMut(Account, &Value) 
                 };
                 let targets=vintage::re_form(grid,&contract)?;
                 let formed=account.engineering_trace(&targets,&contract.program_sha256,vintage::SOURCE)?;
-                account.validate_formation(&orders,&formed)?;
+                account.validate_formation(&orders,trend_replay::FormationTrace {raw:&formed,grid:None})?;
                 engineering_trace=Some(formed);
             }
         }
+        let mut grid = None;
         let trace = match input.as_ref() {
             OrderInput::ObservedTrend(input) if admission.is_some() => {
                 let key = tuple.join("/");
                 let trace = traces.and_then(|rows| rows.get(&key)).ok_or_else(invalid)?;
-                input.validate_formation(&orders, trace)?;
+                if let Some(role) = trace.get("grid_role") {
+                    if input.market_ref().is_none() || role != &binding["role"] { return Err(invalid()); }
+                    grid = Some(self.formation.as_ref().ok_or_else(invalid)?["frozen_grids"]
+                        .get(role.as_str().ok_or_else(invalid)?).ok_or_else(invalid)?);
+                }
+                input.validate_formation(&orders, trend_replay::FormationTrace {raw:trace,grid})?;
                 Some(trace)
             }
             _ => None,
@@ -564,7 +606,7 @@ fn for_each_account(&self, plan: &Value, mut visit: impl FnMut(Account, &Value) 
                 first_accounts.insert(id.clone(), (binding, trace));
             }
         }
-        visit(Account { row, input, orders, legacy:formation, formation:engineering_trace.or_else(||trace.cloned()), id,
+        visit(Account { row, input, orders, grid, legacy:formation, formation:engineering_trace.map(std::borrow::Cow::Owned).or_else(||trace.map(std::borrow::Cow::Borrowed)), id,
                         is_alias, remaining_aliases }, binding)?;
     }
     Ok(())
@@ -577,7 +619,7 @@ pub(crate) fn origin(plan: &Value) -> Result<Value> {
 
 pub(crate) fn preflight(plan: &Value, release: &Path) -> Result<Value> {
     let prepared = prepare(plan,release,false)?;
-    prepared.for_each_account(plan, |_, _| Ok(()))?;
+    prepared.for_each_account(plan, &mut MarketCache::default(), |_, _| Ok(()))?;
     Ok(json!({"schema":"qr-cash-orders-origin-v1","plan_sha256":prepared.plan_sha256}))
 }
 
@@ -616,7 +658,7 @@ fn account_workspace_bytes(bindings: &[Value]) -> u64 {
 }
 
 impl Prepared {
-    fn compute_accounts<R: Send>(&self, plan: &Value,
+    fn compute_accounts<R: Send>(&self, plan: &Value, markets: &mut MarketCache,
         compute: impl Fn(usize, &Account) -> Result<R> + Sync,
         mut collect: impl FnMut(usize, Account, Option<R>) -> Result<()>) -> Result<()> {
         let bindings = plan["execution"]["accounts"].as_array().ok_or_else(invalid)?;
@@ -624,7 +666,7 @@ impl Prepared {
         let mut batch = Vec::new();
         let mut limit = 1;
         let mut index = 0;
-        self.for_each_account(plan, |account, _| {
+        self.for_each_account(plan, markets, |account, _| {
             if batch.is_empty() {
                 limit = resource_governor::decision(bindings.len() - index, budget).workers;
             }
@@ -674,7 +716,7 @@ fn replay_account(account: &Account, output: &Path) -> Result<Map<String, Value>
             etf_account_tables::encode_order_book(&book).map_err(|_| invalid())?
         }
         OrderInput::ObservedTrend(input) => {
-            let book = input.replay_orders(&account.orders, account.formation.as_ref())?;
+            let book = input.replay_orders(&account.orders, account.trace())?;
             let tables = crate::trend_base_tables::encode_native_book(&book)?;
             TREND_TABLES.into_iter().map(|name| tables.get(&format!("{name}.parquet")).cloned()
                 .map(|raw| (name, raw)).ok_or_else(invalid)).collect::<Result<_>>()?
@@ -686,13 +728,18 @@ fn replay_account(account: &Account, output: &Path) -> Result<Map<String, Value>
     Ok(refs)
 }
 
+#[cfg(test)]
 pub(crate) fn replay(plan: &Value, release: &Path, origin: &Value, output: &Path) -> Result<Value> {
+    replay_cached(plan, release, origin, output, &mut MarketCache::default())
+}
+
+pub(crate) fn replay_cached(plan: &Value, release: &Path, origin: &Value, output: &Path, markets: &mut MarketCache) -> Result<Value> {
     if origin["schema"] != "qr-cash-orders-origin-v1" || origin["plan_sha256"] != wire::hash(plan)?
         || !wire::fields(origin,&["schema","plan_sha256"]) { return Err(invalid()); }
     let prepared = prepare(plan,release,false)?;
     let mut rows = Vec::new();
     let mut shared_tables = BTreeMap::<String, Map<String, Value>>::new();
-    prepared.compute_accounts(plan, |_, account| replay_account(account, output), |_, account, refs| {
+    prepared.compute_accounts(plan, markets, |_, account| replay_account(account, output), |_, account, refs| {
         let refs = match refs {
             Some(refs) => refs,
             None => shared_tables.remove(&account.id).ok_or_else(invalid)?,
@@ -753,7 +800,7 @@ fn audit_account(account: &Account, row: &Value, source: &Path, capacity: Option
                 Ok(raw)
             }, true)?;
             let checked = input.audit_orders(&account.orders, &book, wire::text(&account.row, "cohort"),
-                                             account.formation.as_ref())?;
+                                             account.trace())?;
             trend_book = Some(book);
             checked
         }
@@ -761,7 +808,12 @@ fn audit_account(account: &Account, row: &Value, source: &Path, capacity: Option
     Ok(AuditedAccount {audit, tables, trend_book})
 }
 
+#[cfg(test)]
 pub(crate) fn audit(packet: &Value, release: &Path, source: &Path, destination: &Path) -> Result<(Value,Value)> {
+    audit_cached(packet, release, source, destination, &mut MarketCache::default())
+}
+
+pub(crate) fn audit_cached(packet: &Value, release: &Path, source: &Path, destination: &Path, markets: &mut MarketCache) -> Result<(Value,Value)> {
     let plan = &packet["plan"];
     if packet["origin"] != json!({"schema":"qr-cash-orders-origin-v1","plan_sha256":wire::hash(plan)?}) { return Err(invalid()); }
     let prepared = prepare(plan,release,true)?;
@@ -771,8 +823,7 @@ pub(crate) fn audit(packet: &Value, release: &Path, source: &Path, destination: 
     let rows = receipt["accounts"].as_array().filter(|a| a.len() == len).ok_or_else(invalid)?;
     let mut signed = Vec::new();
     let mut audits = Vec::new();
-    let formation = prepared.admission_files.get("formation_ref.json")
-        .map(|raw| wire::parse(raw)).transpose()?;
+    let formation = &prepared.formation;
     let mut trend_evaluation = if plan["execution"]["formation_contract"] == "trend_round" {
         let source = |name: &str| wire::parse(prepared.admission_files.get(name).ok_or_else(invalid)?);
         Some(crate::trend_order_evaluation::Round::new(source("strategy_ref.json")?, source("market_ref.json")?,
@@ -810,7 +861,7 @@ pub(crate) fn audit(packet: &Value, release: &Path, source: &Path, destination: 
     }
     let trend_round = plan["execution"]["formation_contract"] == "trend_round";
     let mut shared_trend_books = BTreeMap::new();
-    prepared.compute_accounts(plan,
+    prepared.compute_accounts(plan, markets,
         |i, account| audit_account(account, &rows[i], source, aer.as_ref().map(|(cap, _)| cap)),
         |i, account, computed| {
         let binding = &plan["execution"]["accounts"][i];
@@ -863,6 +914,11 @@ pub(crate) fn audit(packet: &Value, release: &Path, source: &Path, destination: 
                 files.insert(format!("{relative}/{table}.parquet"), reference.clone());
                 evidence.push(format!("{relative}/{table}.parquet"));
             }
+        }
+        if let Some(reference) = binding["account_identity"]["identity"].get("shared_market_ref") {
+            let name = format!("inputs/{}.zip", wire::text(reference, "sha256"));
+            files.insert(name.clone(), reference.clone());
+            evidence.push(name);
         }
         for key in ["input_ref", "orders_ref", "legacy_ref"] {
             if let Some(reference) = binding.get(key) {
@@ -929,6 +985,9 @@ pub(crate) fn audit(packet: &Value, release: &Path, source: &Path, destination: 
         report["audit_version"] = json!(TREND_COST_AUDIT);
         report["evaluation"]["cost_policy"] = json!(TREND_COST_POLICY);
         report["evaluation"]["scenario_slippage_bps"] = trend_rates(&report)?;
+    }
+    if plan["execution"]["formation_contract"] == "trend_diagnostic" {
+        report["evaluation"]["diagnostic_references"] = formation.as_ref().ok_or_else(invalid)?["diagnostic_references"].clone();
     }
     if dcs.is_some() {
         report["evaluation"]["comparisons"] = json!(crate::worker_dividend::compare_order_accounts(&dcs_summaries)?);
@@ -1069,6 +1128,11 @@ pub(crate) fn check_delivery(plan: &Value, report: &Value, files: &Value) -> Res
             expected.insert(format!("{relative}/manifest.json"));
         }
         if let Some(refs) = admitted { expected.extend(refs.keys().cloned()); }
+        if let Some(reference) = binding["account_identity"]["identity"].get("shared_market_ref") {
+            let name = format!("inputs/{}.zip", wire::text(reference, "sha256"));
+            if !orders_admission::reference(reference) || files[&name] != *reference { return Err(invalid()); }
+            expected.insert(name);
+        }
         let mut sources = vec![&binding["input_ref"],&binding["orders_ref"]];
         if let Some(reference) = binding.get("legacy_ref") { sources.push(reference); }
         for reference in sources {
@@ -1151,7 +1215,7 @@ mod tests {
     }
 
     // Freeze both the valid shared-account plan and its invalid alias variants.
-    fn trend_alias_fixture(root: &Path, sessions: usize) -> (Value, Value, Vec<Value>) {
+    fn trend_alias_fixture(root: &Path, sessions: usize, shared: bool) -> (Value, Value, Vec<Value>) {
         let archive = root.join("archive");
         let release = root.join("release");
         let admissions = release.join("order-admissions");
@@ -1183,9 +1247,23 @@ mod tests {
         let input = |delay: usize, bps: u64| json!({"schema":"qr-trend-orders-v1","account":{
             "schema":"qr-trend-v2-close-targets-v1","sessions":days,"initial_cash":100000.0,"delay":delay,
             "slippage_bps":bps,"quotes":quotes,"targets":{},"opening_policy":OBSERVED_TREND_RULE}});
-        let roles = ["candidate", "family_mix", "direct_control"];
-        let strategy = put(&json!({"candidate_id":"suite","roles":{"candidate":{},"family_mix":{},"direct_control":{}},
-            "candidates":{"case":"candidate"},"controls":{"case":["direct_control"]}}));
+        let shared_ref = shared.then(|| {
+            use std::io::Cursor;
+            let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+            let options = zip::write::SimpleFileOptions::default();
+            for (name, data) in [("metadata.json", json!({"schema":"qr-trend-market-v1","sessions":days,
+                "symbols":[symbol],"corporate_actions":[]})), ("0", json!(days.iter().enumerate()
+                    .map(|(i,_)| json!([i,quote])).collect::<Vec<_>>()))] {
+                zip.start_file(name, options).unwrap();
+                zip.write_all(&serde_json::to_vec(&data).unwrap()).unwrap();
+            }
+            put_bytes(&zip.finish().unwrap().into_inner())
+        });
+        let mut roles = vec!["candidate", "family_mix", "direct_control"];
+        if shared { roles.push("second_control"); }
+        let declarations: Map<_,_> = roles.iter().map(|&name| (name.to_owned(), json!({}))).collect();
+        let strategy = put(&json!({"candidate_id":"suite","roles":declarations,
+            "candidates":{"case":"candidate"},"controls":{"case":roles[2..].to_vec()}}));
         let market = put(&json!({"fixture":"market"}));
         let mut bindings = Vec::new();
         let mut rows = Vec::new();
@@ -1220,12 +1298,21 @@ mod tests {
                         "decision":{"decision_date":day,"decision_model":"fixture",
                             "target_portfolio":{"target_positions":targets},"orders":orders}}));
                 }
-                let identity = json!({"funded":funded,"cost_policy":TREND_COST_POLICY,"initial_cash":100000.0,
+                let mut identity = json!({"funded":funded,"cost_policy":TREND_COST_POLICY,"initial_cash":100000.0,
                     "withdrawal":false,"delay":delay,"slippage_bps":bps,"cost":cost});
                 traces.insert(format!("{role}/{cohort}/{scenario}"), Value::Object(trace));
                 let mut binding = row.clone();
                 binding["account_rule"] = json!(OBSERVED_TREND_RULE);
-                binding["input_ref"] = put(&input(delay, bps));
+                let mut bound = input(delay, bps);
+                if let Some(reference) = &shared_ref {
+                    let parameters = bound["account"].as_object_mut().unwrap();
+                    parameters.remove("sessions");
+                    parameters.remove("quotes");
+                    parameters.insert("opening_buy_allocation".into(), Value::Null);
+                    bound = json!({"schema":"qr-trend-orders-v2","account":parameters,"carriers":[symbol],"market_ref":reference});
+                    identity["shared_market_ref"] = reference.clone();
+                }
+                binding["input_ref"] = put(&bound);
                 binding["orders_ref"] = put(&orders);
                 binding["account_identity"] = json!({"identity":identity,"account_id":wire::hash(&identity).unwrap()});
                 rows.push(row);
@@ -1274,7 +1361,7 @@ mod tests {
         let prefix = "trend-order-aliases";
         let root = crate::worker_fixture::create(prefix);
         let release = root.join("release");
-        let (plan, changed, invalid_aliases) = trend_alias_fixture(&root, 4);
+        let (plan, changed, invalid_aliases) = trend_alias_fixture(&root, 4, false);
         let origin = preflight(&plan, &release).unwrap();
         assert_eq!(orders_admission::load(&release, &changed).unwrap_err().code, "invalid_research_order_admission");
         for damage_receipt in [true, false] {
@@ -1332,9 +1419,18 @@ mod tests {
             fs::create_dir_all(&source).unwrap();
             resource_governor::CAPTURED_DECISIONS.set(Some(Vec::new()));
             let start = Instant::now();
-            let receipt = replay(&plan, &release, &origin, &source).unwrap();
+            let mut markets = MarketCache::default();
+            let before = crate::trend_replay::market_decode_count();
+            let receipt = replay_cached(&plan, &release, &origin, &source, &mut markets).unwrap();
             let packet = json!({"plan":plan, "origin":origin, "replay_receipt":receipt});
-            let (report, files) = audit(&packet, &release, &source, work).unwrap();
+            let (report, files) = audit_cached(&packet, &release, &source, work, &mut markets).unwrap();
+            assert_eq!(crate::trend_replay::market_decode_count() - before, 1);
+            let bindings = plan["execution"]["accounts"].as_array().unwrap();
+            let budget = account_workspace_bytes(bindings);
+            let host = resource_governor::HostResources {total_ram_bytes: 32 << 30, avail_ram_bytes: 12 << 30,
+                memory_load_pct: 60, logical_cpus: 16, cpu_busy_pct: Some(20.0)};
+            assert_eq!(resource_governor::decide_workers(host, bindings.len(), budget,
+                &resource_governor::Config::default()).workers, 4);
             let elapsed = start.elapsed();
             for d in resource_governor::CAPTURED_DECISIONS.take().unwrap() {
                 println!("map workers={} reason={} cpus={} free={} reserve={} load={} cpu_busy={:?}",
@@ -1343,7 +1439,7 @@ mod tests {
             }
             check_delivery(&plan, &report, &files).unwrap();
             assert_eq!(source.read_dir().unwrap().count(), 6);
-            assert_eq!(report["account_audits"].as_array().unwrap().len(), 9);
+            assert_eq!(report["account_audits"].as_array().unwrap().len(), 12);
             let bundle = native_sealing::bundle(&files).unwrap();
             let job = json!({"run_id":"a".repeat(32),"state":"sealing","trial_id": plan["trial_id"],
                 "definition_sha256": plan["definition_sha256"], "disclosure": plan["disclosure"],
@@ -1361,7 +1457,7 @@ mod tests {
 
         let prefix = "parallel-order-exact";
         let root = crate::worker_fixture::create(prefix);
-        let (plan, _, _) = trend_alias_fixture(&root, 96);
+        let (plan, _, _) = trend_alias_fixture(&root, 96, true);
         create(&root.join("plan.json"), wire::canonical(&plan).unwrap().as_bytes()).unwrap();
         let reference = root.join("case0");
         for (i, limit) in ["1","4","4","1"].iter().enumerate() {
@@ -1580,7 +1676,7 @@ mod tests {
         assert!(preflight(&plan, &unavailable).is_err());
         assert!(replay(&plan, &unavailable, &origin, &source).is_err());
         let mut observed_inputs = Vec::new();
-        prepare(&plan,&release,false).unwrap().for_each_account(&plan,|account,_| {
+        prepare(&plan,&release,false).unwrap().for_each_account(&plan, &mut MarketCache::default(), |account,_| {
             observed_inputs.push(account.input);
             Ok(())
         }).unwrap();

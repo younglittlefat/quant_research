@@ -70,7 +70,7 @@ def publish_spec(release, output, admission, rows):
     return result
 
 
-def prepare(args):
+def prepare(args, *, timer=None):
     mark = ResearchTiming.mark()
     require(token(args.order_trial), 'invalid_order_trial_id')
     source, target, output = (path.resolve() for path in (args.source_release, args.release, args.output))
@@ -84,7 +84,7 @@ def prepare(args):
         from .formed_research_orders import external_study
         require(not (args.trial_id or args.definition_sha256 or args.candidate or args.cohort),
                 'formed_study_selects_its_own_matrix')
-        study, proof_ref, cutoff, rows = external_study(original, store, formed_study, output / 'formation', binary, trial=args.order_trial, observed_start=mark)
+        study, proof_ref, cutoff, rows = external_study(original, store, formed_study, output / 'formation', binary, trial=args.order_trial, observed_start=mark, timer=timer)
         admission = {k: study[k] for k in ('formation_contract', 'task_id', 'lane', 'strategy_ref', 'market_ref', 'accounts')}
         if 'source_execution' in study:
             admission['source_execution'] = study['source_execution']

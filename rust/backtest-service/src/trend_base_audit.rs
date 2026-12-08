@@ -128,8 +128,13 @@ fn observed_rejection(q: &super::Quote, buy: bool, price: f64) -> Option<&'stati
     None
 }
 
-fn quote<'a>(source: &'a SourceProjection, day: &str, symbol: &str) -> Result<&'a SourceQuote> {
-    source.quotes.get(day).and_then(|rows| rows.get(symbol)).ok_or_else(bad)
+fn quote(source: &SourceProjection, observed: Option<&super::Input>, day: &str, symbol: &str) -> Result<SourceQuote> {
+    if let Some(input) = observed {
+        let q = input.quotes.get(day).and_then(|rows| rows.get(symbol)).ok_or_else(bad)?;
+        return Ok(SourceQuote { open:q.open, close:q.close, high:q.high, low:q.low, pre_close:q.pre_close,
+            volume:q.volume, valuation_only:q.valuation_only, up_limit:q.up_limit, down_limit:q.down_limit });
+    }
+    source.quotes.get(day).and_then(|rows| rows.get(symbol)).cloned().ok_or_else(bad)
 }
 
 /// This is deliberately not an admission or attestation interface. The
@@ -356,7 +361,7 @@ fn check_contract(book: &Value, source: &SourceProjection, cohort: &str, scenari
             let request = requested.remove(&(formation, symbol.to_owned(), side.to_owned())).ok_or_else(bad)?;
             let sign = if buy { 1 } else { -1 };
             if integer(fill, "requested_quantity")? != sign*request { return Err(bad()); }
-            let market = quote(source, day, symbol)?;
+            let market = quote(source, observed, day, symbol)?;
             let opening = market.open;
             if !opening.is_finite() || opening <= 0.0
                 || observed.is_none() && (!market.pre_close.is_finite() || market.pre_close <= 0.0) {
@@ -448,7 +453,7 @@ fn check_contract(book: &Value, source: &SourceProjection, cohort: &str, scenari
         for row in day_positions {
             let symbol = text(row, "ts_code")?;
             let current = quantity(&holdings, symbol);
-            let price = quote(source, day, symbol)?.close;
+            let price = quote(source, observed, day, symbol)?.close;
             if !marked.insert(symbol) || integer(row, "position_before")? != quantity(&before, symbol)
                 || integer(row, "position_adjustment")? != adjustments.get(symbol).copied().unwrap_or(0)
                 || integer(row, "fill_quantity")? != filled.get(symbol).copied().unwrap_or(0)
@@ -485,7 +490,7 @@ fn check_contract(book: &Value, source: &SourceProjection, cohort: &str, scenari
                 let holding = actual.get(symbol).ok_or_else(bad)?;
                 if integer(holding, "shares")? != *shares
                     || text(holding, "entry_date")? != entries.get(symbol).ok_or_else(bad)? { return Err(bad()); }
-                close(number(holding, "value")?, *shares as f64*quote(source, day, symbol)?.close, 0.01)?;
+                close(number(holding, "value")?, *shares as f64*quote(source, observed, day, symbol)?.close, 0.01)?;
                 close(number(holding, "cost_basis")?, *costs.get(symbol).ok_or_else(bad)?, 1e-10)?;
             }
         }

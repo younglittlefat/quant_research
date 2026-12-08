@@ -56,7 +56,7 @@ impl NativeRunner {
         }
     }
 
-    pub(crate) fn replay(self, plan: &Value, release: &Path, origin: &Value, output: &Path) -> Result<Value> {
+    pub(crate) fn replay(self, plan: &Value, release: &Path, origin: &Value, output: &Path, markets: &mut trend_replay::MarketCache) -> Result<Value> {
         match self {
             Self::HistoricalTrend => {
                 let scope = worker_trend62::prepare_replay(plan, release, origin)?;
@@ -65,7 +65,7 @@ impl NativeRunner {
             Self::RegisteredTrend => worker_trend62::replay_registered(plan, origin, output),
             Self::HistoricalFire => worker_fire::prepare_replay(plan, release, origin)?.replay(plan, output),
             Self::RegisteredFire => worker_fire::replay_registered(plan, origin, output),
-            Self::CashOrders => worker_orders::replay(plan,release,origin,output),
+            Self::CashOrders => worker_orders::replay_cached(plan,release,origin,output,markets),
             Self::AerReconstruction => worker_aer::replay(plan, release, origin, output),
             Self::DividendCore => {
                 if *origin != worker_dividend::origin(plan)? { return Err(Error::bad("invalid_dividend_origin")); }
@@ -74,7 +74,7 @@ impl NativeRunner {
         }
     }
 
-    pub(crate) fn audit(self, packet: &Value, release: &Path, source: &Path, destination: &Path) -> Result<(Value, Value)> {
+    pub(crate) fn audit(self, packet: &Value, release: &Path, source: &Path, destination: &Path, markets: &mut trend_replay::MarketCache) -> Result<(Value, Value)> {
         let plan = &packet["plan"];
         let files = &packet["replay_files"];
         match self {
@@ -89,7 +89,7 @@ impl NativeRunner {
             Self::HistoricalFire => worker_fire::audit(plan, release, &packet["origin"], source, files,
                 &packet["replay_receipt"], destination),
             Self::RegisteredFire => worker_fire::audit_registered(packet, source, destination),
-            Self::CashOrders => worker_orders::audit(packet,release,source,destination),
+            Self::CashOrders => worker_orders::audit_cached(packet,release,source,destination,markets),
             Self::AerReconstruction => worker_aer::audit(packet, release, source, destination),
             Self::DividendCore => worker_dividend::audit(packet, release, source, destination),
         }
