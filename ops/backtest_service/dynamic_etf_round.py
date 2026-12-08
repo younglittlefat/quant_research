@@ -264,9 +264,12 @@ def diagnostics(spec, accounts, grids, panels, functions, symmetry, historical=N
         if control['exposure']>0:
             flags['C8']=diag.c8_equal_exposure_derisk(b,a,main['exposure'],control['exposure'])
         purposes = supplemental_purposes(main['calendar_cagr'],flags)
+        if (spec.get('independent_concentration_probe') and (main['C2']['top_asset_share'] or 0) > .50
+                and 'single_asset_exclusion' not in purposes):
+            purposes = (*purposes,'single_asset_exclusion')
         loo,census = event_variant(grids[role],grids[peer],a.index,a,b)
         flags['C1'] = dict(census,service_reruns=list(purposes))
-        if purposes:
+        if 'parameter_neighborhood' in purposes:
             if len(rule['neighbors'])<2:
                 raise ValueError('eligible candidate lacks the frozen parameter neighborhood')
             for name,params in rule['neighbors'].items():
@@ -276,11 +279,11 @@ def diagnostics(spec, accounts, grids, panels, functions, symmetry, historical=N
             if loo is not None:
                 variants['event_exclusion'][role+'-LOO'] = loo
                 peers['event_exclusion'][role+'-LOO'] = [role,peer]
-            if 'single_asset_exclusion' in purposes:
-                symbol = max(main['asset_pnl'],key=main['asset_pnl'].get)
-                variants['single_asset_exclusion'][role+'-omit'] = variant_grid(
-                    panels,a.index,rule,functions[role],{},excluded_symbol=symbol)
-                peers['single_asset_exclusion'][role+'-omit'] = [role,peer]
+        if 'single_asset_exclusion' in purposes:
+            symbol = max(main['asset_pnl'],key=main['asset_pnl'].get)
+            variants['single_asset_exclusion'][role+'-omit'] = variant_grid(
+                panels,a.index,rule,functions[role],{},excluded_symbol=symbol)
+            peers['single_asset_exclusion'][role+'-omit'] = [role,peer]
         output[role] = diag.summarize_c1_to_c10(flags,start=str(a.index[0].date()),
                                                 end=str(a.index[-1].date()),sessions=len(a))
     return output,variants,peers
@@ -481,4 +484,14 @@ def run(spec_file):
 if __name__=='__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('frozen_spec',type=Path)
-    print(run(parser.parse_args().frozen_spec))
+    parser.add_argument('--report',action='store_true',help='read verified service books and write the round report')
+    args = parser.parse_args()
+    if args.report:
+        from .dynamic_round_report import write_report
+        spec = read(args.frozen_spec)
+        root = args.frozen_spec.parent
+        if read(root/'protocol-freeze.json') != spec or root.name != spec['task_id']:
+            raise ValueError('report requires the original task and frozen specification')
+        write_report(root,spec)
+    else:
+        print(run(args.frozen_spec))
