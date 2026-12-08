@@ -19,6 +19,7 @@ struct Input {
     delay: usize,
     slippage_bps: f64,
     opening_policy: Option<OpeningPolicy>,
+    opening_buy_allocation: Option<BuyAllocation>,
     #[serde(default)] sessions: Vec<String>,
     #[serde(default)] quotes: BTreeMap<String, BTreeMap<String, Quote>>,
     orders: Option<BTreeMap<String, Vec<Order>>>,
@@ -67,6 +68,36 @@ fn optional_reference_price<'de, D: serde::Deserializer<'de>>(raw: D) -> std::re
 enum OpeningPolicy {
     #[serde(rename = "trend_observed_open_v1")]
     Observed,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+enum BuyAllocation {
+    #[serde(rename = "proportional_lots_after_sales_v1")]
+    ProportionalLotsAfterSales,
+}
+
+/// Cash is measured after sell fills. One common scale applies to every executable
+/// buy, including its minimum commission. Residual cash grants no code priority.
+fn proportional_buys<'a>(basket: &[(&'a str, i64, f64)], cash: f64) -> BTreeMap<&'a str,i64> {
+    let units = |request: i64, scale: f64| ((request / 100) as f64 * scale).floor() as i64 * 100;
+    let fits = |scale: f64| {
+        let mut debit: Vec<_> = basket.iter().filter_map(|(_,n,p)| {
+            let value = units(*n,scale) as f64 * p;
+            (value>0.).then(|| value+(value*0.0003).max(5.))
+        }).collect();
+        debit.sort_by(f64::total_cmp);
+        debit.iter().sum::<f64>() <= cash
+    };
+    let mut scale=1.;
+    if !fits(scale) {
+        let (mut lo,mut hi)=(0.,1.);
+        for _ in 0..56 {
+            let mid=(lo+hi)*0.5;
+            if fits(mid) { lo=mid; } else { hi=mid; }
+        }
+        scale=lo;
+    }
+    basket.iter().map(|(symbol,n,_)| (*symbol,units(*n,scale))).collect()
 }
 
 impl Quote {
@@ -421,6 +452,7 @@ fn fill<'a>(
     bps: f64,
     split_since: bool,
     opening_policy: Option<OpeningPolicy>,
+    allocated_buy: Option<i64>,
 ) -> Result<Fill<'a>> {
     let opening = quote.open;
     if !positive(opening) || (opening_policy.is_none() && !positive(quote.pre_close)) || order.shares <= 0 {
@@ -434,7 +466,9 @@ fn fill<'a>(
     } else if let Some(reason) = quote.opening_rejection(buy, price, opening_policy) {
         (0, reason)
     } else {
-        let capacity = if buy {
+        let capacity = if let Some(units) = allocated_buy {
+            units
+        } else if buy {
             board_lots((cash - 5.0) / (price * 1.0003))
         } else {
             held
@@ -559,6 +593,7 @@ fn validate(input: &Input) -> Result<()> {
         _ => false,
     };
     if !formation_valid
+        || input.opening_buy_allocation.is_some() && input.opening_policy.is_none()
         || !positive(input.initial_cash)
         || !matches!(input.delay, 1 | 2)
         || !(0.0..10_000.0).contains(&input.slippage_bps)
@@ -655,7 +690,9 @@ fn replay_with_callback<'a>(input: &'a Input, native: Option<(&[trend_signal_for
         };
         book.execution_contract = Some(vec![ExecutionContract {
             delay: input.delay, cost, initial_cash: input.initial_cash,
-            engine_version: "trend_cash_share_v2_decimal",
+            engine_version: if input.opening_buy_allocation.is_some() {
+                "trend_cash_share_v2_proportional_lots_after_sales"
+            } else { "trend_cash_share_v2_decimal" },
             opening_guard: input.opening_policy.map(|_| "service_supplied"),
             slippage_bps: input.opening_policy.map(|_| input.slippage_bps as u32),
         }]);
@@ -750,7 +787,22 @@ fn replay_with_callback<'a>(input: &'a Input, native: Option<(&[trend_signal_for
             };
             let mut orders: Vec<_> = incoming.into_iter().flatten().collect();
             orders.sort_by_key(|o| (o.side, o.symbol.as_str()));
-            for (index, order) in orders.into_iter().enumerate() {
+            let mut buy_caps=None;
+            for (index, &order) in orders.iter().enumerate() {
+                if order.side==Side::Buy && input.opening_buy_allocation.is_some() && buy_caps.is_none() {
+                    let mut basket=Vec::new();
+                    for buy in &orders[index..] {
+                        let quote=quotes.get(&buy.symbol).ok_or_else(invalid)?;
+                        let price=quote.open*(1.+input.slippage_bps/10_000.);
+                        let adjusted=input.corporate_actions.iter().any(|action|
+                            matches!(action, Action::Split { symbol, ex_date, .. } if symbol==&buy.symbol
+                                && formation<ex_date.as_str() && ex_date.as_str()<=day));
+                        if !adjusted && quote.opening_rejection(true,price,input.opening_policy).is_none() {
+                            basket.push((buy.symbol.as_str(),buy.shares,price));
+                        }
+                    }
+                    buy_caps=Some(proportional_buys(&basket,cash));
+                }
                 let (symbol, quote) = quotes.get_key_value(&order.symbol).ok_or_else(invalid)?;
                 let held = quantity(&holdings, &order.symbol);
                 let split = input.corporate_actions.iter().any(|action| {
@@ -769,6 +821,7 @@ fn replay_with_callback<'a>(input: &'a Input, native: Option<(&[trend_signal_for
                     input.slippage_bps,
                     split,
                     input.opening_policy,
+                    buy_caps.as_ref().and_then(|caps|caps.get(order.symbol.as_str()).copied()),
                 )?;
                 cash -= deal.fill_notional + deal.cost;
                 if !cash.is_finite() || cash < -1e-8 {
@@ -1412,6 +1465,31 @@ mod tests {
     fn split(day: &str, ratio: &str) -> Value {
         json!({"kind":"split","symbol":"A","ex_date":day,
             "basis":{"ratio":ratio,"rounding":"floor_integer"}})
+    }
+
+    #[test]
+    fn simultaneous_buys_share_actual_sale_proceeds_without_code_priority() {
+        let mut account=dividend_account(json!([]));
+        account["opening_buy_allocation"]=json!("proportional_lots_after_sales_v1");
+        for rows in account["quotes"].as_object_mut().unwrap().values_mut() {
+            rows["B"]=rows["A"].clone();
+            rows["Z"]=rows["A"].clone();
+        }
+        let order=|day:&str,code:&str,side:&str,units:i64| json!({"trade_date":day,"ts_code":code,
+            "side":side,"quantity":units,"price":{"rule":"market_open"}});
+        let orders=serde_json::from_value::<Vec<crate::strategy_order::StrategyOrder>>(json!([
+            order("2024-01-04","Z","buy",9900), order("2024-01-05","Z","sell",9900),
+            order("2024-01-05","B","buy",5500), order("2024-01-05","A","buy",5500)])).unwrap();
+        let input=ObservedOrders::decode(account).unwrap();
+        let mut book=input.replay_orders(&orders,None).unwrap();
+        let fills=book["fills"].as_array().unwrap();
+        assert_eq!(fills[1]["fill_quantity"],-9900);
+        let a=fills[2]["fill_quantity"].as_i64().unwrap();
+        assert_eq!(fills[3]["fill_quantity"],a);
+        assert!(a>=4900 && a<5500);
+        assert!(input.audit_orders(&orders,&book,"cash_start_2024",None).is_ok());
+        book["fills"][2]["fill_quantity"]=json!(a+100);
+        assert!(input.audit_orders(&orders,&book,"cash_start_2024",None).is_err());
     }
 
     #[test]

@@ -177,7 +177,9 @@ fn check_contract(book: &Value, source: &SourceProjection, cohort: &str, scenari
             || contract["slippage_bps"].as_u64() != Some(bps as u64))
         || integer(contract, "delay")? != delay as i64 || number(contract, "cost")? != cost
         || number(contract, "initial_cash")? != 100_000.0
-        || text(contract, "engine_version")? != "trend_cash_share_v2_decimal" { return Err(bad()); }
+        || text(contract, "engine_version")? != if observed.is_some_and(|v|v.opening_buy_allocation.is_some()) {
+            "trend_cash_share_v2_proportional_lots_after_sales"
+        } else { "trend_cash_share_v2_decimal" } { return Err(bad()); }
     let daily = rows(book, "daily_account")?;
     let equity = rows(book, "daily_equity")?;
     let decisions = rows(book, "decisions")?;
@@ -324,6 +326,7 @@ fn check_contract(book: &Value, source: &SourceProjection, cohort: &str, scenari
         let (mut signed_notional, mut fees) = (0.0, 0.0);
         let day_fills = fills.remove(day.as_str()).unwrap_or_default();
         let mut prior_order: Option<(bool, &str)> = None;
+        let mut proportional: Option<BTreeMap<String,i64>> = None;
         for (j, fill) in day_fills.iter().enumerate() {
             let formation = text(fill, "formation_date")?;
             let symbol = text(fill, "ts_code")?;
@@ -333,6 +336,23 @@ fn check_contract(book: &Value, source: &SourceProjection, cohort: &str, scenari
                 || text(fill, "order_id")? != format!("{day}-{j}")
                 || prior_order.is_some_and(|p| p > (buy, symbol)) { return Err(bad()); }
             prior_order = Some((buy, symbol));
+            if let Some(input) = observed.filter(|v|v.opening_buy_allocation.is_some() && buy && proportional.is_none()) {
+                let mut basket=Vec::new();
+                // Rebuild the auction basket from the frozen decisions before removing its first buy.
+                for ((fd, name, side), shares) in requested.range((formation,String::new(),String::new())..) {
+                    if *fd!=formation { break; }
+                    if side!="buy" { continue; }
+                    let q=input.quotes[day].get(name).ok_or_else(bad)?;
+                    let price=q.open*(1.+bps/10_000.);
+                    let split=events.iter().any(|e| e["kind"]=="split" && e["symbol"]==name.as_str() &&
+                        e["ex_date"].as_str().is_some_and(|d|formation<d && d<=day.as_str()));
+                    if !split && observed_rejection(q,true,price).is_none() {
+                        basket.push((name.as_str(),*shares,price));
+                    }
+                }
+                proportional=Some(super::proportional_buys(&basket,cash).into_iter()
+                    .map(|(code,n)|(code.to_owned(),n)).collect());
+            }
             let request = requested.remove(&(formation, symbol.to_owned(), side.to_owned())).ok_or_else(bad)?;
             let sign = if buy { 1 } else { -1 };
             if integer(fill, "requested_quantity")? != sign*request { return Err(bad()); }
@@ -363,7 +383,9 @@ fn check_contract(book: &Value, source: &SourceProjection, cohort: &str, scenari
             } else if let Some(reason) = rejection {
                 (0, reason)
             } else {
-                let capacity = if buy {
+                let capacity = if let Some(n) = proportional.as_ref().and_then(|m|m.get(symbol)) {
+                    *n
+                } else if buy {
                     let numerator = (cash-5.0)/(price*1.0003);
                     if numerator <= 0.0 { 0 } else {
                         let quotient = (numerator-numerator % 100.0)/100.0;

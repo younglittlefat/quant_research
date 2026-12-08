@@ -78,3 +78,80 @@ def pending_disposition_quote(last_close):
                 volume=0,up_limit=None,down_limit=None,observed_open=None,opening_halt=True,
                 full_session_halt=True,valuation_only=True)
 
+
+def trend_market(path, reference, share_events, cash_decisions, post_split_cash):
+    """Build session-close signal panels from raw quotes and adjudicated entitlements.
+
+    Lifecycle dates refer to the supplied directory vintage. Calling this loader
+    does not certify that the provider delivered that vintage on historical dates.
+    """
+    raw = Path(path).read_bytes()
+    if len(raw)!=reference['bytes'] or sha256(raw).hexdigest()!=reference['sha256']:
+        raise ValueError('whole-market source differs')
+    splits = {}
+    for event in share_events:
+        key = event['symbol'], event['first_observed_post_record_open'].replace('-','')
+        if key in splits or event['record_date']>=event['first_observed_post_record_open']:
+            raise ValueError('ambiguous unit change')
+        splits[key] = float(event['ratio'])
+    with ZipFile(BytesIO(raw)) as packet:
+        metadata = json.loads(packet.read('metadata.json'))
+        def member(name):
+            data = packet.read('raw/'+name)
+            pin = metadata['source_versions'][name]
+            if len(data)!=pin['bytes'] or sha256(data).hexdigest()!=pin['sha256']:
+                raise ValueError('source member differs')
+            return BytesIO(data)
+        master = member('master.zip')
+        identities = directory(master)
+        dates = pd.Index(sorted(r['cal_date'] for p,rows in read_pages(master) if
+                        p['api']=='trade_cal' and p['params']['exchange']=='SSE' for r in rows))
+        columns = {k:{} for k in ('price','open','close','amount','eligible','liquidity')}
+        for row in identities:
+            symbol = row['ts_code']
+            bars, dividends = [], {}
+            for page,rows in read_pages(member(symbol+'.zip')):
+                if page['api']=='fund_daily':
+                    bars.extend(rows)
+                if page['api']=='fund_div':
+                    for event in rows:
+                        ex = event['ex_date']
+                        if event['div_proc']!='实施' or ex not in dates:
+                            continue
+                        fields = (event['record_date'], event['pay_date'], event['div_cash'])
+                        decision = cash_decisions.get((symbol,ex))
+                        if decision is not None and decision!=fields:
+                            continue
+                        if event['imp_anndate']>ex or dividends.setdefault(ex,fields)!=fields:
+                            raise ValueError(f'unresolved distribution {symbol} {ex}')
+            bars = pd.DataFrame(bars,columns=['trade_date','open','close','amount','vol'])
+            bars = bars.set_index('trade_date').reindex(dates).astype(float)
+            close = bars.close.where(bars.close>0)
+            adjustment = pd.Series(1.,index=dates)
+            for (asset,day),ratio in splits.items():
+                if asset==symbol:
+                    adjustment.at[day] = ratio
+            for ex,(_,_,cash) in dividends.items():
+                ratio = adjustment.at[ex]
+                if ratio!=1 and (symbol,ex) not in post_split_cash:
+                    raise ValueError(f'missing dividend share basis {symbol} {ex}')
+                # Reinvest the ex-date cash at the first available ex-rights close.
+                marks = close.loc[ex:].dropna()
+                if marks.empty:
+                    # There is no subsequent observed signal price to adjust.
+                    # The funded account still settles its own record-date rights.
+                    continue
+                first = marks.index[0]
+                if first!=ex and (adjustment.loc[ex:first]!=1).any():
+                    raise ValueError(f'unresolved split during unpriced distribution {symbol} {ex}')
+                adjustment.at[first] += ratio*cash/marks.iloc[0]
+            price = close*adjustment.cumprod()
+            eligible,liquidity = eligibility(dates,row['list_date'],row['delist_date'],bars.vol,
+                                            bars.amount,np.log(price/price.shift()))
+            for name,values in zip(columns,(price,bars.open,close,bars.amount,eligible,liquidity.where(eligible))):
+                columns[name][symbol] = values
+    frames = {name:pd.DataFrame(values) for name,values in columns.items()}
+    for frame in frames.values():
+        frame.index = pd.to_datetime(frame.index)
+    return frames
+
