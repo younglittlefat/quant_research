@@ -278,16 +278,18 @@ def diagnostics(spec, accounts, grids, panels, functions, symmetry, historical=N
                 peers['event_exclusion'][role+'-LOO'] = [role,peer]
             if 'single_asset_exclusion' in purposes:
                 symbol = max(main['asset_pnl'],key=main['asset_pnl'].get)
-                variants['single_asset_exclusion'][role+'-omit'] = {
-                    d:{s:w for s,w in row.items() if s!=symbol} for d,row in grids[role].items()}
+                variants['single_asset_exclusion'][role+'-omit'] = variant_grid(
+                    panels,a.index,rule,functions[role],{},excluded_symbol=symbol)
                 peers['single_asset_exclusion'][role+'-omit'] = [role,peer]
         output[role] = diag.summarize_c1_to_c10(flags,start=str(a.index[0].date()),
                                                 end=str(a.index[-1].date()),sessions=len(a))
     return output,variants,peers
 
 
-def variant_grid(panels, dates, rule, function, params):
+def variant_grid(panels, dates, rule, function, params, *, excluded_symbol=None):
     from quant_research_signal_runtime.dynamic_etf_round import _formation
+    if excluded_symbol is not None:
+        panels = {name: panel.drop(columns=excluded_symbol) for name,panel in panels.items()}
     rule = dict(rule,parameters={**rule.get('parameters',{}),**params})
     prior = frozenset()
     result = {}

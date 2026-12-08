@@ -101,8 +101,17 @@ def comparison_spec(state, plan_ref, workload_ref, account_root, workspace):
             and row['lane']==p['lane'] and row['round_number']==p['round_number']==protocol['round_number']
             and row['sources']==protocol['source_sha256'],'formed campaign item differs')
     proposal = verify_ref(p['proposal_ref'],workspace).read_text(encoding='utf8')
+    lines = proposal.splitlines()
+    section = None
+    formulas = set()
+    for line in lines:
+        if line.startswith('#'):
+            section = line.split()[1:2] if line.startswith('### ') else None
+        if section == [role] and line.startswith('**公式**'):
+            formulas.add(line)
     require(any(ref['sha256']==p['proposal_ref']['sha256'] for ref in protocol['contracts'])
-            and row['formula'] in proposal.splitlines() and row['formula'].startswith('|'+role.split('-')[-1]+' '),
+            and row['formula'] in lines
+            and (row['formula'].startswith('|'+role.split('-')[-1]+' ') or row['formula'] in formulas),
             'formed formula does not identify the frozen proposal row')
     version = state['versions'][p['mandate_version']]
     require(version['sha256']==p['mandate_sha256'] and version['mandate']['lane']==p['lane']
