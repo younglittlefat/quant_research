@@ -33,11 +33,13 @@ def proposal_formula(declaration, lines):
     raise ValueError('missing frozen proposal formula or mismatched parameter annotation')
 
 
-def collect(root, cohorts):
+def collect(root, cohorts, *, task_root=None):
     ledger = MySQLResearchLedger('trend_following',workspace=Path.cwd())
     state = ledger.status()['state']
     task,_,_ = load_session(ledger,state=state,materialize_accounts=False)
-    if task['run_id']!=root.name or task['scope']!='research' or task['status']!='active':
+    task_root = root if task_root is None else task_root
+    if (task['run_id']!=task_root.name or not root.is_relative_to(task_root)
+            or task['scope']!='research' or task['status']!='active'):
         raise ValueError('wrong central research task')
     dest = root/'central'
     dest.mkdir(exist_ok=True)

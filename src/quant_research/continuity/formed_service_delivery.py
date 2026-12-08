@@ -115,6 +115,11 @@ def comparison_spec(state, plan_ref, workload_ref, account_root, workspace):
             section = line.split('｜', 1)[0].split()[1:2] if line.startswith('### ') else None
         if section == [role] and line.startswith('**公式**'):
             formulas.add(line)
+    if stock and role in protocol.get('signals', {}):
+        # The stock proposal labels each table row with its full bold role ID.
+        declared = protocol['signals'][role]['formula']
+        if declared.startswith('| **' + role + '**，'):
+            formulas.add(declared)
     require(any(ref['sha256']==p['proposal_ref']['sha256'] for ref in protocol['contracts'])
             and row['formula'] in lines
             and (row['formula'].startswith('|'+role.split('-')[-1]+' ') or row['formula'] in formulas),

@@ -20,7 +20,7 @@ from .admit_research_orders import immutable
 from .dynamic_etf_round import RoundInputs, target_states, measured, read, review_and_deliver, search_scores
 from .dynamic_round_delivery import collect
 from .dynamic_round_report import _books, daily, table
-from .dynamic_stock_orders import prepare_batch, fund_batch
+from .dynamic_stock_orders import SUPPLEMENTS, prepare_batch, fund_batch
 from .service_client import ServiceClient
 
 
@@ -62,7 +62,12 @@ def supplement(client, root, spec, label, updates, *, excluded=None):
             original["definition_sha256"] = read(root / "service" / CONT / "prepared.json")[
                 "definition_sha256"
             ]
-        variant["passive_references"] = {CONT: original}
+        maturity = {r.get("listing_sessions", 100) for r in updates.values()}
+        if maturity == {90} or maturity == {110}:
+            sessions = maturity.pop()
+            variant["roles"] = {r: dict(rule, listing_sessions=sessions) for r, rule in variant["roles"].items()}
+        else:
+            variant["passive_references"] = {CONT: original}
     folder.mkdir(parents=True, exist_ok=True)
     immutable(folder / "protocol-freeze.json", variant)
     inputs = RoundInputs(
@@ -203,7 +208,7 @@ def diagnostics(root, spec, results, inputs, client):
                 updates = {}
                 for r in (role, peer):
                     rule = spec["roles"][r]
-                    params = {k: v for k, v in overrides.items() if k not in ("step", "lookback", "slots")}
+                    params = {k: v for k, v in overrides.items() if k not in ("step", "lookback", "slots", "listing_sessions")}
                     updates[r] = dict(
                         rule,
                         **({"parameters": {**rule.get("parameters", {}), **params}} if params else {}),
@@ -420,7 +425,41 @@ def write_report(root, spec, results, grades, report):
     )
 
 
-def run(spec_file):
+def opening_valuation_revision(root, spec, ledger):
+    """Bind the pre-funding counterexample and retain the interrupted run's files."""
+    from .dynamic_stock_orders import program_identity
+
+    original = root / "protocol-freeze.json"
+    counterexample = root / "opening-valuation-counterexample.json"
+    evidence = read(counterexample)
+    if (read(original) != spec or evidence["protocol"] != session.reference(original)
+            or evidence["task_id"] != spec["task_id"] or evidence["funded_accounts"] != 0):
+        raise ValueError("Opening valuation revision does not match the interrupted freeze")
+    verify_ref(evidence["completed_stages"], ledger.workspace)
+    contracts = []
+    changed = {Path(__file__).resolve(), Path("src/quant_research_signal_runtime/dynamic_stock_round.py").resolve()}
+    for ref in spec["contracts"]:
+        path = Path(ref["path"])
+        if path.resolve() not in changed:
+            verify_ref(ref, ledger.workspace)
+        contracts.append(dict(path=str(path), **file_reference(path)))
+    delivery = Path(__file__).with_name("dynamic_round_delivery.py").resolve()
+    contracts.append(dict(path=str(delivery), **file_reference(delivery)))
+    history = [session.reference(original), session.reference(counterexample), evidence["completed_stages"]]
+    revised = dict(spec, contracts=contracts, program=program_identity(), revision=dict(
+        reason="Use 09:30 rights-adjusted prior marks for locked passive holdings",
+        original_protocol=history[0], counterexample=history[1], interrupted_stages=history[2],
+    ))
+    folder = root / "revisions" / "opening-valuation"
+    folder.mkdir(parents=True, exist_ok=True)
+    immutable(folder / "protocol-freeze.json", revised)
+    refs = [*history, *contracts, session.reference(folder / "protocol-freeze.json")]
+    ledger.store.archive_evidence(refs, ledger.workspace)
+    ledger.store.resolve_many(ref["sha256"] for ref in refs)
+    return folder, revised
+
+
+def run(spec_file, *, revise_opening_valuation=False):
     spec = read(spec_file)
     ledger = MySQLResearchLedger("trend_following", workspace=Path.cwd())
     task, path, _ = session.load_session(ledger, materialize_accounts=False)
@@ -431,7 +470,11 @@ def run(spec_file):
         spec["round_number"],
     ):
         raise ValueError("stock round requires its matching active task")
-    root = Path(path).parent
+    root = task_root = Path(path).parent
+    if revise_opening_valuation:
+        root, spec = opening_valuation_revision(root, spec, ledger)
+    elif spec_file.resolve().parent.parent == (task_root / "revisions").resolve():
+        root = spec_file.resolve().parent
     for ref in spec["contracts"]:
         verify_ref(ref, ledger.workspace)
     if spec["proposal_ref"] not in spec["contracts"]:
@@ -462,6 +505,9 @@ def run(spec_file):
         packet = inputs.resolve(spec["packet"])
         obj = inputs.service.stage_object(packet, spec["packet"]["sha256"])
         inputs.service.register_objects([obj])
+        for key in SUPPLEMENTS:
+            if key in spec and inputs.pin(inputs.resolve(spec[key])) != spec[key]:
+                raise ValueError("Frozen stock supplement differs: " + key)
         studies, counts = measured(
             root, "prepare_stock_studies", prepare_batch, client, inputs, spec, protocol
         )
@@ -484,7 +530,7 @@ def run(spec_file):
         grades = measured(root, "diagnostics", diagnostics, root, view, results, inputs, client)
         immutable(root / "diagnostics.json", grades)
         measured(root, "write_report", write_report, root, view, results, grades, report)
-        measured(root, "central_collect", collect, root, studies)
+        measured(root, "central_collect", collect, root, studies, task_root=task_root)
         # Freeze the pre-closeout timing with the report. The central receipt owns final_timing.
         timing = report / "stage-timing.json"
         if not timing.exists():
@@ -515,4 +561,6 @@ def run(spec_file):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("frozen_spec", type=Path)
-    print(run(parser.parse_args().frozen_spec))
+    parser.add_argument("--revise-opening-valuation", action="store_true")
+    args = parser.parse_args()
+    print(run(args.frozen_spec, revise_opening_valuation=args.revise_opening_valuation))

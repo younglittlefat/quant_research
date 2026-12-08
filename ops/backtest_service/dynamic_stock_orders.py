@@ -1,8 +1,11 @@
 """Re-form stock targets from the frozen full source before native account sizing."""
 
+from contextlib import ExitStack
 import inspect
 import subprocess
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from zipfile import ZipFile
 
 from quant_research.adapters.order_timing import stage
 from quant_research_backtest_service.protocol import parse_json, require
@@ -14,6 +17,24 @@ from quant_research_signal_runtime import (
 from .admit_research_orders import immutable
 from quant_research.core.experiment import canonical_hash
 from .formed_research_orders import AXES, study_matrix
+
+
+SUPPLEMENTS = ("action_adjudications_ref", "halt_adjudications_ref")
+
+
+def supplement_packs(market, resolve, source_hashes):
+    from hashlib import sha256
+
+    packs = {}
+    for key in SUPPLEMENTS:
+        if key in market:
+            ref = market[key]
+            path = resolve(ref)
+            data = path.read_bytes()
+            require(ref == {"bytes": len(data), "sha256": sha256(data).hexdigest()}, "stock_supplement_differs")
+            packs[key.removesuffix("_ref")] = parse_json(data)
+            source_hashes[path] = ref["sha256"]
+    return packs
 
 
 def program_identity():
@@ -50,6 +71,50 @@ def target_rows(grid):
     return rows
 
 
+def blind_ledger_check(binary, source, market, rules, dates, parent, *, rebuild_membership=False):
+    """Compare five normal accounts from cash, using the served executable and full source."""
+    results = {}
+    with signals.verified_packet(source, market["packet"]) as packet, TemporaryDirectory(dir=parent) as scratch:
+        for world in ("normal", "u6", "u7"):
+            folder = Path(scratch) / world
+            folder.mkdir()
+            packed = folder / "market.zip"
+            shared, grids, projected = signals.prepare_cohort(
+                packet, market["packet"], packed, start=dates[0], end=dates[-1],
+                roles=rules, face_values=market["face_values"], world=world,
+                rebuild_membership=rebuild_membership and world != "normal",
+            )
+            bindings = [
+                execution.account_binding(shared, "normal", target_rows(grids[r]), projected[0], projected[-1], rules[r]["slots"])
+                for r in rules
+            ]
+            batch = folder / "bindings.json"
+            immutable(batch, bindings)
+            raw = parse_json(subprocess.check_output([
+                binary, "inspect-stock-trend-batch", packed, batch, execution.file_reference(batch)["sha256"]
+            ]))
+            with ZipFile(packed) as archive:
+                metadata = parse_json(archive.read("metadata.json"))
+            ids = {s: i["ledger_id"] for s, i in zip(metadata["codes"], metadata["instruments"], strict=True)}
+            days = dict(zip(projected, dates, strict=True))
+            normalized = {}
+            for role, orders, book in zip(rules, raw["orders"], raw["books"], strict=True):
+                wire = [dict(o, trade_date=days[o["trade_date"]], ts_code=ids[o["ts_code"]]) for o in orders]
+                fills = [(days[o["trade_date"]], ids[o["ts_code"]], o["requested_quantity"],
+                          o["fill_quantity"], o["execution_price"], o["cash_after"], o["status"]) for o in book["orders"]]
+                cash = [(days[e["trade_date"]], e["cash_cny"]) for e in book["daily_equity"]]
+                positions = sorted((days[p["trade_date"]], ids[p["ts_code"]], p["position_after"])
+                                   for p in book["positions"])
+                normalized[role] = dict(orders=len(wire), position_rows=len(positions), cash_rows=len(cash),
+                                        sha256=canonical_hash([wire, fills, cash, positions]))
+            if world != "normal":
+                require(normalized == results["normal"], "stock_blind_account_differs_" + world)
+            results[world] = normalized
+    require(any(r["orders"] and r["position_rows"] for r in results["normal"].values()),
+            "stock_blind_account_inactive")
+    return dict(start=dates[0], end=dates[-1], scenario="normal", worlds=results)
+
+
 def form_stock_study(study, strategy, matrix, source_file, resolve, files, target, output, binary, timer):
     roles = strategy["roles"]
     functions = signals.stock_functions(roles)
@@ -70,6 +135,10 @@ def form_stock_study(study, strategy, matrix, source_file, resolve, files, targe
     )
     market = parse_json(resolve(study["market_ref"]).read_bytes())
     protocol = parse_json(resolve(strategy["protocol_ref"]).read_bytes())
+    require(all(protocol.get(k) == market.get(k) for k in SUPPLEMENTS), "stock_supplement_protocol_differs")
+    source_hashes = {}
+    packs = supplement_packs(market, resolve, source_hashes)
+    files.update(source_hashes)
     if functions or any("function" in rule for rule in protocol.get("roles", {}).values()):
         cohort = source["cohort"]
         require(
@@ -86,22 +155,32 @@ def form_stock_study(study, strategy, matrix, source_file, resolve, files, targe
     declared = parse_json(resolve(study["formation_ref"]).read_bytes())
     output.mkdir(parents=True, exist_ok=False)
     packed = output / "stock-market.zip"
-    with stage(timer, "order_signals"):
-        shared, grids, dates = signals.prepare_cohort(
-            resolve(market["packet"]),
-            market["packet"],
-            packed,
-            start=market["start"],
-            end=market["end"],
-            roles=roles,
-            face_values=market["face_values"],
-            workers=2,
-            excluded_symbol=market.get("excluded_symbol"),
+    with ExitStack() as sources:
+        with stage(timer, "order_signals"):
+            packet = sources.enter_context(signals.verified_packet(resolve(market["packet"]), market["packet"], **packs))
+            shared, grids, dates = signals.prepare_cohort(
+                packet,
+                market["packet"],
+                packed,
+                start=market["start"],
+                end=market["end"],
+                roles=roles,
+                face_values=market["face_values"],
+                workers=2,
+                excluded_symbol=market.get("excluded_symbol"),
+            )
+        require(
+            parse_json(resolve(declared["targets"]).read_bytes()) == grids and dates == market["sessions"],
+            "stock_formed_targets_differ",
         )
-    require(
-        parse_json(resolve(declared["targets"]).read_bytes()) == grids and dates == market["sessions"],
-        "stock_formed_targets_differ",
-    )
+        blind_check = {}
+        if protocol.get("blind_ledger_cohort") == source["cohort"] and not protocol.get("supplement"):
+            with stage(timer, "stock_blind_ledgers"):
+                blind_check["blind_ledger_check"] = blind_ledger_check(
+                    binary, packet, market, {r: roles[r] for r in strategy["candidate_roles"]},
+                    dates[:42], output, rebuild_membership=protocol.get("full_physical_prefixes", False),
+                )
+
     passive = source.get("passive_reference")
     if passive:
         require(
@@ -127,8 +206,7 @@ def form_stock_study(study, strategy, matrix, source_file, resolve, files, targe
             )
         )
     files.add(packed)
-
-    source_hashes = {Path(inspect.getfile(fn)): roles[r]["source_sha256"] for r, fn in functions.items()}
+    source_hashes.update({Path(inspect.getfile(fn)): roles[r]["source_sha256"] for r, fn in functions.items()})
     files.update(source_hashes)
     for module in (signals, execution):
         files.add(Path(module.__file__))
@@ -189,6 +267,7 @@ def form_stock_study(study, strategy, matrix, source_file, resolve, files, targe
                 definition_ref=study["strategy_ref"],
                 runtime_ref=study["market_ref"],
                 shared_market_ref=shared,
+                **blind_check,
             ),
             order_formation_build=execution.file_reference(binary)["sha256"],
         ),
@@ -280,7 +359,7 @@ def prepare_batch(client, inputs, spec, protocol_ref):
     )
     spec = dict(spec, roles=role_rules(spec))
     functions = signals.stock_functions(spec["roles"])
-    audit_round = bool(functions) or "signals" in spec
+    audit_round = bool(functions) or "signals" in spec or bool(spec.get("full_physical_prefixes"))
 
     for role, fn in functions.items():
         ref = inputs.pin(Path(inspect.getfile(fn)))
@@ -298,9 +377,12 @@ def prepare_batch(client, inputs, spec, protocol_ref):
         ),
     )
     studies, counts = {}, {}
-    with signals.verified_packet(packet, packet_ref) as archive:
+    packs = supplement_packs(spec, inputs.resolve, {})
+    with signals.verified_packet(packet, packet_ref, **packs) as archive:
         for cohort, (first, last) in spec["periods"].items():
             prefixes, theory, factor_trace = {}, {}, {}
+            physical = bool(spec.get("full_physical_prefixes") and not spec.get("supplement"))
+            cutoff_factors = {} if physical else None
             _, grids, dates = measured(
                 inputs.root.parent,
                 "formation/" + cohort + "/normal",
@@ -317,7 +399,7 @@ def prepare_batch(client, inputs, spec, protocol_ref):
                 prefix_days=spec.get("prefix_days", {}).get(cohort, "all") if audit_round else (),
                 audit=prefixes,
                 theory=theory if audit_round else None,
-                factor_trace=factor_trace,
+                factor_trace=factor_trace, cutoff_factors=cutoff_factors,
             )
             if audit_round:
                 for world in ("prefix", "u6", "u7"):
@@ -335,10 +417,13 @@ def prepare_batch(client, inputs, spec, protocol_ref):
                         face_values=spec["face_values"],
                         workers=2,
                         world=world,
+                        rebuild_membership=bool(spec.get("full_physical_prefixes")) and world in ("u6", "u7"),
                         excluded_symbol=spec.get("excluded_symbol"),
-                        prefix_days=spec.get("prefix_days", {}).get(cohort, "all"),
+                        prefix_days="all" if physical else spec.get("prefix_days", {}).get(cohort, "all"),
                         audit=prefixes if world == "prefix" else None,
                         factor_trace=transformed_factor,
+                        physical_targets=grids if physical and world == "prefix" else None,
+                        expected_factors=cutoff_factors if physical and world == "prefix" else None,
                     )
                     if other != grids or calendar != dates or transformed_factor != factor_trace:
                         raise ValueError(f"{cohort} stock targets differ in {world}")
@@ -346,6 +431,23 @@ def prepare_batch(client, inputs, spec, protocol_ref):
                 immutable(inputs.root / (cohort + "-prefixes.json"), prefixes)
                 immutable(inputs.root / (cohort + "-theory.json"), theory)
                 immutable(inputs.root / (cohort + "-factor.json"), factor_trace)
+                if physical and cutoff_factors:
+                    cutoffs = sorted(cutoff_factors)
+                    # Restart through the first complete cadence of the slowest
+                    # role, exercising prior-seat progression for every role.
+                    slow_step = max(rule["step"] for rule in spec["roles"].values())
+                    cutoff = dates[slow_step] if slow_step < len(dates) - 1 else cutoffs[-1]
+                    factor = {}
+                    _, truncated, _ = signals.prepare_cohort(
+                        archive, packet_ref, None, start=first, end=cutoff, roles=spec["roles"],
+                        face_values=spec["face_values"], workers=2, world="prefix", terminal_formation=True,
+                        excluded_symbol=spec.get("excluded_symbol"), factor_trace=factor,
+                    )
+                    for role, grid in grids.items():
+                        require(truncated[role] == {d: w for d, w in grid.items() if d <= cutoff},
+                                "stock_truncated_targets_differ_" + cutoff)
+                    require(not functions or factor["sha256"] == cutoff_factors[cutoff],
+                            "stock_truncated_factor_differs_" + cutoff)
             market = inputs.save(
                 cohort + "-market",
                 dict(
@@ -353,6 +455,7 @@ def prepare_batch(client, inputs, spec, protocol_ref):
                     end=last,
                     sessions=dates,
                     packet=packet_ref,
+                    **{k: spec[k] for k in SUPPLEMENTS if k in spec},
                     face_values=spec["face_values"],
                     **({"excluded_symbol": spec["excluded_symbol"]} if spec.get("excluded_symbol") else {}),
                 ),

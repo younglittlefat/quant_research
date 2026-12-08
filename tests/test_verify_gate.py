@@ -95,7 +95,7 @@ def test_full_release_stages(checkout):
     assert set(args.split()[3:]) == {
         f"tests/test_{name}.py" for name in FAST | {"four_lane_order_regression", "submit_orders_client"}} | {
             "tests/engineering/test_dynamic_etf_performance_regressions.py", "tests/engineering/test_dynamic_stock_engine.py",
-            "tests/engineering/test_dynamic_stock_round.py"}
+            "tests/engineering/test_dynamic_stock_round.py", "tests/engineering/test_dynamic_stock_leaders.py"}
     assert "cargo args test --offline --locked --manifest-path rust/backtest-service/Cargo.toml\n" in result.stdout
 
 

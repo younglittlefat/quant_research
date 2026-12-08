@@ -2101,7 +2101,8 @@ fn replay_account<'a>(
             }
             let delivered = delivered as i64;
             let remainder = (expected - delivered as f64).max(0.0);
-            if mixed && remainder > 1e-9 {
+            // Only the stock trend shared-market contract admits the integer lower bound.
+            if mixed && input.trend_market.is_none() && remainder > 1e-9 {
                 return Err(invalid(format!(
                     "Fractional bonus entitlement has no verified investor treatment: {}",
                     terms.source.event_id
@@ -2297,13 +2298,22 @@ fn replay_account<'a>(
                 Some(-old)
             } else if !input.opening_clock.legacy() {
                 let cash_only = request.invest_cash;
-                PreOpenView {
+                let requested = PreOpenView {
                     pre_close: quote.pre_close,
                     allocation: if cash_only { (cash - reserve - cents_value(tax_book.payable)).max(0.0) }
                         else { investable * request.weight.unwrap() },
                     held: if cash_only { 0 } else { old },
                     units,
-                }.target_delta(costs, day, market.stocks[code])?
+                }.target_delta(costs, day, market.stocks[code])?;
+                let blocked = input.trend_market.as_ref().zip(formation).is_some_and(|(m, t)| {
+                    let q = m.quotes[t][code];
+                    match m.limit_status[t][code] {
+                        1 => !q.close.zip(q.up_limit).is_some_and(|(close, upper)| close < upper),
+                        2 => false,
+                        _ => true,
+                    }
+                });
+                requested.map(|delta| if blocked { delta.min(0) } else { delta })
             } else if let Some(price) = quote.open.filter(|price| positive(*price)) {
                 if request.invest_cash {
                     Some(0)

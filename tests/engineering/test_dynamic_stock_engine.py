@@ -134,6 +134,23 @@ def test_directional_limits_and_missing_evidence(tmp_path, offset):
     assert len(pos.loc[(pos.trade_date == days[2]) & (pos.ts_code == "B")]) == 1
 
 
+@pytest.mark.parametrize("status", [0, 1])
+def test_limit_up_carry_cannot_reopen_unfilled_seat(tmp_path, status):
+    days = ["2024-01-02", "2024-01-03", "2024-01-04"]
+    q = prices(3, 2)
+    q["close"][1, 0] = q["open"][1, 0] = q["high"][1, 0] = 12.
+    q["pre_close"][2, 0] = 12.
+    q["limit_status"][1, 0] = status
+    grid = {0: {"A": 0.2}, 1: {"A": 0.2, "B": 0.2}}
+    fixture(tmp_path, days, ["A", "B"], lambda a, b: q[:, a:b], [("normal", grid, 2)])
+    run(tmp_path, 1)
+    orders = table(tmp_path, "orders")
+    a = orders.loc[orders.ts_code.eq("A")]
+    assert a.requested_quantity.tolist()[0] > 0
+    assert a.requested_quantity.tolist()[1] == 0 and a.fill_quantity.eq(0).all()
+    assert orders.loc[orders.ts_code.eq("B"), "fill_quantity"].item() > 0
+
+
 def test_anonymous_mixed_lot_and_empty_seat(tmp_path):
     days = pd.bdate_range("2024-01-02", periods=4).strftime("%Y-%m-%d").tolist()
     q = prices(4, 5)
@@ -253,6 +270,26 @@ def test_corporate_postings_lock_and_delisting(tmp_path):
     )
     wealth = summary["fixture", "normal"][0]["C9"]["wealth"]
     assert wealth["taxes"] == 234.0 and wealth["direct_stock_dividend"] == 1170.0
+
+
+@pytest.mark.parametrize("symbol,ledger_id,weight,record,ratio,delivered", [
+    ("300601.SZ", 1, 0.0105, 100, 0.4974568, 49),
+    ("688766.SH", 2, 0.02025, 201, 0.4, 80),
+])
+def test_trend_fractional_bonus_ledger(tmp_path, symbol, ledger_id, weight, record, ratio, delivered):
+    days = pd.bdate_range("2024-02-01", periods=5).strftime("%Y-%m-%d").tolist()
+    q = prices(len(days), 1)
+    event = dict(event_id="bonus", ts_code=symbol, record_date=days[2], ex_date=days[3],
+                 pay_date=days[4], pay_session=days[4], share_available_date=days[4],
+                 cash_per_share=0, share_ratio=ratio, taxable_bonus_per_share=0,
+                 source_ref="fixture exchange notice")
+    fixture(tmp_path, days, [symbol], lambda a, b: q[:, a:b],
+            [("normal", {0: {symbol: weight}}, 1)], ids=[ledger_id], actions=[event])
+    run(tmp_path, 1)
+    actions = table(tmp_path, "corporate_actions")
+    row, = actions[actions.phase == "ex_entitlement"].itertuples()
+    assert (row.entitled_quantity, row.shares) == (record, delivered)
+    assert row.fractional_share_lower_bound_loss == record * ratio - delivered
 
 
 def test_stock_shared_market_p11(tmp_path):
@@ -402,6 +439,7 @@ def test_stock_source_prefix_blindness_and_formed_admission(tmp_path):
 
 
 def check_formed_admission(tmp_path, registered=None):
+    from zipfile import ZipFile
     from hashlib import sha256
     from quant_research_backtest_service.protocol import canonical_bytes
     from quant_research_signal_runtime.dynamic_stock_execution import file_reference
@@ -483,15 +521,28 @@ def check_formed_admission(tmp_path, registered=None):
     def local(ref):
         return dict(path=str(object_path(ref)), sha256=ref["sha256"])
 
-    formula = "|candidate | engineering momentum |"
+    formula = "| **candidate**，engineering momentum |" if registered else "|candidate | engineering momentum |"
     proposal = local(put(formula.encode()))
+    supplements = {}
+    if registered:
+        with ZipFile(packet) as source_zip:
+            member = "implemented_dividends.parquet"
+            digest = sha256(source_zip.read(member)).hexdigest()
+        supplements = dict(
+            action_adjudications_ref=pin(dict(schema="qr-stock-action-adjudications-v1",
+                source_sha256=packet_ref["sha256"], source_member=member, source_member_sha256=digest,
+                action_adjudications=[])),
+            halt_adjudications_ref=pin(dict(schema="qr-stock-halt-adjudications-v1",
+                source_sha256=packet_ref["sha256"], halt_intervals=[])),
+        )
     protocol = pin(
         dict(
             task_id="engineering-stock",
             round_number=1,
             source_sha256=packet_ref["sha256"],
             contracts=[proposal], roles=roles, controls={"candidate":["control"]},
-            packet=packet_ref, periods={"engineering":[dates[0],dates[-1]]}, face_values={},
+            signals={"candidate": {"formula": formula}},
+            packet=packet_ref, periods={"engineering":[dates[0],dates[-1]]}, face_values={}, **supplements,
             **groups,
         )
     )
@@ -503,7 +554,7 @@ def check_formed_admission(tmp_path, registered=None):
         controls={"candidate": ["control"]},
         **groups,
     )
-    market = pin(dict(start=dates[0], end=dates[-1], packet=packet_ref, sessions=dates, face_values={}))
+    market = pin(dict(start=dates[0], end=dates[-1], packet=packet_ref, sessions=dates, face_values={}, **supplements))
     contract = "trend_stock_round_v1"
     source = dict(
         schema=contract,
@@ -530,9 +581,20 @@ def check_formed_admission(tmp_path, registered=None):
     )
     frozen = object_path(pin(study))
     output = tmp_path / "formation"
+    files = {frozen}
     result, proof, cutoff, rows = form_stock_study(
-        study, strategy, matrix, frozen, object_path, {frozen}, Store(), output, exe, None
+        study, strategy, matrix, frozen, object_path, files, Store(), output, exe, None
     )
+    assert all(object_path(ref) in files for ref in supplements.values())
+    if registered:
+        altered = json.loads(object_path(market).read_bytes())
+        altered.pop("halt_adjudications_ref")
+        other_ref = pin(altered)
+        bad = dict(study, market_ref=other_ref, source_execution=dict(source, runtime_ref=other_ref))
+        with pytest.raises(Exception, match="stock_supplement_protocol_differs"):
+            form_stock_study(bad, strategy, matrix, object_path(pin(bad)), object_path, set(),
+                             Store(), tmp_path / "bad-supplement", exe, None)
+
     release = tmp_path / "release"
     release.mkdir()
     (release / "installation.json").write_bytes(

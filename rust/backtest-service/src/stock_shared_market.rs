@@ -226,6 +226,7 @@ pub(crate) fn form_batch(
     packet: &std::path::Path,
     manifest: &std::path::Path,
     digest: &str,
+    inspect_books: bool,
 ) -> Result<()> {
     let raw = std::fs::read(crate::checked_file(manifest)?).map_err(|_| invalid())?;
     if wire::sha256(&raw) != digest {
@@ -234,17 +235,26 @@ pub(crate) fn form_batch(
     let bindings: Vec<Value> = serde_json::from_slice(&raw).map_err(|_| invalid())?;
     let mut cache = Cache::default();
     let mut orders = Vec::new();
+    let mut books = Vec::new();
     for binding in bindings {
         let input = cache.bind(&binding, |_| {
             std::fs::read(crate::checked_file(packet)?).map_err(|_| invalid())
         })?;
-        orders.push(
-            crate::stock_cash_account::form_orders(&input).map_err(|err| {
+        let formed = crate::stock_cash_account::form_orders(&input).map_err(|err| {
                 eprintln!("Stock trend formation: {err}");
                 invalid()
-            })?,
-        );
+            })?;
+        if inspect_books {
+            let book = crate::stock_cash_account::replay_formed_orders(&input, &formed)
+                .map_err(|err| { eprintln!("Blind-world ledger: {err}"); invalid() })?;
+            books.push(serde_json::to_value(book).map_err(|_| invalid())?);
+        }
+        orders.push(formed);
     }
-    println!("{}", serde_json::to_string(&orders).map_err(|_| invalid())?);
+    if inspect_books {
+        println!("{}", json!({"orders":orders,"books":books}));
+    } else {
+        println!("{}", serde_json::to_string(&orders).map_err(|_| invalid())?);
+    }
     Ok(())
 }

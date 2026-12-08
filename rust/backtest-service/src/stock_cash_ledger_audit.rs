@@ -763,7 +763,7 @@ fn verify_post(
             "share entitlement fractional remainder",
             row.num("fractional_share_lower_bound_loss")?,
             remainder,
-            RATE,
+            if market.input.trend_market.is_some() { 0.0 } else { RATE },
         )?;
     }
     if let Some(after) = expected.after {
@@ -909,7 +909,7 @@ fn corporate<'a>(
         }
         let bonus = (exact + 1e-9).floor() as i64;
         let fractional = (exact - bonus as f64).max(0.0);
-        if market.input.dividend_income && fractional > 1e-9 {
+        if market.input.dividend_income && market.input.trend_market.is_none() && fractional > 1e-9 {
             return Err(source(id));
         }
         let listing = if bonus > 0 {
@@ -2024,6 +2024,13 @@ fn sizing_plan(
         } else {
             None
         };
+        let delta = if let Some(m) = market.input.trend_market.as_ref().filter(|_| !market.input.opening_clock.legacy()) {
+            let t = index - market.input.delay;
+            let q = m.quotes[t][code];
+            let can_add = m.limit_status[t][code] == 2 || (m.limit_status[t][code] == 1
+                && q.close.zip(q.up_limit).is_some_and(|(price, limit)| price < limit));
+            delta.map(|quantity| if can_add { quantity } else { quantity.min(0) })
+        } else { delta };
         intents.push(SizedIntent {
             code,
             weight: target.weight,
@@ -3335,6 +3342,60 @@ mod explicit_order_tests {
         input["stocks"] = input["codes"].clone();
         input["quotes"] = json!(vec![json!([quote(10.0),quote(second_price)]);4]);
         input
+    }
+
+    #[test]
+    fn ordinary_dividend_ledger_rejects_fractional_bonus() {
+        let mut account = two_stock_account(10.);
+        account["dividend_income"] = json!(true);
+        account["actions"] = json!([{"event_id":"fraction","ts_code":"600000.SH",
+            "record_date":"2024-01-03","ex_date":"2024-01-04","pay_date":"2024-01-05",
+            "pay_session":"2024-01-05","share_available_date":"2024-01-05","cash_per_share":0,
+            "share_ratio":0.4974568,"taxable_bonus_per_share":0}]);
+        account["targets"] = json!([{"formation_date":"2024-01-02","ts_code":"600000.SH","target_weight":0.25}]);
+        let input: Input = serde_json::from_value(account).unwrap();
+        let error = stock_cash_account::form_orders(&input).unwrap_err();
+        assert!(error.to_string().contains("Fractional bonus entitlement"), "{error}");
+    }
+
+    #[test]
+    fn trend_formation_close_limit_caps_held_and_unfilled_seats() {
+        use stock_cash_account::{StockInstrument, StockTrendMarket};
+        for (opening, next_weight) in [(12., 0.2), (10., 0.5), (10., 0.05)] {
+            let mut raw = two_stock_account(10.);
+            raw["opening_clock"] = json!("pre_open_v2");
+            raw["initial_cash"] = json!(100000);
+            raw["targets"] = json!([
+                {"formation_date":"2024-01-02","ts_code":"600000.SH","target_weight":0.2},
+                {"formation_date":"2024-01-03","ts_code":"600000.SH","target_weight":next_weight},
+                {"formation_date":"2024-01-03","ts_code":"600001.SH","target_weight":0.2}
+            ]);
+            for day in raw["quotes"].as_array_mut().unwrap() {
+                day[0]["adv20"] = json!(1e9);
+            }
+            raw["quotes"][1][0]["open"] = json!(opening);
+            raw["quotes"][1][0]["close"] = json!(12.);
+            raw["quotes"][1][0]["up_limit"] = json!(12.);
+            raw["quotes"][2][0]["pre_close"] = json!(12.);
+            let mut input: Input = serde_json::from_value(raw).unwrap();
+            let instruments: Vec<StockInstrument> = (0..2).map(|i| serde_json::from_value(json!({
+                "exchange":"SSE", "board_lot_rule":"main", "face_value":1., "ledger_id":i
+            })).unwrap()).collect();
+            input.trend_market = Some(std::sync::Arc::new(StockTrendMarket {
+                instruments, quotes:input.quotes.clone(), actions:vec![], issues:vec![], delisted:BTreeMap::new(),
+                limit_status:vec![vec![1;2];4], halt_status:vec![vec![0;2];4],
+            }));
+            let orders = stock_cash_account::form_orders(&input).unwrap();
+            let book = stock_cash_account::replay_formed_orders(&input, &orders).unwrap();
+            let rows = serde_json::to_value(&book).unwrap();
+            let order = rows["orders"].as_array().unwrap().iter().find(|o|
+                o["trade_date"] == "2024-01-04" && o["ts_code"] == "600000.SH").unwrap();
+            let qty = order["requested_quantity"].as_i64().unwrap();
+            if next_weight < 0.2 { assert!(qty < 0); } else { assert_eq!(qty, 0); }
+            let mut files = stock_cash_tables::encode_book(&book,true).unwrap();
+            audit_tables(&input,files.len(),|name| checked_parquet_rows(name,
+                Bytes::from(files.remove(name).unwrap()),None),&|_,_,_|false,None).unwrap();
+        }
     }
 
     #[test]

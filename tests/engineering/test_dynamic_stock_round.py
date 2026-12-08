@@ -14,6 +14,7 @@ from quant_research_signal_runtime.dynamic_stock_execution import file_reference
 from quant_research_signal_runtime.dynamic_stock_round import (
     FractionalPassive,
     SignalWindow,
+    _opening_status,
     prepare_cohort,
 )
 from test_dynamic_stock_engine import check_formed_admission, source_fixture
@@ -215,10 +216,11 @@ def test_fractional_equal_at_next_open_and_missing_mark():
 
     def session(day, opening, closing):
         frame = pd.DataFrame(
-            dict(open=opening, close=closing, adj_factor=1.0, listed=True, suspend_state="no_event"),
+            dict(open=opening, close=closing, adj_factor=1.0, listed=True, suspend_state="no_event",
+                 limit_state="native", up_limit=30, down_limit=5),
             index=["a", "b"],
         )
-        index.session(day, frame)
+        index.session(day, frame, pd.Series(0, index=frame.index))
 
     session("01", [10, 20], [10, 20])
     index.pending = {"a": 0.5, "b": 0.5}
@@ -226,6 +228,96 @@ def test_fractional_equal_at_next_open_and_missing_mark():
     assert index.nav == pytest.approx(1.15)
     session("03", [22, 24], [np.nan, 24])
     assert index.problem.startswith("03")
+
+
+def test_fractional_directional_limits_and_locked_sale():
+    index = FractionalPassive(["a", "b"])
+    frame = pd.DataFrame(dict(open=[10., 10.], close=10., adj_factor=1., listed=True,
+                              suspend_state="no_event", limit_state="native",
+                              up_limit=[12., 10.], down_limit=8.), index=["a", "b"])
+    index.pending = {"a": 0.5, "b": 0.5}
+    index.session("01", frame, pd.Series(0, index=frame.index))
+    assert list(index.units) == [0.05, 0.] and index.cash == 0.5
+    frame["open"] = [8., 10.]
+    frame["up_limit"] = 12.
+    index.pending = {"b": 1.}
+    index.session("02", frame, pd.Series(0, index=frame.index))
+    assert list(index.units) == pytest.approx([0.05, 0.05])
+    assert index.cash == pytest.approx(0)
+
+
+@pytest.mark.parametrize("timing, executable", [
+    ("13:00-15:00", True), ("09:30-10:00,14:06-14:55", False),
+    ("09:31-10:00", True), ("unknown", False), ("13:00-15:00,?", False), ("", False),
+])
+def test_600747_opening_auction_from_raw_day(timing, executable):
+    symbol = "600747.SH"
+    raw = BytesIO()
+    with ZipFile(raw, "w") as archive:
+        archive.writestr("pages.json", json.dumps([{"api": "suspend_d", "member": "suspend_d-4.json"}]))
+        archive.writestr("suspend_d-4.json", json.dumps({"data": {
+            "fields": ["ts_code", "trade_date", "suspend_timing", "suspend_type"],
+            "items": [[symbol, "20150203", timing, "S"]],
+        }}))
+    frame = pd.DataFrame(dict(open=6.25, close=6.50, adj_factor=1., listed=True,
+                              suspend_state="timed_halt" if timing else "uncertain_halt",
+                              limit_state="native", up_limit=6.88, down_limit=5.63), index=[symbol])
+    status = _opening_status(frame.suspend_state, "2015-02-03",
+                             {"raw/days/20150203.zip": raw.getvalue()}.__getitem__, {symbol: symbol})
+    assert (status.at[symbol] == 0) == executable
+    index = FractionalPassive([symbol])
+    index.pending = {symbol: 1.0}
+    index.session("2015-02-03", frame, status)
+    assert index.units.at[symbol] == pytest.approx(1 / 6.25 if executable else 0)
+    assert index.cash == pytest.approx(0 if executable else 1)
+
+
+@pytest.mark.parametrize("halt", ["timed_halt", "uncertain_halt"])
+@pytest.mark.parametrize("factor", [1.0, 2.0])
+def test_600785_locked_open_is_independent_of_afternoon_first_print(halt, factor):
+    symbol = "600785.SH"
+    names = [symbol, "other"]
+
+    def replay(afternoon):
+        index = FractionalPassive(names)
+        index.units.at[symbol] = 1.0
+        index.cash = 50.0
+        index.mark.at[symbol] = 26.55
+        index.pending = {"other": 0.5}
+        frame = pd.DataFrame(dict(open=[afternoon, 10.], close=[30., 10.],
+                                  pre_close=[26.55 / factor, 10.], adj_factor=[factor, 1.],
+                                  listed=True, suspend_state=[halt, "no_event"],
+                                  limit_state="native", up_limit=40., down_limit=5.), index=names)
+        index.session("2015-09-15", frame, pd.Series([1, 0], index=names))
+        assert index.problem is None
+        assert index.nav == pytest.approx(50. + 30. * factor)
+        return index.units.at["other"].hex()
+
+    assert replay(29.21) == replay(26.55) == ((50. + 26.55) * 0.5 / 10.).hex()
+
+
+def test_fractional_full_halt_and_effective_delisting():
+    index = FractionalPassive(["locked", "other"])
+    index.units.at["locked"] = 1.
+    index.cash = 50.
+    frame = pd.DataFrame(dict(open=[np.nan, 10.], close=[np.nan, 10.],
+                              pre_close=[13.275, 10.], adj_factor=[2., 1.],
+                              listed=True, suspend_state=["full_day", "no_event"],
+                              limit_state="native", up_limit=40., down_limit=5.), index=index.units.index)
+    status = pd.Series([2, 0], index=frame.index)
+    index.session("01", frame, status)
+    assert index.nav == 76.55 and index.problem is None
+    index.pending = {"other": 1.}
+    frame.loc["locked", "listed"] = False
+    index.session("02", frame, status, ["locked"])
+    assert list(index.units) == [0., 5.] and index.nav == 50.
+    assert index.delisting_marks == [("02", "locked")]
+
+    missing = FractionalPassive(frame.index)
+    missing.units.at["locked"] = 1.
+    frame.loc["locked", ["pre_close", "listed"]] = [np.nan, True]
+    missing.session("01", frame, status)
+    assert missing.problem == "01: missing held closing mark"
 
 
 def test_full_width_window_peak():
@@ -282,6 +374,9 @@ def test_registered_worlds_native_orders_and_all_eight_books(tmp_path, rules):
     path = tmp_path / "stock-source.zip"
     ref = stock_source(path, dates)
     exe = binary.__wrapped__()
+    from ops.backtest_service.dynamic_stock_orders import blind_ledger_check
+    proof = blind_ledger_check(exe, path, {"packet": ref, "face_values": {}}, rules, dates[20:], tmp_path)
+    assert proof["worlds"]["normal"] == proof["worlds"]["u7"]
     results = {}
     for world in ("normal", "u6", "u7"):
         folder = tmp_path / world
@@ -424,6 +519,10 @@ def test_batch_freeze_reselects_factor_for_exclusion(tmp_path, rules):
     assert full["sessions"] == omit["sessions"] and full["sha256"] != omit["sha256"]
     assert base["candidate"][dates[20]] == {"C.SH": 1.0}
     assert all("C.SH" not in weights for grid in excluded.values() for weights in grid.values())
+    for maturity in (90, 110):
+        maturity_roles = {r: dict(rule, listing_sessions=maturity) for r, rule in spec["roles"].items()}
+        _, maturity_grids = freeze(str(maturity), {"roles": maturity_roles})
+        assert set(maturity_grids) == set(base)
     _, intervention = freeze(
         "loo",
         {
@@ -688,3 +787,209 @@ def test_supplement_retains_full_excluded_world_and_reuses_unchanged_bases(tmp_p
         else:
             assert set(frozen["roles"]) == {"r", "p", "full"}
             assert frozen["passive_references"][cohort]["run_id"] == parent["run_id"]
+
+def replace_members(path, updates):
+    with ZipFile(path) as archive:
+        members = {n: archive.read(n) for n in archive.namelist() if n != "member_hashes.json"}
+    members.update(updates)
+    inventory = {n: dict(bytes=len(b), sha256=sha256(b).hexdigest()) for n, b in members.items()}
+    with ZipFile(path, "w") as archive:
+        for name, data in members.items():
+            archive.writestr(name, data)
+        archive.writestr("member_hashes.json", json.dumps(inventory))
+    return file_reference(path), inventory
+
+
+@pytest.mark.parametrize("status,effect,error", [
+    ("resolved", "replace_source_rows_once", None),
+    ("resolved", "no_holder_entitlement", None),
+    ("void_duplicate", "suppress_source_rows", None),
+    ("unresolved", "block_if_exposed", "unresolved_adjudicated_corporate_action"),
+    ("resolved", "credit_existing_share_transfer_once", "unsupported_existing_share_transfer_if_exposed"),
+])
+def test_adjudicated_overlapping_dividends(tmp_path, status, effect, error):
+    from quant_research_signal_runtime.dynamic_stock_round import verified_packet, _actions
+
+    path = tmp_path / "source.zip"
+    days = ["2017-07-07", "2017-07-10"]
+    symbol = "601088.SH"
+    source_fixture(path, days, [symbol])
+    key = dict(entity_id=symbol, record_date="20170707", ex_date="20170710")
+    table = pd.DataFrame([dict(key, cash_div_tax=cash) for cash in (2.51, 2.97)])
+    member = "implemented_dividends.parquet"
+    ref, inventory = replace_members(path, {member: table.to_parquet(index=False)})
+    entry = dict(entity_id=symbol, known_at="2017-07-03", record_date=days[0], ex_date=days[1],
+                 pay_date=days[1], share_available_date=None, stk_bo_rate=0, stk_co_rate=0,
+                 cash_per_share=2.97 if effect == "replace_source_rows_once" else 0,
+                 action_type="existing_share_transfer", adjudication_status=status, account_effect=effect,
+                 source_key=key, source_rows=[dict(row_index=i) for i in (0, 1)], source_ref="notice")
+    pack = dict(schema="qr-stock-action-adjudications-v1", source_sha256=ref["sha256"],
+                source_member=member, source_member_sha256=inventory[member]["sha256"], action_adjudications=[entry])
+
+    def apply():
+        with verified_packet(path, ref, action_adjudications=pack) as packet:
+            return _actions(packet.dividends, [symbol], days, {}, {}, packet.action_entries)
+
+    actions, issues = apply()
+    assert [a["cash_per_share"] for a in actions] == ([2.97] if effect == "replace_source_rows_once" else [])
+    assert [i["error"] for i in issues] == ([error] if error else [])
+    assert all(i["record_date"] == days[0] for i in issues)
+    if error:
+        import subprocess
+        from test_dynamic_etf_performance_regressions import binary
+        from test_dynamic_stock_engine import fixture, prices
+
+        sessions = ["2017-07-05", "2017-07-06", *days]
+        quotes = prices(len(sessions), 1)
+        for label, target in [("exposed", {symbol: 1.0}), ("cash", {})]:
+            folder = tmp_path / label
+            fixture(folder, sessions, [symbol], lambda a, b: quotes[:, a:b],
+                    [("normal", {0: target}, 1)], issues=issues)
+            manifest = folder / "bindings.json"
+            result = subprocess.run([binary.__wrapped__(), "inspect-stock-trend-batch", folder / "market.zip",
+                                     manifest, file_reference(manifest)["sha256"]], capture_output=True)
+            if target:
+                assert result.returncode and error.encode() in result.stderr, result.stderr
+            else:
+                assert result.returncode == 0, result.stderr
+    if effect in ("replace_source_rows_once", "no_holder_entitlement"):
+        entry["known_at"] = days[0]
+        with pytest.raises(ValueError, match="PIT"):
+            apply()
+        entry["known_at"] = "2017-07-03"
+    entry["source_rows"][1]["row_index"] = 2
+    with pytest.raises(ValueError, match="source rows"):
+        apply()
+
+
+def test_halt_overlay_and_world_projections(tmp_path, rules):
+    from quant_research_signal_runtime.dynamic_stock_round import verified_packet
+    from quant_research_signal_runtime.dynamic_stock_execution import ROW
+
+    days = pd.bdate_range("2024-01-02", periods=50).strftime("%Y-%m-%d").tolist()
+    path = tmp_path / "source.zip"
+    stock_source(path, days)
+    month = "market/202401.parquet"
+    with ZipFile(path) as archive:
+        frame = pd.read_parquet(BytesIO(archive.read(month)))
+    symbol = "C.SH"
+    mask = frame.entity_id.eq(symbol) & frame.trade_date.isin([d.replace("-", "") for d in days[18:21]])
+    frame.loc[mask, ["open", "close", "pre_close", "vol", "amount"]] = np.nan
+    frame.loc[mask, "eligible"] = False
+    # One separate single-day halt followed by a stale frozen eligibility mask.
+    other = "A.SZ"
+    day20 = frame.entity_id.eq(other) & frame.trade_date.eq(days[20].replace("-", ""))
+    resume = frame.entity_id.eq(other) & frame.trade_date.eq(days[21].replace("-", ""))
+    frame.loc[day20, ["open", "close", "pre_close", "vol", "amount"]] = np.nan
+    frame.loc[day20 | resume, "eligible"] = False
+    frame.loc[resume, "median_amount20_cny"] = np.nan
+    ref, _ = replace_members(path, {month: frame.to_parquet(index=False)})
+    entry = dict(entity_id=symbol, start_date=days[18], end_date=days[19], known_at=days[18],
+                 proven_full_session_halt=True, adjudication_status="resolved")
+    daily = dict(entry, trade_date=days[20])
+    pack = dict(schema="qr-stock-halt-adjudications-v1", source_sha256=ref["sha256"],
+                halt_intervals=[entry], halt_adjudications=[daily, dict(daily, entity_id=other)])
+    roles = dict(rules, passive=dict(signal="equal", slots=4, step=1, lookback=1))
+    factors, grids, books = [], [], []
+    with verified_packet(path, ref, halt_adjudications=pack) as packet:
+        index = FractionalPassive([symbol])
+        index.cash = 0
+        index.units.at[symbol] = 1
+        index.mark.at[symbol] = 11.0
+        for day, panel in packet.days(["202401"], days[18], days[20]):
+            index.session(day, panel, _opening_status(panel.suspend_state, day, packet.read, {}))
+            assert index.nav == 11.0 and index.problem is None
+
+        for world in ("normal", "u6", "u7"):
+            output = tmp_path / (world + ".zip")
+            theory, factor = {}, {}
+            _, grid, projected = prepare_cohort(packet, ref, output, start=days[14], end=days[-1],
+                                                roles=roles, face_values={}, world=world, theory=theory,
+                                                factor_trace=factor)
+            assert theory["passive"]["limitation"] is None
+            factors.append(factor)
+            with ZipFile(output) as archive:
+                meta = json.loads(archive.read("metadata.json"))
+                rows = np.frombuffer(archive.read("quotes/0.bin"), ROW).reshape(len(projected), -1)
+            real = {i["ledger_id"]: code for i, code in zip(meta["instruments"], meta["codes"])}
+            if world == "normal":
+                base = real.copy()
+            aliases = {code: base[i] for i, code in real.items()}
+            grids.append({r: {days[14 + projected.index(d)]: {aliases[k]: w for k, w in weights.items()}
+                              for d, weights in events.items()} for r, events in grid.items()})
+            col = [aliases[c] for c in meta["codes"]].index(symbol)
+            books.append(rows[:, col].tobytes())
+            assert list(rows["halt_status"][4:7, col]) == [2, 2, 2]
+            assert rows["adv20"][7, col] == 17 * 30000000 / 20
+    assert grids[0] == grids[1] == grids[2] and factors[0] == factors[1] == factors[2]
+    assert other in grids[0]["passive"][days[21]]
+    assert books[0] == books[1] == books[2]
+    entry["known_at"] = days[19]
+    with pytest.raises(ValueError, match="PIT"), verified_packet(path, ref, halt_adjudications=pack):
+        pass
+    entry["known_at"] = entry["start_date"] = days[17]
+    with pytest.raises(ValueError, match="conflicts with traded quote"), verified_packet(path, ref, halt_adjudications=pack) as packet:
+        list(packet.days(["202401"], days[17], days[17]))
+
+
+def test_inductive_prefix_exact_and_future_quote_counterexample(tmp_path, monkeypatch, rules):
+    from quant_research_signal_runtime.dynamic_stock_round import verified_packet, _VerifiedPacket
+
+    days = pd.bdate_range("2024-01-02", periods=36).strftime("%Y-%m-%d").tolist()
+    path = tmp_path / "source.zip"
+    ref = stock_source(path, days)
+    kwargs = dict(start=days[20], end=days[-1], roles=dict(rules, full=dict(lookback=1, slots=4, step=1, signal="equal")), face_values={})
+
+    def uncached_days(packet, months, first, last):
+        for month in months:
+            frame = pd.read_parquet(BytesIO(packet.read(f"market/{month}.parquet")))
+            frame = frame.loc[frame.trade_date.between(first.replace("-", ""), last.replace("-", ""))]
+            for date, group in frame.groupby("trade_date"):
+                yield pd.Timestamp(date).date().isoformat(), group.set_index("entity_id")
+
+    with verified_packet(path, ref) as packet:
+        factors, trace = {}, {}
+        with monkeypatch.context() as patch:
+            patch.setattr(_VerifiedPacket, "days", uncached_days)
+            baseline = prepare_cohort(packet, ref, tmp_path / "uncached.zip", cutoff_factors=factors,
+                                      factor_trace=trace, **kwargs)
+        verified_reads = []
+        original_read = packet.read
+
+        def counted_read(name):
+            verified_reads.append(name)
+            return original_read(name)
+
+        monkeypatch.setattr(packet, "read", counted_read)
+        cached_trace = {}
+        got = prepare_cohort(packet, ref, tmp_path / "cached.zip", world="prefix",
+                             physical_targets=baseline[1], expected_factors=factors, factor_trace=cached_trace,
+                             **kwargs)
+        assert got == baseline and trace == cached_trace
+        assert (tmp_path / "uncached.zip").read_bytes() == (tmp_path / "cached.zip").read_bytes()
+
+        packet.frames.clear()
+        assert prepare_cohort(packet, ref, None, **kwargs)[1] == baseline[1]
+        months = [name for name in verified_reads if name.startswith("market/")]
+        assert len(months) == len(set(months)) == 2
+
+        def leaked_days(packet, months, first, last):
+            # Deliberately screen today's seats with tomorrow's close.
+            stream = iter(uncached_days(packet, months, first, last))
+            prev = next(stream, None)
+            for current in stream:
+                day, frame = prev
+                if day == days[24]:
+                    frame = frame.assign(eligible=frame.eligible & current[1].close.gt(0))
+                yield day, frame
+                prev = current
+            if prev is not None:
+                day, frame = prev
+                yield day, frame.assign(eligible=False) if day == days[24] else frame
+
+        monkeypatch.setattr(_VerifiedPacket, "days", leaked_days)
+        leaked_factors = {}
+        _, leaked, _ = prepare_cohort(packet, ref, None, cutoff_factors=leaked_factors, **kwargs)
+        with pytest.raises(ValueError, match="Physical prefix targets differ: " + days[24]):
+            prepare_cohort(packet, ref, None, physical_targets=leaked, expected_factors=leaked_factors,
+                           world="prefix", **kwargs)

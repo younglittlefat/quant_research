@@ -331,7 +331,10 @@ def search_scores(spec, accounts, grids, historical, history_scope=None):
     reps = {r:k for k,group in clusters.items() for r in group}
     full = pd.DataFrame({r:observations[r] for r in clusters})
     common = full.loc[clock] if historical is None else historical.join(full.loc[clock],validate='one_to_one')
-    count = spec['effective_search_count']
+    if spec.get('c5_count_rule') == 'prior_effective_n_plus_current_clusters':
+        count = history_scope['effective_n'] + len(clusters)
+    else:
+        count = spec['effective_search_count']
     if common.isna().any().any() or count < common.shape[1]:
         raise ValueError('declared C5 family omits observed search trials')
     bounds = {}
