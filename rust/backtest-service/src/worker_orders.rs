@@ -434,6 +434,8 @@ fn for_each_account(&self, plan: &Value, mut visit: impl FnMut(Account, &Value) 
     let repeated_inputs: BTreeSet<_> = bindings.iter().map(|row| wire::text(&row["input_ref"], "sha256"))
         .filter(|digest| !input_refs.insert(*digest)).collect();
     let mut inputs = AccountInputs::default();
+    let mut vintage_bytes: Option<Vec<u8>> = None;
+    let mut vintage_grids = BTreeMap::new();
     let mut legacy = BTreeMap::<String,(Arc<Vec<u8>>,Arc<FormationOrderRules>)>::new();
     for binding in bindings {
         if !valid_binding(binding) { return Err(invalid()); }
@@ -510,6 +512,30 @@ fn for_each_account(&self, plan: &Value, mut visit: impl FnMut(Account, &Value) 
         };
         input.validate(&orders,formation.as_ref().map(|(_,rules)| rules.as_ref()))?;
         let row = json!({"role":tuple[0],"cohort":tuple[1],"scenario":tuple[2]});
+        let mut engineering_trace = None;
+        if let OrderInput::ObservedTrend(account) = input.as_ref() {
+            if let Some(value) = account.engineering_vintage() {
+                use crate::dynamic_etf_formation as vintage;
+                let contract: vintage::Contract = serde_json::from_value(value.clone()).map_err(|_| invalid())?;
+                if admission.is_some() || plan["lane"]!="trend_following"
+                    || !wire::text(plan,"task_id").starts_with("engineering-")
+                    || contract.source_ref!=json!({"sha256":vintage::SOURCE,"bytes":vintage::SOURCE_BYTES})
+                    || contract.program_sha256!=vintage::program_hash() || contract.schema!="engineering_etf_provider_vintage_v1" {
+                    return Err(Error::bad("engineering_vintage_scope_or_identity_differs"));
+                }
+                if vintage_bytes.is_none() { vintage_bytes=Some(read_object(&self.root,&contract.source_ref)?); }
+                let key=(contract.formation_step,account.sessions().to_owned());
+                let grid=match vintage_grids.entry(key) {
+                    std::collections::btree_map::Entry::Vacant(entry)=>entry.insert(vintage::eligibility_grid(
+                        vintage_bytes.as_deref().ok_or_else(invalid)?,account.sessions(),contract.formation_step)?),
+                    std::collections::btree_map::Entry::Occupied(entry)=>entry.into_mut(),
+                };
+                let targets=vintage::re_form(grid,&contract)?;
+                let formed=account.engineering_trace(&targets,&contract.program_sha256,vintage::SOURCE)?;
+                account.validate_formation(&orders,&formed)?;
+                engineering_trace=Some(formed);
+            }
+        }
         let trace = match input.as_ref() {
             OrderInput::ObservedTrend(input) if admission.is_some() => {
                 let key = tuple.join("/");
@@ -538,7 +564,7 @@ fn for_each_account(&self, plan: &Value, mut visit: impl FnMut(Account, &Value) 
                 first_accounts.insert(id.clone(), (binding, trace));
             }
         }
-        visit(Account { row, input, orders, legacy:formation, formation:trace.cloned(), id,
+        visit(Account { row, input, orders, legacy:formation, formation:engineering_trace.or_else(||trace.cloned()), id,
                         is_alias, remaining_aliases }, binding)?;
     }
     Ok(())

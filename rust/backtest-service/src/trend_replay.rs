@@ -24,6 +24,7 @@ struct Input {
     orders: Option<BTreeMap<String, Vec<Order>>>,
     targets: Option<BTreeMap<String, BTreeMap<String, f64>>>,
     native_source: Option<NativeSource>,
+    engineering_vintage: Option<Value>,
     #[serde(default)] corporate_actions: Vec<Action>,
 }
 
@@ -1115,6 +1116,69 @@ pub(crate) fn observed_order_days(raw: &[u8], digest: &str, decide: &mut Decisio
 pub(crate) struct ObservedOrders(Input);
 
 impl ObservedOrders {
+    pub(crate) fn engineering_vintage(&self) -> Option<&Value> {
+        self.0.engineering_vintage.as_ref()
+    }
+
+    pub(crate) fn sessions(&self) -> &[String] { &self.0.sessions }
+
+    pub(crate) fn engineering_trace(&self, targets: &BTreeMap<String,BTreeMap<String,f64>>,
+        program: &str, source: &str) -> Result<Value> {
+        // The retrospective source forms weights. Constant-price synthetic execution
+        // keeps unresolved real opening and corporate-action evidence outside this contract.
+        if !self.0.corporate_actions.is_empty() || self.0.quotes.values().flat_map(|r|r.values()).any(|q|
+            q.close!=10. || q.open!=10. || q.pre_close!=10. || q.observed_open!=Some(10.)
+            || q.up_limit!=Some(11.) || q.down_limit!=Some(9.) || q.opening_halt!=Some(false)
+            || q.full_session_halt!=Some(false) || q.valuation_only) { return Err(invalid()); }
+        let mut trace=serde_json::Map::new();
+        let mut current=BTreeMap::new();
+        replay_with_callback(&self.0,None,None,Some(&mut |portfolio| {
+            let day=crate::wire::text(portfolio,"as_of_date");
+            let mut orders=Vec::new();
+            if let Some(weights)=targets.get(day) {
+                current=weights.clone();
+                let holdings=portfolio["holdings"].as_object().ok_or_else(invalid)?;
+                let cash=portfolio["cash"].as_f64().ok_or_else(invalid)?;
+                let nav=portfolio["total_value"].as_f64().ok_or_else(invalid)?;
+                let symbols: BTreeSet<_>=weights.keys().chain(holdings.keys()).collect();
+                let mut buys=Vec::new();
+                for code in symbols {
+                    let old=holdings.get(code).and_then(|r|r["shares"].as_i64()).unwrap_or(0);
+                    let wanted=board_lots(weights.get(code).copied().unwrap_or(0.)*nav/10.);
+                    if old>wanted {
+                        orders.push(serde_json::json!({"symbol":code,"action":"sell","shares":old-wanted}));
+                    } else if wanted>old { buys.push((code,wanted-old)); }
+                }
+                let fits=|scale:f64| {
+                    let mut debits:Vec<_>=buys.iter().filter_map(|(_,n)| {
+                        let lots=((*n/100) as f64*scale).floor();
+                        let value=lots*1100.;
+                        (lots>0.).then_some(value+(value*0.0003).max(5.))
+                    }).collect();
+                    debits.sort_by(f64::total_cmp);
+                    debits.iter().sum::<f64>()<=cash
+                };
+                let mut scale=1.;
+                if !fits(scale) {
+                    let (mut lo,mut hi)=(0.,1.);
+                    for _ in 0..54 { let mid=(lo+hi)/2.; if fits(mid){lo=mid;}else{hi=mid;} }
+                    scale=lo;
+                }
+                for (code,n) in buys {
+                    let shares=((n/100) as f64*scale).floor() as i64*100;
+                    if shares>0 { orders.push(serde_json::json!({"symbol":code,"action":"buy","shares":shares})); }
+                }
+            }
+            let positions:BTreeMap<_,_>=current.iter().map(|(c,w)|(c,serde_json::json!({"target_weight":w}))).collect();
+            let response=serde_json::json!({"target_order":current.keys().collect::<Vec<_>>(),"decision":{
+                "decision_date":day,"decision_model":"engineering_etf_provider_vintage_v1",
+                "program_sha256":program,"source_sha256":source,"historical_pit_qualified":false,
+                "target_portfolio":{"target_positions":positions},"orders":orders}});
+            trace.insert(day.to_owned(),response.clone());
+            Ok(response)
+        }))?;
+        Ok(Value::Object(trace))
+    }
     pub(crate) fn last_session(&self) -> Option<&str> {
         self.0.sessions.last().map(String::as_str)
     }

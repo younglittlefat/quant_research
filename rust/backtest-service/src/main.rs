@@ -36,6 +36,7 @@ mod trend_base_tables;
 mod trend_base_verify;
 mod trend_ledger;
 mod trend_replay;
+mod dynamic_etf_formation;
 mod trend_signal;
 mod trend_signal_cluster;
 mod trend_signal_components;

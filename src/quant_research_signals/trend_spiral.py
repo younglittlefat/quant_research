@@ -34,7 +34,9 @@ def _inputs(values, *, symbols=SYMBOLS):
     require(sessions.is_unique and sessions.is_monotonic_increasing and len(sessions) > 1,
             'invalid cohort sessions')
     require(sessions.isin(prices.index).all(), 'cohort session absent from source observations')
-    require(decisions.equals(sessions[:-1:20]), 'formation dates differ from cohort 20-session phase')
+    step = values.get('formation_step', 20)
+    require(step in (1, 3, 5, 20), 'unsupported formation step')
+    require(decisions.equals(sessions[:-1:step]), f'formation dates differ from cohort {step}-session phase')
     require(not observed.isna().any().any(), 'observation mask contains unknown values')
     shown = prices.where(observed.astype(bool))
     shown = shown.where(shown.gt(0))

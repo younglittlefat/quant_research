@@ -39,6 +39,7 @@ from quant_research_signals import trend_offensive, trend_industry_rotation, tre
 from quant_research_signals.model import AdmittedInput, SignalSpec
 from quant_research_signals import trend_conditional_confirmation, trend_industrial_risk_allocation, trend_offensive_protection
 from quant_research_signals.trend_orders import execution_policy
+from quant_research_signals.dynamic_etf import affordable_lots
 
 
 INDUSTRY_POOL = 'fixed_original_eight_plus_base20'
@@ -281,7 +282,11 @@ def minimum_trade_rule(rule, close, minimum):
 class TrendRoundAccount(SignalTrend):
     """Reuse the native ETF books and independent audit, with explicit order admission."""
 
-    def __init__(self, quotes, events, sessions, assets, source_refs, *, opening_policy, native=None):
+    def __init__(self, quotes, events, sessions, assets, source_refs, *, opening_policy, native=None,
+                 formation_step=20, pre_open_buy_ceilings=None):
+        require(formation_step in (1, 3, 5, 20), 'unsupported trend formation step')
+        self.formation_step = formation_step
+        self.pre_open_buy_ceilings = pre_open_buy_ceilings
         self.assets, self.sessions = list(assets), pd.DatetimeIndex(sessions)
         self.initial_cash = 100000.
         self.quotes = quotes.loc[quotes.ts_code.isin(assets)].copy()
@@ -320,13 +325,23 @@ class TrendRoundAccount(SignalTrend):
             return self._native_policy.decision
         dates = self.sessions.strftime('%Y-%m-%d').tolist()
         rows = dict(zip(dates, targets.to_dict('records')))
-        decisions = set(dates[:-1:20])
+        decisions = set(dates[:-1:self.formation_step])
         close = self._closes()
 
         def decide(day, portfolio):
             weights = rows[day]
             orders = declared_close_orders(weights, portfolio['holdings'], portfolio['total_value'],
                 lambda symbol: close[day, symbol]) if day in decisions else []
+            if self.pre_open_buy_ceilings is not None and orders:
+                # Only settled cash is available before the auction. A rejected sale
+                # must not leave a sequential, symbol-ordered race for buy cash.
+                ceilings = self.pre_open_buy_ceilings.get(day, {})
+                desired = {o['symbol']:o['shares'] for o in orders
+                           if o['action']=='buy' and o['symbol'] in ceilings}
+                funded = affordable_lots(desired, ceilings, portfolio['cash'])
+                buys = [dict(o, shares=funded[o['symbol']]) for o in orders if o['action']=='buy'
+                        and o['symbol'] in funded and funded[o['symbol']]*close[day,o['symbol']] >= 500.]
+                orders = [o for o in orders if o['action']=='sell'] + buys
             return {'orders': orders,
                     'target_portfolio': {'target_positions': {
                         symbol: {'target_weight': float(weight)} for symbol, weight in weights.items()}},
@@ -339,7 +354,7 @@ class TrendRoundAccount(SignalTrend):
                 'trend round execution leaves frozen scenarios')
         self.preflight(targets, details)
         dates = self.sessions.strftime('%Y-%m-%d').tolist()
-        expected = self.sessions[:-1] if self.native else self.sessions[:-1:20]
+        expected = self.sessions[:-1] if self.native else self.sessions[:-1:self.formation_step]
         require(pd.DatetimeIndex(details['decisions']).equals(expected), 'account formation calendar differs')
         execution_days = {day: dates[i+delay] for i, day in enumerate(dates[:-delay])}
         form = self._decision(targets)
