@@ -13,6 +13,7 @@ from quant_research_signal_runtime import aer_base_admissions, aer_deployed
 
 LANES = {
     'trend_round': 'trend_following',
+    'trend_stock_round_v1': 'trend_following',
     'trend_diagnostic': 'trend_following',
     'aer_reconstruction': 'adaptive_etf_rotation',
     'fire_historical_cost': 'bank_fire_cashflow',
@@ -48,12 +49,12 @@ def study_matrix(study, matrix, *, dynamic_inventory=None):
     roles = set.union(*role_sets)
     referenced = study.get('source_execution', {}).get('passive_reference')
     omitted = set(referenced['roles']) if referenced else set()
-    require(not omitted or contract == 'trend_round' and dynamic_inventory and omitted == bases,
+    require(not omitted or contract in ('trend_round','trend_stock_round_v1') and dynamic_inventory and omitted == bases,
             'formed_study_passive_inventory_differs')
     require(sum(map(len, role_sets)) == len(roles) and roles - omitted == {r['role'] for r in rows},
             'formed_study_role_inventory_differs')
     if dynamic_inventory is not None:
-        require(contract in ('trend_round','trend_diagnostic') and role_sets == dynamic_inventory, 'dynamic_etf_role_inventory_differs')
+        require(contract in ('trend_round','trend_diagnostic','trend_stock_round_v1') and role_sets == dynamic_inventory, 'dynamic_etf_role_inventory_differs')
     elif contract == 'trend_diagnostic':
         require(False, 'dynamic_diagnostic_requires_frozen_inventory')
     elif contract == 'trend_round':
@@ -79,7 +80,7 @@ def study_matrix(study, matrix, *, dynamic_inventory=None):
             require(not bases and not controls and scenarios == {'normal'} and len(scoped) == len(candidates),
                     'dynamic_diagnostic_variants_only')
         elif contract != 'fire_historical_cost':
-            expected = ({'normal', 'cost', 'delay'} if contract in ('aer_reconstruction', 'trend_round')
+            expected = ({'normal', 'cost', 'delay'} if contract in ('aer_reconstruction', 'trend_round', 'trend_stock_round_v1')
                         else {'normal', 'high_cost', 'delayed', 'capital_500k'})
             require(scenarios == expected and len(scoped) == len(roles) * len(expected),
                     'formed_study_scenarios_incomplete')
@@ -87,7 +88,7 @@ def study_matrix(study, matrix, *, dynamic_inventory=None):
             expected = {(role, scenario) for role in roles for scenario in FIRE_SCENARIOS
                         if role not in ('reverse', 'control:reverse') or scenario == 'normal'}
             require({(r['role'], r['scenario']) for r in scoped} == expected, 'formed_fire_comparison_missing')
-    if contract in ('trend_round', 'trend_diagnostic', 'aer_reconstruction'):
+    if contract in ('trend_round', 'trend_diagnostic', 'trend_stock_round_v1', 'aer_reconstruction'):
         require(len({r['cohort'] for r in rows}) == 1, 'form_one_order_plan_per_cohort')
 
 
@@ -186,6 +187,9 @@ def _form(source, target, study, source_file, output, binary, timer):
 
     matrix = parse_json(resolve(study['matrix_ref']).read_bytes())
     strategy = parse_json(resolve(study['strategy_ref']).read_bytes())
+    if study["formation_contract"] == "trend_stock_round_v1":
+        from .dynamic_stock_orders import form_stock_study
+        return form_stock_study(study,strategy,matrix,source_file,resolve,files,target,output,binary,timer)
     dynamic = strategy.get('schema') == 'dynamic_etf_formed_trend_v1'
     if dynamic:
         from .dynamic_trend_orders import form_dynamic_study

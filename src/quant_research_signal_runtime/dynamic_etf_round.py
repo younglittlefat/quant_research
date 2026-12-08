@@ -254,7 +254,8 @@ def account_results(receipt, *, table_reader=None):
             return pd.read_parquet(path)
         equity = table('daily_equity')
         daily = pd.Series(equity.daily_return.to_numpy(),index=pd.DatetimeIndex(equity.trade_date))
-        ledger = table('daily_account')
+        stock='accounting.parquet' in refs
+        ledger = table('accounting' if stock else 'daily_account')
         dates = pd.DatetimeIndex(ledger.trade_date)
         nav = ledger.reported_nav
         if not dates.equals(daily.index) or not dates.is_unique or not dates.is_monotonic_increasing or nav.iloc[0]!=100000:
@@ -265,19 +266,33 @@ def account_results(receipt, *, table_reader=None):
                        total_return=float(nav.iloc[-1]/100000.-1),exposure=float((ledger.market_value/nav).mean()),
                        last_nav=float(nav.iloc[-1]),fees=float(ledger.cost.sum()))
         if account['scenario']=='normal':
-            fills, actions = table('fills'), table('corporate_actions')
-            pnl = trend_pnl(dict(daily_account=ledger,fills=fills,positions=table('positions'),
-                                 corporate_actions=actions,execution_contract=table('execution_contract')))
+            actions=table('corporate_actions')
+            if stock:
+                fills=table('orders')
+                position=table('positions')
+                pnl=position.pivot_table(index='trade_date',columns='ts_code',values='pnl_contribution_cny',
+                                         aggfunc='sum').reindex(dates,fill_value=0).fillna(0)
+                np.testing.assert_allclose(pnl.sum(axis=1),nav.diff().fillna(nav.iloc[0]-100000.),atol=1e-6,rtol=0)
+            else:
+                fills=table('fills')
+                pnl = trend_pnl(dict(daily_account=ledger,fills=fills,positions=table('positions'),
+                                     corporate_actions=actions,execution_contract=table('execution_contract')))
             asset = pnl.sum().to_dict()
             yearly = pnl.sum(axis=1).groupby(dates.year).sum().to_dict()
             book = ledger.set_index('trade_date')
-            ex = actions[actions.kind.eq('dividend_ex')].groupby('trade_date').receivable_delta.sum()
+            ex = (book.receivables.diff().fillna(book.receivables)+book.settlement_cashflow if stock else
+                  actions[actions.kind.eq('dividend_ex')].groupby('trade_date').receivable_delta.sum())
             wealth = pd.DataFrame(dict(prior_wealth=book.reported_nav.shift().fillna(100000.),
                 ending_wealth=book.reported_nav,price_pnl=book.market_value.diff().fillna(book.market_value)-book.signed_fill_notional,
-                etf_distribution=ex.reindex(book.index,fill_value=0),fees=book.cost))
+                fees=book.cost))
+            wealth["direct_stock_dividend" if stock else "etf_distribution"]=ex.reindex(book.index,fill_value=0)
+            if stock:
+                assessed = fills.groupby("trade_date").dividend_tax_cny.sum().reindex(book.index,fill_value=0)
+                wealth["taxes"] = assessed
+                wealth["fees"] = book.cost - assessed
             summary.update(asset_pnl=asset,year_pnl=yearly,C2=c2_concentration(asset,yearly),
                            C9=c9_cashflow_conservation(wealth),fills=int(fills.fill_quantity.ne(0).sum()),
-                           slippage=float(fills.slippage_cost.sum()))
+                           slippage=float((fills.slippage_cny if stock else fills.slippage_cost).sum()))
         results[account['role'],account['scenario']] = (summary,daily)
     return results
 

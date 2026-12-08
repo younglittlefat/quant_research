@@ -170,6 +170,12 @@ pub(crate) fn validate_plan_stress(plan: &Value, evaluation: &Value) -> Result<(
     let Some(reference) = execution.get("passive_reference") else {
         return validate_stress_reference(&plan["accounts"], stress);
     };
+    if plan["execution"]["formation_contract"]=="trend_stock_round_v1" {
+        if evaluation["passive_reference"]!=*reference || !evaluation["referenced_stock_accounts"].is_array() {
+            return Err(invalid_stress());
+        }
+        return validate_stress_reference(&plan["accounts"],stress);
+    }
     if plan["execution"]["formation_contract"] != "trend_round" || evaluation["passive_reference"] != *reference
         || stress.get("status").is_some() { return Err(invalid_stress()); }
     let mut accounts = plan["accounts"].as_array().ok_or_else(invalid_stress)?.clone();

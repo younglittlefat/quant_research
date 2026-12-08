@@ -56,6 +56,8 @@ pub struct Input {
     pub codes: Vec<String>,
     pub stocks: Vec<String>,
     pub quotes: Vec<Vec<Quote>>,
+    #[serde(skip)]
+    pub trend_market: Option<std::sync::Arc<StockTrendMarket>>,
     pub actions: Vec<Action>,
     pub action_issues: Vec<Issue>,
     pub suspensions: Vec<(String, String)>,
@@ -77,6 +79,67 @@ pub struct Input {
     pub slot_limit: Option<usize>,
     pub share_exchange: Option<Exchange>,
     pub trailing_yields: Option<BTreeMap<String, BTreeMap<String, f64>>>,
+}
+
+// Shared by every funded account in one cohort. The frozen market supplies
+// exchange/lot identity independently of the display name used by a strategy.
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StockInstrument {
+    pub ledger_id: u64,
+    pub exchange: StockExchange,
+    pub face_value: f64,
+    pub board_lot_rule: BoardLot,
+}
+
+#[derive(Clone, Copy, Deserialize, PartialEq)]
+pub enum StockExchange { SSE, SZSE }
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BoardLot { Main, Star }
+
+pub struct StockTrendMarket {
+    pub instruments: Vec<StockInstrument>,
+    pub actions: Vec<Action>,
+    pub issues: Vec<Issue>,
+    pub delisted: BTreeMap<String, String>,
+    pub quotes: Vec<Vec<Quote>>,
+    pub limit_status: Vec<Vec<u8>>,
+    pub halt_status: Vec<Vec<u8>>,
+}
+
+impl Input {
+    pub(crate) fn prices(&self) -> &[Vec<Quote>] {
+        self.trend_market.as_ref().map_or(&self.quotes, |market| &market.quotes)
+    }
+
+    pub(crate) fn compare_carriers(&self, left: usize, right: usize) -> std::cmp::Ordering {
+        self.trend_market.as_ref().map_or_else(|| self.codes[left].cmp(&self.codes[right]),
+            |market| market.instruments[left].ledger_id.cmp(&market.instruments[right].ledger_id))
+    }
+
+    pub(crate) fn market_actions(&self) -> &[Action] {
+        self.trend_market.as_ref().map_or(&self.actions, |m| &m.actions)
+    }
+
+    pub(crate) fn market_issues(&self) -> &[Issue] {
+        self.trend_market.as_ref().map_or(&self.action_issues, |m| &m.issues)
+    }
+
+    pub(crate) fn delist_dates(&self) -> &BTreeMap<String, String> {
+        self.trend_market.as_ref().map_or(&self.delisted, |m| &m.delisted)
+    }
+
+    fn units(&self, code: usize) -> Units {
+        if let Some(market) = &self.trend_market {
+            return match market.instruments[code].board_lot_rule {
+                BoardLot::Main => Units { minimum: 100, step: 100, maximum: i64::MAX },
+                BoardLot::Star => Units { minimum: 200, step: 1, maximum: 50_000 },
+            };
+        }
+        Units::for_symbol(&self.codes[code])
+    }
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
@@ -624,6 +687,7 @@ struct CalendarEvents {
 }
 
 struct Prepared<'a> {
+    trend: Option<&'a StockTrendMarket>,
     clock: ExecutionClockVersion,
     valuation_halts: BTreeSet<(usize, usize)>,
     days: Vec<NaiveDate>,
@@ -697,14 +761,15 @@ impl<'a> Prepared<'a> {
         if code_ids.len() != input.codes.len()
             || code_ids.contains_key("")
             || code_ids.is_empty()
-            || input.quotes.len() != days.len()
-            || input.quotes.iter().any(|row| row.len() != code_ids.len())
+            || input.prices().len() != days.len()
+            || input.prices().iter().any(|row| row.len() != code_ids.len())
         {
             return Err(invalid(
                 "Stock cash market axes do not match calendar and instruments",
             ));
         }
-        let sorted_codes = code_ids.values().copied().collect();
+        let mut sorted_codes: Vec<_> = code_ids.values().copied().collect();
+        if input.trend_market.is_some() { sorted_codes.sort_by(|a,b| input.compare_carriers(*a,*b)); }
         let mut stocks = vec![false; code_ids.len()];
         for code in &input.stocks {
             let index = calendar_instrument(&code_ids, code)?;
@@ -718,7 +783,7 @@ impl<'a> Prepared<'a> {
                 .map(|(code, raw)| Ok((calendar_instrument(&code_ids, code)?, date(raw)?)))
                 .collect()
         };
-        let delisted = dates(&input.delisted)?;
+        let delisted = dates(input.delist_dates())?;
         let pauses = dates(&input.pauses)?;
         let mut suspended = BTreeSet::new();
         for (session, symbol) in &input.suspensions {
@@ -770,7 +835,7 @@ impl<'a> Prepared<'a> {
                     "Duplicate or invalid long-only stock cash formation",
                 ));
             }
-            group.sort_by(|(_, left), (_, right)| {
+            group.sort_by(|(a, left), (b, right)| {
                 if has_priorities {
                     left.priority.cmp(&right.priority)
                 } else {
@@ -779,13 +844,13 @@ impl<'a> Prepared<'a> {
                         .partial_cmp(&left.target_weight)
                         .unwrap()
                 }
-                .then_with(|| left.ts_code.cmp(&right.ts_code))
+                .then_with(|| input.compare_carriers(*a, *b))
             });
         }
         let mut events: Vec<_> = days.iter().map(|_| CalendarEvents::default()).collect();
-        let mut terms = Vec::with_capacity(input.actions.len());
+        let mut terms = Vec::with_capacity(input.market_actions().len());
         let mut seen = BTreeSet::new();
-        for action in &input.actions {
+        for action in input.market_actions() {
             let unsupported = || {
                 invalid(format!(
                     "Unresolved or unsupported stock cash action: {}",
@@ -860,7 +925,7 @@ impl<'a> Prepared<'a> {
                     || !hashes.is_some_and(|(pre, post)| {
                         pre != post && [pre, post].into_iter().all(valid_hash)
                     })
-                    || input.actions.iter().any(|other| {
+                    || input.market_actions().iter().any(|other| {
                         !std::ptr::eq(action, other)
                             && action.ts_code == other.ts_code
                             && action.ex_date == other.ex_date
@@ -923,6 +988,7 @@ impl<'a> Prepared<'a> {
             calendar_instrument(&code_ids, code)?,
         ))).collect::<Result<_>>()?;
         Ok(Self {
+            trend: input.trend_market.as_deref(),
             clock: input.opening_clock,
             valuation_halts,
             days,
@@ -1213,11 +1279,11 @@ impl Prepared<'_> {
         self.delisted.get(&code).is_some_and(|end| *end <= self.days[day])
     }
 
-    fn block(&self, day: usize, code: usize, quote: Quote) -> &'static str {
+    fn block(&self, day: usize, code: usize, quote: Quote, buy: bool, modeled: bool) -> &'static str {
         if self.is_delisted(day, code) {
             return "delisted";
         }
-        if self.suspended.contains(&(day, code)) {
+        if self.suspended.contains(&(day, code)) || self.trend.is_some_and(|m| m.halt_status[day][code] != 0) {
             return "suspended";
         }
         let Some(open) = quote.open.filter(|price| positive(*price)) else {
@@ -1229,7 +1295,19 @@ impl Prepared<'_> {
         if !quote.adv20.is_some_and(positive) {
             return "missing_prior_liquidity";
         }
-        if self.stocks[code] {
+        if let Some(trend) = self.trend {
+            match trend.limit_status[day][code] {
+                1 => {
+                    let (Some(up), Some(down)) = (quote.up_limit, quote.down_limit) else { return "missing_native_limit" };
+                    if (modeled && (open < down || open > up))
+                        || (!modeled && (buy && open >= up || !buy && open <= down)) {
+                        return "stock_price_limit";
+                    }
+                }
+                2 => {}
+                _ => return "missing_native_limit",
+            }
+        } else if self.stocks[code] {
             match (quote.up_limit, quote.down_limit) {
                 (Some(up), Some(down)) if up.is_finite() && down.is_finite() => {
                     if open >= up - 1e-6 || open <= down + 1e-6 {
@@ -1262,7 +1340,7 @@ impl Prepared<'_> {
         if let Some(price) = quote.close.filter(|price| positive(*price)) {
             return Ok(price);
         }
-        if !self.clock.legacy() && self.valuation_halts.contains(&(index, code)) {
+        if !self.clock.legacy() && (self.valuation_halts.contains(&(index, code)) || self.trend.is_some_and(|m| m.halt_status[index][code] == 2)) {
             if let Some(price) = quote.open.filter(|p| positive(*p)).or(previous) {
                 return Ok(price);
             }
@@ -1336,13 +1414,20 @@ impl Units {
 
 #[derive(Clone, Copy)]
 struct Costs {
+    early_transfer: Option<(StockExchange, f64)>,
     multiple: f64,
     statutory_fixed: bool,
     slippage: f64,
 }
 
 impl Costs {
-    fn fee(self, notional: f64, day: NaiveDate, is_stock: bool, sale: bool) -> f64 {
+    fn for_code(self, input: &Input, code: usize) -> Self {
+        Self { early_transfer: input.trend_market.as_ref().map(|m| {
+            let i = &m.instruments[code]; (i.exchange, i.face_value)
+        }), ..self }
+    }
+
+    fn fee(self, notional: f64, day: NaiveDate, is_stock: bool, sale: bool, shares: i64) -> f64 {
         if notional <= 0.0 {
             return 0.0;
         }
@@ -1356,7 +1441,12 @@ impl Costs {
         } else {
             0.0
         };
-        let transfer = if is_stock {
+        let transfer = if let Some((exchange, face)) = self.early_transfer.filter(|_| day < NaiveDate::from_ymd_opt(2015, 8, 1).unwrap()) {
+            match exchange {
+                StockExchange::SSE => shares.unsigned_abs() as f64 * face * 0.0003,
+                StockExchange::SZSE => notional * 0.0000255,
+            }
+        } else if is_stock {
             notional
                 * if day < NaiveDate::from_ymd_opt(2022, 4, 29).unwrap() {
                     0.00002
@@ -1388,7 +1478,7 @@ impl Costs {
         let price = price * (1.0 + self.slippage);
         while target > 0 {
             let notional = target as f64 * price;
-            if notional + self.fee(notional, day, stock, false)
+            if notional + self.fee(notional, day, stock, false, target)
                 <= allocation + 1e-8
             {
                 return Ok(target);
@@ -1419,7 +1509,7 @@ impl Costs {
             let width = high - low;
             let middle = low + width / 2 + width % 2;
             let notional = (middle * units.step) as f64 * price;
-            if notional + self.fee(notional, market.days[index], market.stocks[code], false)
+            if notional + self.fee(notional, market.days[index], market.stocks[code], false, middle * units.step)
                 <= budget
             {
                 low = middle;
@@ -1429,6 +1519,43 @@ impl Costs {
         }
         units.buy(low * units.step)
     }
+}
+
+/// Lot rounding and the commission minimum make total debit a monotone step function.
+pub(crate) struct OpeningBuy {
+    pub code: usize, pub shares: i64, pub price: f64,
+    pub minimum: i64, pub step: i64, pub weight: f64, pub new_slot: bool,
+}
+
+pub(crate) fn allocate_buys(mut basket: Vec<OpeningBuy>, slots: usize, cash: f64,
+    fee: impl Fn(usize, i64, f64) -> f64) -> BTreeMap<usize, i64> {
+    let mut weights: Vec<_> = basket.iter().filter(|b| b.new_slot).map(|b| b.weight).collect();
+    weights.sort_by(|a,b| b.total_cmp(a));
+    if let Some(first_excluded) = weights.get(slots) {
+        // An equal-weight tie straddling the last seat leaves those seats in cash.
+        basket.retain(|b| !b.new_slot || b.weight > *first_excluded);
+    }
+    let quantity = |b: &OpeningBuy, r: f64| {
+        let q = ((b.shares / b.step) as f64 * r).floor() as i64 * b.step;
+        if q >= b.minimum { q } else { 0 }
+    };
+    let fits = |r| {
+        let mut costs: Vec<_> = basket.iter().map(|b| {
+            let q = quantity(b,r); q as f64 * b.price + fee(b.code,q,b.price)
+        }).collect();
+        costs.sort_by(f64::total_cmp);
+        costs.iter().sum::<f64>() <= cash
+    };
+    let mut r = 1.0;
+    if !fits(r) {
+        let (mut lo,mut hi) = (0.0,1.0);
+        for _ in 0..56 {
+            let mid = (lo + hi) * 0.5;
+            if fits(mid) { lo = mid; } else { hi = mid; }
+        }
+        r = lo;
+    }
+    basket.iter().map(|b| (b.code,quantity(b,r))).collect()
 }
 
 use OrderSide as Side;
@@ -1443,13 +1570,13 @@ struct HistoryEntry {
 }
 
 impl History {
-    fn add(&mut self, entry: HistoryEntry, codes: &[String]) {
+    fn add(&mut self, entry: HistoryEntry, input: &Input) {
         let index = self
             .0
             .iter()
             .position(|previous| {
                 previous.day < entry.day
-                    || previous.day == entry.day && codes[previous.code] < codes[entry.code]
+                    || previous.day == entry.day && input.compare_carriers(previous.code,entry.code).is_lt()
             })
             .unwrap_or(self.0.len());
         self.0.insert(index, entry);
@@ -1735,6 +1862,7 @@ fn replay_account<'a>(
     }
     let mixed = input.dividend_income;
     let costs = Costs {
+        early_transfer: None,
         multiple: input.cost_multiple,
         statutory_fixed: mixed || input.statutory_fixed,
         slippage: input.slippage_bps.map_or(
@@ -1778,7 +1906,7 @@ fn replay_account<'a>(
     let mut next_lot = 0;
     let first = market.days[market.window.start];
     let issue_days: Vec<_> = input
-        .action_issues
+        .market_issues()
         .iter()
         .map(|issue| {
             if !matches!(
@@ -2105,7 +2233,7 @@ fn replay_account<'a>(
                         .then_with(|| input.codes[a.0].cmp(&input.codes[b.0]))
                 });
                 for (code, shares, _) in inventory {
-                    let quote = input.quotes[index][code];
+                    let quote = input.prices()[index][code];
                     let Some(open) = (if input.opening_clock.legacy() { quote.open } else { quote.pre_close })
                         .filter(|price| positive(*price))
                     else {
@@ -2115,7 +2243,7 @@ fn replay_account<'a>(
                     if input.slippage_bps.is_some() {
                         estimate *= 1.0 - costs.slippage;
                     }
-                    let units = Units::for_symbol(&input.codes[code]);
+                    let units = input.units(code);
                     let step = units.step as f64;
                     let lots = ((required + 5.0) / estimate / step).ceil();
                     let requested = units.floor(lots * step)?.max(units.minimum);
@@ -2157,9 +2285,10 @@ fn replay_account<'a>(
         let mut sized = Vec::with_capacity(requests.len());
         for request in requests {
             let code = request.code;
+            let costs = costs.for_code(input, code);
             let old = held.get(&code).copied().unwrap_or(0);
-            let quote = input.quotes[index][code];
-            let units = Units::for_symbol(&input.codes[code]);
+            let quote = input.prices()[index][code];
+            let units = input.units(code);
             let delta = if let Some((quantity, _)) = request.declared {
                 Some(quantity)
             } else if let Some(sale) = request.sale {
@@ -2199,18 +2328,40 @@ fn replay_account<'a>(
                 (!left_delta.is_some_and(|q| q < 0))
                     .cmp(&!right_delta.is_some_and(|q| q < 0))
                     .then_with(|| left.rank.partial_cmp(&right.rank).unwrap())
-                    .then_with(|| input.codes[left.code].cmp(&input.codes[right.code]))
+                    .then_with(|| input.compare_carriers(left.code, right.code))
             });
         }
         let mut stock_fills = Vec::new();
         let mut held_slots = held.len();
+        let mut buy_caps = None;
         for (sequence, (request, previous_quantity, quote, units, mut delta)) in
-            sized.into_iter().enumerate()
+            sized.iter().copied().enumerate()
         {
             let code = request.code;
+            let costs = costs.for_code(input, code);
             let symbol = input.codes[code].as_str();
             let stock = market.stocks[code];
             let available_cash = (cash - reserve - cents_value(tax_book.payable)).max(0.0);
+            if input.trend_market.is_some() && buy_caps.is_none() && delta.is_some_and(|n| n > 0) {
+                let mut basket = Vec::new();
+                for &(buy, held, q, lot, size) in &sized[sequence..] {
+                    let Some(n) = size.filter(|n| *n > 0) else { continue };
+                    let Some(open) = q.open else { continue };
+                    let price = open * (1.0 + costs.slippage);
+                    if !market.block(index,buy.code,q,true,false).is_empty()
+                        || !market.block(index,buy.code,Quote { open: Some(price), ..q },true,true).is_empty()
+                        || !history.deferral(index,buy.code,Side::Buy,n as f64 * open,false).is_empty()
+                        || omit(date,&input.codes[buy.code],true) { continue; }
+                    let shares = lot.buy(n.min(lot.floor(q.adv20.unwrap() * 0.01 / open)?));
+                    if shares > 0 {
+                        basket.push(OpeningBuy { code: buy.code, shares, price, minimum: lot.minimum,
+                            step: lot.step, weight: buy.weight.unwrap(), new_slot: held == 0 });
+                    }
+                }
+                let free_slots = input.slot_limit.unwrap_or(usize::MAX).saturating_sub(held_slots);
+                buy_caps = Some(allocate_buys(basket, free_slots, available_cash, |c,n,p|
+                    costs.for_code(input,c).fee(n as f64*p,day,true,false,n)));
+            }
             if input.opening_clock.legacy() && delta == Some(0) && request.invest_cash {
                 delta = Some(costs.target(
                     day,
@@ -2244,7 +2395,7 @@ fn replay_account<'a>(
             } else {
                 previous_quantity
             };
-            let mut status = market.block(index, code, quote);
+            let mut status = market.block(index, code, quote, delta.unwrap_or(0) > 0, false);
             if exchange.as_ref().is_some_and(|state| {
                 state.old == code
                     && date >= state.terms.lock
@@ -2303,7 +2454,7 @@ fn replay_account<'a>(
                     Quote {
                         open: model_price,
                         ..quote
-                    },
+                    }, quantity > 0, true,
                 ));
             }
             if status.is_empty()
@@ -2346,7 +2497,9 @@ fn replay_account<'a>(
                 }
                 if quantity > 0 {
                     let ceiling = quantity.min(capacity);
-                    if declared.is_some() {
+                    if let Some(caps) = &buy_caps {
+                        filled = caps.get(&code).copied().unwrap_or(0);
+                    } else if declared.is_some() {
                         filled = costs.affordable_order(
                             &market, index, code, units, ceiling, model_price, available_cash,
                         );
@@ -2354,7 +2507,7 @@ fn replay_account<'a>(
                         filled = units.buy(ceiling);
                         while filled > 0 {
                             let notional = filled as f64 * model_price;
-                            if notional + costs.fee(notional, day, stock, false)
+                            if notional + costs.fee(notional, day, stock, false, filled)
                                 <= available_cash + 1e-8
                             {
                                 break;
@@ -2412,7 +2565,7 @@ fn replay_account<'a>(
                 }
                 if filled != 0 {
                     let notional = filled as f64 * model_price;
-                    fee = costs.fee(notional.abs(), day, stock, filled < 0);
+                    fee = costs.fee(notional.abs(), day, stock, filled < 0, filled);
                     if declared.is_some()
                         && (old.checked_add(filled).is_none()
                             || !notional.is_finite()
@@ -2422,7 +2575,7 @@ fn replay_account<'a>(
                             "Explicit fill exceeds checked account range: {date}/{symbol}"
                         )));
                     }
-                    if mixed && stock && declared.is_some() {
+                    if mixed && stock && (declared.is_some() || input.trend_market.is_some()) {
                         if filled > 0 {
                             tax_book.acquire(code, day, next_day, filled);
                         } else {
@@ -2434,7 +2587,7 @@ fn replay_account<'a>(
                                 day,
                                 date,
                                 next_session,
-                                Some(&target_id),
+                                declared.map(|_|target_id.as_str()),
                                 -filled,
                             )?;
                         }
@@ -2466,10 +2619,10 @@ fn replay_account<'a>(
                                 code,
                                 side,
                             },
-                            &input.codes,
+                            input,
                         );
                     }
-                    if mixed && stock && declared.is_none() {
+                    if mixed && stock && declared.is_none() && input.trend_market.is_none() {
                         stock_fills.push((code, filled, book.orders.len()));
                     }
                     if old == 0 && filled > 0 {
@@ -2568,7 +2721,7 @@ fn replay_account<'a>(
         cash -= posted;
         total_withdrawals += posted;
         for terms in reverse_splits {
-            if !input.quotes[index][terms.code].close.is_some_and(positive) {
+            if !input.prices()[index][terms.code].close.is_some_and(positive) {
                 return Err(invalid(format!(
                     "ETF reverse split requires a raw effect-session close: {}",
                     terms.source.event_id
@@ -2576,11 +2729,20 @@ fn replay_account<'a>(
             }
         }
         if let Some(state) = &exchange {
-            state.value_transfers(&mut exchange_day, &input.quotes[index])?;
+            state.value_transfers(&mut exchange_day, &input.prices()[index])?;
         }
         let mut market_value = 0.0;
         let mut positions = 0;
-        for &code in &market.sorted_codes {
+        let active;
+        let valuation_codes = if input.trend_market.is_some() {
+            let mut codes: Vec<_> = before.keys().chain(totals.fills.keys()).chain(totals.adjustments.keys())
+                .chain(totals.attribution.keys()).copied().collect();
+            codes.sort_by(|a,b| input.compare_carriers(*a,*b));
+            codes.dedup();
+            active = codes;
+            &active
+        } else { &market.sorted_codes };
+        for &code in valuation_codes {
             let before = before.get(&code).copied().unwrap_or(0);
             let fills = totals.fills.get(&code);
             let fill = fills.map_or(0, |item| item.quantity);
@@ -2599,7 +2761,7 @@ fn replay_account<'a>(
             {
                 continue;
             }
-            let quote = input.quotes[index][code];
+            let quote = input.prices()[index][code];
             let previous_mark = security.as_ref().and_then(|security| security.mark);
             let close = if exchange
                 .as_ref()
@@ -2663,7 +2825,7 @@ fn replay_account<'a>(
         if let Some(state) = &mut exchange {
             market_value += state.close(
                 date,
-                &input.quotes[index],
+                &input.prices()[index],
                 &exchange_day,
                 &mut book,
                 last_nav,
@@ -2785,13 +2947,15 @@ fn replay_account<'a>(
     }
     if mixed {
         let mut issues = Vec::new();
-        for issue in &input.action_issues {
+        for issue in input.market_issues() {
             let affects_positions = affected_issue(
                 issue,
                 &book.positions,
                 &input.sessions[market.window.clone()],
             );
-            if affects_positions {
+            let delisting = input.trend_market.is_some() && issue.exposure_basis.as_deref()==Some("ownership_at_delisting")
+                && issue.ex_date.is_some() && input.delist_dates().get(&issue.ts_code)==issue.ex_date.as_ref();
+            if affects_positions && !delisting {
                 return Err(invalid(format!(
                     "Held stock cash corporate action unresolved: {}: {}",
                     issue.ts_code, issue.error
@@ -3377,8 +3541,8 @@ fn tax_aware_requests(
             let amount = holding.quantity as f64 * holding.close;
             let gain = amount * (new_yield - old_yield);
             let friction = amount * 2.0 * slippage
-                + costs.fee(amount * (1.0 - slippage), day, true, true)
-                + costs.fee(amount * (1.0 + slippage), day, true, false);
+                + costs.fee(amount * (1.0 - slippage), day, true, true, 0)
+                + costs.fee(amount * (1.0 + slippage), day, true, false, 0);
             if gain > holding.estimated_tax + friction {
                 continue;
             }

@@ -49,12 +49,13 @@ def collect(root, cohorts):
     bind_delivery(ledger,index,reference(root/'protocol-freeze.json'),reference(dest/'target-event.json'))
     proposal = Path(protocol['proposal_ref']['path'])
     mechanisms = set(proposal.read_text(encoding='utf8').splitlines())
+    stock = protocol.get('formation_contract')=='trend_stock_round_v1'
     experiments = []
-    for role in protocol['candidate_ids']:
+    for role in (protocol['candidate_roles'] if stock else protocol['candidate_ids']):
         line = proposal_formula(protocol['signals'][role], mechanisms)
         experiments.append(dict(item_id=role,round_number=protocol['round_number'],lane=task['lane'],formula=line,
                                 mechanism=protocol['signals'][role]['mechanism'],sources=protocol['source_sha256'],
-                                universe='formation-day dynamic ETF universe',decision_time='20:00',timezone='Asia/Shanghai',
+                                universe='formation-day SH/SZ A-share universe' if stock else 'formation-day dynamic ETF universe',decision_time='20:00',timezone='Asia/Shanghai',
                                 execution_time='next eligible scheduled opening'))
     release = daily_release()
     config = read(release/'installation.json')

@@ -123,9 +123,9 @@ impl NormalWorker<'_> {
         let outcome = (|| -> Result<Value> {
             let runner = NativeRunner::select(&plan)?;
             let (replay, audited) = fresh_directories(self.work_root, wire::text(&job, "run_id"),
-                matches!(runner, NativeRunner::CashOrders), plan["execution"]["formation_contract"] == "trend_round")?;
+                matches!(runner, NativeRunner::CashOrders), crate::worker_orders::campaign_books(&plan))?;
             started = Instant::now();
-            let mut markets = crate::trend_replay::MarketCache::default();
+            let mut markets = crate::worker_orders::MarketCache::default();
             let receipt = runner.replay(&plan, release, &origin, &replay, &mut markets)?;
             let seconds = started.elapsed().as_secs_f64();
             job = queue.transition(&job, "verifying", None, Some(seconds))?;

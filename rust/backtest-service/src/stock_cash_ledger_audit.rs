@@ -333,8 +333,8 @@ impl<'a> Market<'a> {
             || sessions.windows(2).any(|pair| pair[0] >= pair[1])
             || symbols.len() != input.codes.len()
             || stocks.iter().any(|code| !symbols.contains_key(code))
-            || input.quotes.len() != sessions.len()
-            || input.quotes.iter().any(|row| row.len() != symbols.len())
+            || input.prices().len() != sessions.len()
+            || input.prices().iter().any(|row| row.len() != symbols.len())
         {
             return Err(source("market axes or calendar"));
         }
@@ -429,26 +429,35 @@ impl<'a> Market<'a> {
         ))
     }
     fn is_delisted(&self, index: usize, code: usize) -> bool {
-        self.input.delisted.get(&self.input.codes[code]).is_some_and(|end| end <= &self.input.sessions[index])
+        self.input.delist_dates().get(&self.input.codes[code]).is_some_and(|end| end <= &self.input.sessions[index])
     }
     fn sizing_price(&self, index: usize, code: usize) -> Option<f64> {
-        let quote = self.input.quotes[index][code];
+        let quote = self.input.prices()[index][code];
         (if self.input.opening_clock.legacy() { quote.open } else { quote.pre_close }).filter(|p| positive(*p))
     }
-    fn can_fill(&self, index: usize, code: usize, quote: Quote, price: f64) -> bool {
-        self.block(index, code, quote, Some(price)).is_none()
+    fn lot(&self, code: usize) -> (i64,i64,i64) {
+        if let Some(market) = &self.input.trend_market {
+            return match market.instruments[code].board_lot_rule {
+                crate::stock_cash_account::BoardLot::Main => (100,100,i64::MAX),
+                crate::stock_cash_account::BoardLot::Star => (200,1,50_000),
+            };
+        }
+        normal_lot(&self.input.codes[code])
+    }
+    fn can_fill(&self, index: usize, code: usize, quote: Quote, price: f64, buy: bool, modeled: bool) -> bool {
+        self.block(index, code, quote, Some(price),buy,modeled).is_none()
     }
     fn block(
         &self,
         index: usize,
         code: usize,
         quote: Quote,
-        price: Option<f64>,
+        price: Option<f64>, buy: bool, modeled: bool,
     ) -> Option<&'static str> {
         if self.is_delisted(index, code) {
             return Some("delisted");
         }
-        if self.suspended(index, code) {
+        if self.suspended(index, code) || self.input.trend_market.as_ref().is_some_and(|m| m.halt_status[index][code] != 0) {
             return Some("suspended");
         }
         let Some(price) = price.filter(|price| positive(*price)) else {
@@ -459,6 +468,18 @@ impl<'a> Market<'a> {
         }
         if !quote.adv20.is_some_and(positive) {
             return Some("missing_prior_liquidity");
+        }
+        if let Some(m) = &self.input.trend_market {
+            return match m.limit_status[index][code] {
+                2 => None,
+                1 => {
+                    let (lo, hi) = (quote.down_limit.unwrap(), quote.up_limit.unwrap());
+                    ((modeled && (price < lo || price > hi))
+                        || (!modeled && ((buy && price >= hi) || (!buy && price <= lo))))
+                        .then_some("stock_price_limit")
+                }
+                _ => Some("missing_native_limit"),
+            };
         }
         if self.stock(code) {
             let Some((up, down)) = quote
@@ -479,7 +500,7 @@ impl<'a> Market<'a> {
         if self.is_delisted(index, code) {
             return Ok(0.0);
         }
-        if let Some(close) = self.input.quotes[index][code]
+        if let Some(close) = self.input.prices()[index][code]
             .close
             .filter(|price| positive(*price))
         {
@@ -487,8 +508,8 @@ impl<'a> Market<'a> {
         }
         let symbol = &self.input.codes[code];
         let day = &self.input.sessions[index];
-        if !self.input.opening_clock.legacy() && self.valuation_halts.contains(&(day.as_str(), symbol.as_str())) {
-            if let Some(price) = self.input.quotes[index][code].open.filter(|p| positive(*p)).or(previous) {
+        if !self.input.opening_clock.legacy() && (self.valuation_halts.contains(&(day.as_str(), symbol.as_str())) || self.input.trend_market.as_ref().is_some_and(|m| m.halt_status[index][code] == 2)) {
+            if let Some(price) = self.input.prices()[index][code].open.filter(|p| positive(*p)).or(previous) {
                 return Ok(price);
             }
         }
@@ -514,7 +535,13 @@ impl<'a> Market<'a> {
         } else {
             0.0
         };
-        let transfer = if self.stock(code) {
+        let transfer = if let Some(m) = self.input.trend_market.as_ref().filter(|_| iso.as_str() < "2015-08-01") {
+            let instrument = &m.instruments[code];
+            match instrument.exchange {
+                crate::stock_cash_account::StockExchange::SZSE => notional * 0.0000255,
+                crate::stock_cash_account::StockExchange::SSE => fill.unsigned_abs() as f64 * instrument.face_value * 0.0003,
+            }
+        } else if self.stock(code) {
             notional
                 * if iso.as_str() < "2022-04-29" {
                     0.00002
@@ -767,7 +794,7 @@ fn corporate<'a>(
     let mut tax_records = BTreeMap::<usize, Vec<_>>::new();
     let mut by_day = BTreeMap::<usize, CashActionDay>::new();
     let mut expected = BTreeMap::new();
-    for action in &market.input.actions {
+    for action in market.input.market_actions() {
         let id = action.event_id.as_str();
         if id.is_empty() || !ids.insert(id) {
             return Err(source("duplicate corporate event identity"));
@@ -971,7 +998,7 @@ fn verify_issues(
     rows: &[Row],
 ) -> Result<()> {
     let mixed = market.input.dividend_income;
-    if mixed && rows.len() != market.input.action_issues.len() {
+    if mixed && rows.len() != market.input.market_issues().len() {
         return Err(mismatch(
             "stock_cash_audit_action",
             "unresolved issue inventory differs",
@@ -979,7 +1006,7 @@ fn verify_issues(
     }
     let first = market.sessions[market.range.start];
     let last = market.sessions[market.range.end - 1];
-    for (i, issue_row) in market.input.action_issues.iter().enumerate() {
+    for (i, issue_row) in market.input.market_issues().iter().enumerate() {
         let code = market.symbols.get(issue_row.ts_code.as_str()).copied();
         let record = issue_row.record_date.as_deref().map(date).transpose()?;
         let ex = issue_row.ex_date.as_deref().map(date).transpose()?;
@@ -1026,7 +1053,9 @@ fn verify_issues(
                         .is_some_and(|row| row.int("position_before").is_ok_and(|q| q > 0))
                 })
         }} else { false };
-        if affected {
+        let delisting = market.input.trend_market.is_some() && issue_row.exposure_basis.as_deref()==Some("ownership_at_delisting")
+            && issue_row.ex_date.is_some() && market.input.delist_dates().get(&issue_row.ts_code)==issue_row.ex_date.as_ref();
+        if affected && !delisting {
             return Err(mismatch(
                 "stock_cash_audit_action",
                 format!("unresolved held corporate action: {}", issue_row.ts_code),
@@ -1034,7 +1063,7 @@ fn verify_issues(
         }
         if mixed {
             let row = &rows[i];
-            if row.yes("affects_positions")?
+            if row.yes("affects_positions")? != affected
                 || row.text("ts_code")? != issue_row.ts_code
                 || row.maybe_text("event_id")? != issue_row.event_id.as_deref()
                 || row.maybe_date("record_date")? != record
@@ -1531,9 +1560,9 @@ fn available_shares(lots: &[Lot], day: usize) -> Result<i64> {
         .try_fold(0_i64, |sum, lot| count_add(sum, lot.shares))
 }
 
-fn sell(lots: &mut Vec<Lot>, day: usize, code: &str, shares: i64) -> Result<()> {
+fn sell(lots: &mut Vec<Lot>, day: usize, rules: (i64,i64,i64), shares: i64) -> Result<()> {
     let available = available_shares(lots, day)?;
-    let (minimum, step, maximum) = normal_lot(code);
+    let (minimum, step, maximum) = rules;
     if shares > available
         || shares > maximum
         || shares < available && (shares < minimum || shares % step != 0)
@@ -1776,8 +1805,8 @@ fn declared_execution(
     if exchange.is_some_and(|event| event.old_trading_closed(index, market, code)) {
         return Ok((0, "old_share_exchange"));
     }
-    let quote = market.input.quotes[index][code];
-    if let Some(reason) = market.block(index, code, quote, quote.open) {
+    let quote = market.input.prices()[index][code];
+    if let Some(reason) = market.block(index, code, quote, quote.open,intent.side == OrderSide::Buy,false) {
         return Ok((0, reason));
     }
     let opening = quote.open.unwrap();
@@ -1793,7 +1822,7 @@ fn declared_execution(
         }
     }
     let price = opening * (1.0 + if buy { market.slip() } else { -market.slip() });
-    if let Some(reason) = market.block(index, code, quote, Some(price)) {
+    if let Some(reason) = market.block(index, code, quote, Some(price),buy,true) {
         let status = match reason {
             "stock_price_limit" => "slippage_stock_price_limit",
             "conservative_fund_band" => "slippage_conservative_fund_band",
@@ -1811,7 +1840,7 @@ fn declared_execution(
     }) {
         return Ok((0, "limit_price_not_met"));
     }
-    let (minimum, step, maximum) = normal_lot(&intent.ts_code);
+    let (minimum, step, maximum) = market.lot(code);
     let capacity = floor_shares(quote.adv20.unwrap() * 0.01 / opening, step)? - used_capacity;
     let ceiling = intent.quantity.min(capacity).min(maximum);
     let filled = if buy {
@@ -1875,7 +1904,7 @@ fn affordable_buy(
     price: f64,
     budget: f64,
 ) -> i64 {
-    let (minimum, step, _) = normal_lot(&market.input.codes[code]);
+    let (minimum, step, _) = market.lot(code);
     let (mut lower, mut upper) = (0, ceiling / step);
     // Positive fees and prices make affordability monotone across board lots.
     while lower < upper {
@@ -1904,7 +1933,7 @@ fn target_shares(
     open: f64,
     budget: f64,
 ) -> Result<i64> {
-    let (_, step, _) = normal_lot(&market.input.codes[code]);
+    let (_, step, _) = market.lot(code);
     Ok(affordable_buy(
         market,
         index,
@@ -1937,7 +1966,7 @@ fn reserve_sales(
         let Some(open) = market.sizing_price(index, code) else { continue };
         let mut price = open * 0.997;
         if market.input.slippage_bps.is_some() { price *= 1.0 - market.slip(); }
-        let (minimum, step, maximum) = normal_lot(&market.input.codes[code]);
+        let (minimum, step, maximum) = market.lot(code);
         let lots = ((required + 5.0) / price / step as f64).ceil();
         let quantity = floor_shares(lots * step as f64, step)?.clamp(minimum, maximum).min(shares);
         sales.insert(code, quantity);
@@ -2032,7 +2061,7 @@ fn sizing_plan(
                     })
                 }
             })
-            .then_with(|| market.input.codes[left.code].cmp(&market.input.codes[right.code]))
+            .then_with(|| market.input.compare_carriers(left.code,right.code))
     });
     if intents.len() != orders.len() {
         return Err(mismatch(
@@ -2100,10 +2129,9 @@ impl FilledHistory {
         }
     }
 
-    fn record_fill(&mut self, codes: &[String], day: usize, code: usize, fill: i64) {
-        let key = (day, codes[code].as_str());
+    fn record_fill(&mut self, input: &Input, day: usize, code: usize, fill: i64) {
         let boundary = self.0.partition_point(|&(session, symbol, _)| {
-            (session, codes[symbol].as_str()) < key
+            session < day || session==day && input.compare_carriers(symbol,code).is_lt()
         });
         // Ascending history is read in reverse. Inserting before equal keys
         // preserves the original earlier-fill priority at the cutoff.
@@ -2133,7 +2161,7 @@ impl SizingDay<'_> {
         history: &FilledHistory,
     ) -> Result<i64> {
         let code = intent.code;
-        let quote = market.input.quotes[index][code];
+        let quote = market.input.prices()[index][code];
         let delta = if market.input.opening_clock.legacy() && intent.cash_only && intent.delta == Some(0) {
             Some(target_shares(
                 market,
@@ -2164,7 +2192,7 @@ impl SizingDay<'_> {
         }
         let Some(open) = quote
             .open
-            .filter(|price| market.can_fill(index, code, quote, *price))
+            .filter(|price| market.can_fill(index, code, quote, *price,request>0,false))
         else {
             return Ok(0);
         };
@@ -2184,10 +2212,10 @@ impl SizingDay<'_> {
             return Ok(0);
         }
         let price = open * (1.0 + market.slip() * request.signum() as f64);
-        if market.input.slippage_bps.is_some() && !market.can_fill(index, code, quote, price) {
+        if market.input.slippage_bps.is_some() && !market.can_fill(index, code, quote, price,request>0,true) {
             return Ok(0);
         }
-        let (minimum, step, maximum) = normal_lot(&market.input.codes[code]);
+        let (minimum, step, maximum) = market.lot(code);
         let capacity = floor_shares(quote.adv20.unwrap() * 0.01 / open, step)?;
         if request > 0 {
             return Ok(affordable_buy(
@@ -2228,6 +2256,38 @@ struct ExplicitSizingDay<'a> {
     historical: Option<HistoricalSizing<'a>>,
 }
 
+/// Recover the largest affordable common fraction on [0,1] from the independent
+/// lot, fee and opening-eligibility reconstruction. Positive IEEE doubles are
+/// ordered by their bits, so this searches every representable fraction.
+fn audit_opening_buys(market: &Market, day: usize, basket: &[crate::stock_cash_account::OpeningBuy],
+                      seats: usize, available: f64) -> BTreeMap<usize, i64> {
+    let mut weights: Vec<_> = basket.iter().filter(|b| b.new_slot).map(|b| b.weight).collect();
+    weights.sort_by(|a,b| b.total_cmp(a));
+    let first_excluded = weights.get(seats);
+    let eligible: Vec<_> = basket.iter().filter(|b| !b.new_slot || first_excluded.is_none_or(|w| b.weight > *w)).collect();
+    let quantity = |b: &crate::stock_cash_account::OpeningBuy, scale: f64| {
+        let lots = ((b.shares / b.step) as f64 * scale).floor() as i64;
+        let shares = lots * b.step;
+        if shares < b.minimum { 0 } else { shares }
+    };
+    let affordable = |bits| {
+        let scale = f64::from_bits(bits);
+        let mut debit: Vec<_> = eligible.iter().map(|b| {
+            let n = quantity(b,scale);
+            if n == 0 { 0.0 } else { n as f64 * b.price + market.fee(day,b.code,n,b.price) }
+        }).collect();
+        debit.sort_by(f64::total_cmp);
+        debit.iter().sum::<f64>() <= available
+    };
+    let mut upper = 1.0_f64.to_bits();
+    let mut lower = if affordable(upper) { upper } else { 0 };
+    while lower < upper {
+        let middle = lower + (upper - lower).div_ceil(2);
+        if affordable(middle) { lower = middle; } else { upper = middle - 1; }
+    }
+    eligible.iter().map(|b| (b.code,quantity(b,f64::from_bits(lower)))).collect()
+}
+
 fn verify_orders(
     market: &Market,
     index: usize,
@@ -2245,6 +2305,7 @@ fn verify_orders(
 ) -> Result<OrderDay> {
     let mut totals = OrderDay::default();
     let mut first_buy = false;
+    let mut buy_caps = None;
     let mut consumed_tax = BTreeSet::new();
     let mut slots = inventory
         .values()
@@ -2255,8 +2316,7 @@ fn verify_orders(
     let track_history = explicit.as_ref().is_none_or(|orders| orders.historical.is_some());
     for (row, order) in orders.iter().enumerate() {
         let code = market.symbol(order)?;
-        let symbol = &market.input.codes[code];
-        let quote = market.input.quotes[index][code];
+        let quote = market.input.prices()[index][code];
         let movement = movements.entry(code).or_default();
         let before = count_add(
             count_add(movement.before, movement.adjustment)?,
@@ -2286,6 +2346,23 @@ fn verify_orders(
         if let Some(sizing) = &sizing {
             let available = (*cash - reserve - payable).max(0.0);
             let lots = inventory.get(&code).map_or(&[][..], Vec::as_slice);
+            if market.input.trend_market.is_some() && buy_caps.is_none() && sizing.intents[row].delta.is_some_and(|n| n > 0) {
+                use crate::stock_cash_account::OpeningBuy;
+                let mut basket = Vec::new();
+                for (candidate, record) in sizing.intents[row..].iter().zip(&orders[row..]) {
+                    if !candidate.delta.is_some_and(|n| n > 0) { continue; }
+                    let c = candidate.code;
+                    let holding = inventory.get(&c).map_or(&[][..], Vec::as_slice);
+                    let n = sizing.fill(market,index,candidate,record,f64::MAX,0,holding,history)?;
+                    if n > 0 {
+                        let (minimum,step,_) = market.lot(c);
+                        let price = market.input.prices()[index][c].open.unwrap() * (1.0 + market.slip());
+                        basket.push(OpeningBuy { code:c, shares:n, price, minimum, step, weight:candidate.weight, new_slot:candidate.old==0 });
+                    }
+                }
+                let seats = market.input.slot_limit.unwrap_or(usize::MAX).saturating_sub(slots);
+                buy_caps = Some(audit_opening_buys(market,index,&basket,seats,available));
+            }
             let expected = sizing.fill(
                 market,
                 index,
@@ -2296,6 +2373,9 @@ fn verify_orders(
                 lots,
                 history,
             )?;
+            let expected = if sizing.intents[row].delta.is_some_and(|n| n > 0) {
+                buy_caps.as_ref().map_or(expected, |caps| caps.get(&code).copied().unwrap_or(0))
+            } else { expected };
             if fill != expected {
                 return Err(quantity_error(
                     market,
@@ -2344,9 +2424,9 @@ fn verify_orders(
                 .open
                 .ok_or_else(|| source("order raw opening quote is absent"))?;
             let modeled = opening * (1.0 + market.slip() * fill.signum() as f64);
-            if !market.can_fill(index, code, quote, opening)
+            if !market.can_fill(index, code, quote, opening,fill>0,false)
                 || (market.input.slippage_bps.is_some() || explicit.is_some())
-                    && !market.can_fill(index, code, quote, modeled)
+                    && !market.can_fill(index, code, quote, modeled,fill>0,true)
             {
                 return Err(mismatch(
                     "stock_cash_audit_execution",
@@ -2380,7 +2460,7 @@ fn verify_orders(
             let book = inventory.entry(code).or_default();
             if fill > 0 {
                 first_buy = true;
-                let (minimum, step, maximum) = normal_lot(symbol);
+                let (minimum, step, maximum) = market.lot(code);
                 if fill < minimum
                     || fill % step != 0
                     || fill > maximum
@@ -2397,7 +2477,7 @@ fn verify_orders(
                     shares: fill,
                 });
             } else {
-                sell(book, index, symbol, -fill)?;
+                sell(book, index, market.lot(code), -fill)?;
             }
             let expected_tax = if fill < 0 {
                 consumed_tax.insert(code);
@@ -2412,7 +2492,7 @@ fn verify_orders(
                 0.0
             };
             checks.amount("order dividend tax vs tax ledger", assessed, expected_tax)?;
-            if explicit.is_some() && market.input.dividend_income {
+            if (explicit.is_some() || market.input.trend_market.is_some()) && market.input.dividend_income {
                 payable += expected_tax;
             }
             *cash -= signed
@@ -2454,7 +2534,7 @@ fn verify_orders(
             *cash,
         )?;
         if track_history && fill != 0 {
-            history.record_fill(&market.input.codes, index, code, fill);
+            history.record_fill(market.input, index, code, fill);
         }
     }
     if tax.is_some_and(|tax| {
@@ -2573,7 +2653,7 @@ fn reconcile_positions<'a>(
             RATE,
         )?;
         let stale = held > 0 && (market.is_delisted(index, code)
-            || !market.input.quotes[index][code].close.is_some_and(positive));
+            || !market.input.prices()[index][code].close.is_some_and(positive));
         if row.yes("stale_valuation")? != stale {
             return Err(mismatch(
                 "stock_cash_audit_positions",

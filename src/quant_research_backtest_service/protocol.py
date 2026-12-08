@@ -111,7 +111,8 @@ class PlanRegistry:
                                                                               'fire_historical_cost', 'trend_historical_cost',
                                                                               'trend_historical_native_cost',
                                                                               'trend_recent_reconstruction', 'dividend_core_satellite',
-                                                                              'dividend_first_round', 'dividend_search', 'trend_round')
+                                                                              'dividend_first_round', 'dividend_search', 'trend_round',
+                                                                              'trend_stock_round_v1')
                     and plan['disclosure'] in ('owner', 'restricted'), 'invalid_plan_policy')
             account_matrix(plan['accounts'], bare=True)
             key = (plan['trial_id'], plan['definition_sha256'])

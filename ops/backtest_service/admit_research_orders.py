@@ -103,6 +103,19 @@ def prepare(args, *, timer=None):
 
 def _form_registered(args, plan, source, target, output, binary, settings, original, store, timer):
     runner, execution = plan['runner'], plan['execution']
+    if runner == "trend_stock_round_v1":
+        from .formed_research_orders import external_study
+        study, proof, cutoff, rows = external_study(original,store,execution["formed_study_ref"]["sha256"],
+            output/"formation",binary,trial=args.order_trial,timer=timer)
+        require(study["task_id"]==plan["task_id"] and study["lane"]==plan["lane"] and
+                study["formation_contract"]==runner and rows and
+                [{k:r[k] for k in ("role","cohort","scenario")} for r in rows]==plan["accounts"],
+                "registered_stock_study_matrix_differs")
+        admission={k:study[k] for k in ("formation_contract","task_id","lane","strategy_ref","market_ref","accounts","source_execution")}
+        admission.update(schema="qr-research-order-admission-v2",trial_id=args.order_trial,principal="research",
+            build_sha256=settings["build_sha256"],formation_ref=proof,clock=dict(information_cutoff=cutoff,
+            execution_phase="open",timezone="Asia/Shanghai"))
+        return publish_spec(target,output/"formation",admission,rows)
     destination = output / 'formation'
     output.mkdir(parents=True, exist_ok=False)
     argv = [binary]

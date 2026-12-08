@@ -140,6 +140,15 @@ impl<'a> Frozen<'a> {
     }
 }
 pub(crate) fn formed_scenario(lane: &str, input: &crate::stock_cash_account::Input) -> Option<&'static str> {
+    if input.trend_market.is_some() {
+        if lane != "trend_following" || input.initial_cash != 100_000.0 || input.cost_multiple != 1.0
+            || !input.statutory_fixed || !input.dividend_income || input.withdrawal
+            || input.opening_clock.legacy() { return None; }
+        return match (input.delay, input.slippage_bps) {
+            (1,Some(25.0)) => Some("normal"), (1,Some(50.0)) => Some("cost"),
+            (2,Some(25.0)) => Some("delay"), _ => None,
+        };
+    }
     Some(match (lane, input.initial_cash, input.cost_multiple, input.delay, input.withdrawal) {
         ("a_share_dividend_income", 1_000_000.0, 1.0, 1, false) => "normal",
         ("a_share_dividend_income", 1_000_000.0, 2.0, 1, false) => "high_cost",

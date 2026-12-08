@@ -26,6 +26,7 @@ pub const RUNNERS: &[&str] = &[
     "dividend_first_round",
     "dividend_search",
     "trend_round",
+    "trend_stock_round_v1",
 ];
 
 pub type Roles = BTreeSet<(String, String, String)>;

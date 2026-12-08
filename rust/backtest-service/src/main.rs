@@ -24,6 +24,7 @@ mod plan;
 mod queue;
 mod resource_governor;
 mod stock_cash_account;
+mod stock_shared_market;
 mod strategy_order;
 mod stock_order_formation;
 mod stock_cash_ledger_audit;
@@ -269,6 +270,8 @@ fn run() -> Result<()> {
         ["replay-order-days", input, digest] => orders_interactive::run(Path::new(input), digest),
         ["replay-trend-batch", directory] => orders_interactive::run_trend_batch(Path::new(directory)),
         ["replay-trend-days", input, digest] => orders_interactive::run_trend(Path::new(input), digest),
+        ["form-stock-trend-batch", packet, manifest, digest] =>
+            stock_shared_market::form_batch(Path::new(packet),Path::new(manifest),digest),
         ["form-target-orders", input, digest] => {
             let bytes = fs::read(checked_file(Path::new(input))?).map_err(|_| Error::bad("formation_input_unavailable"))?;
             if wire::sha256(&bytes) != *digest { return Err(Error::bad("formation_input_sha256_differs")); }

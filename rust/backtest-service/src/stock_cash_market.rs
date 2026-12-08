@@ -315,6 +315,7 @@ impl Market {
             ));
         }
         Ok(Input {
+            trend_market: None,
             opening_clock: ExecutionClockVersion::default(),
             valuation_halts: Vec::new(),
             sessions: self.sessions,

@@ -51,6 +51,10 @@ pub(crate) fn check(admission: &Value, plan: &Value) -> Result<()> {
             if let Some(source) = admission.get("source_execution") {
                 fields.push("source_execution");
                 let valid = match admission["formation_contract"].as_str() {
+                    Some("trend_stock_round_v1") => source["schema"]=="trend_stock_round_v1"
+                        && source["runtime_ref"]==admission["market_ref"] && source["opening_clock"]=="pre_open_v2"
+                        && source["initial_cash"]==100000 && plan["lane"]=="trend_following"
+                        && plan["accounts"].as_array().is_some_and(|a|a.iter().all(|r|r["cohort"]==source["cohort"])),
                     Some("dividend_search") => dividend_source_fields(source)
                         && reference(&source["freeze_ref"])
                         && ["input_zip_sha256","packet_sha256"].iter().all(|key| wire::digest(wire::text(source,key))),
@@ -69,10 +73,10 @@ pub(crate) fn check(admission: &Value, plan: &Value) -> Result<()> {
                 }
             }
             wire::fields(admission, &fields)
-                && (admission["formation_contract"] != "trend_diagnostic" || admission.get("source_execution").is_some())
+                && (!matches!(admission["formation_contract"].as_str(),Some("trend_diagnostic"|"trend_stock_round_v1")) || admission.get("source_execution").is_some())
                 && admission.get("source_execution") == plan["execution"].get("source_execution")
                 && matches!(admission["formation_contract"].as_str(),
-                    Some("trend_round" | "trend_diagnostic" | "dividend_search" | "dividend_core_satellite" | "fire_historical_cost" | "aer_reconstruction"))
+                    Some("trend_stock_round_v1" | "trend_round" | "trend_diagnostic" | "dividend_search" | "dividend_core_satellite" | "fire_historical_cost" | "aer_reconstruction"))
                 && admission["formation_contract"] == plan["execution"]["formation_contract"]
         }
         _ => false,

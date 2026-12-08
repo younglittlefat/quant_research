@@ -56,6 +56,8 @@
     "adapters/admission.py",
     "adapters/etf_source_capture.py",
     "adapters/etf_source_freeze.py",
+    "adapters/stock_source_capture.py",
+    "adapters/stock_source_freeze.py",
     "adapters/fsta_source_tail.py",
     "adapters/locked_valuation_admission.py",
     "adapters/market_inputs.py",

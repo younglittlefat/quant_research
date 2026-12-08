@@ -65,6 +65,9 @@ try {
             'tests/test_performance_anti_patterns.py', 'tests/test_spiral_errata_shield.py', 'tests/test_verify_gate.py'
         )
         if ($Full) { $suite += 'tests/test_four_lane_order_regression.py', 'tests/test_submit_orders_client.py' }
+        if ($Full -or ($changed -match 'stock_(cash|trend|order|shared)|dynamic_stock')) {
+            $suite += 'tests/engineering/test_dynamic_stock_engine.py'
+        }
         if ($Full -or $dynamicRound) {
             $suite += 'tests/engineering/test_dynamic_etf_performance_regressions.py'
         }

@@ -56,7 +56,7 @@ impl NativeRunner {
         }
     }
 
-    pub(crate) fn replay(self, plan: &Value, release: &Path, origin: &Value, output: &Path, markets: &mut trend_replay::MarketCache) -> Result<Value> {
+    pub(crate) fn replay(self, plan: &Value, release: &Path, origin: &Value, output: &Path, markets: &mut crate::worker_orders::MarketCache) -> Result<Value> {
         match self {
             Self::HistoricalTrend => {
                 let scope = worker_trend62::prepare_replay(plan, release, origin)?;
@@ -74,7 +74,7 @@ impl NativeRunner {
         }
     }
 
-    pub(crate) fn audit(self, packet: &Value, release: &Path, source: &Path, destination: &Path, markets: &mut trend_replay::MarketCache) -> Result<(Value, Value)> {
+    pub(crate) fn audit(self, packet: &Value, release: &Path, source: &Path, destination: &Path, markets: &mut crate::worker_orders::MarketCache) -> Result<(Value, Value)> {
         let plan = &packet["plan"];
         let files = &packet["replay_files"];
         match self {

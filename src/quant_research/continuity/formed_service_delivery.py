@@ -77,22 +77,28 @@ def comparison_spec(state, plan_ref, workload_ref, account_root, workspace):
     formation = document(p['formation_ref'],workspace)
     service = document(work['service_plan_ref'],workspace)
     execution = service['execution']
-    require(study['schema']=='qr-formed-research-study-v1' and strategy['schema']=='dynamic_etf_formed_trend_v1'
+    stock = study['formation_contract']=='trend_stock_round_v1'
+    contract, schema, policy = (('trend_stock_round_v1','dynamic_stock_formed_trend_v1','trend_stock_round_v1') if stock
+                                else ('trend_round','dynamic_etf_formed_trend_v1','trend_observed_open_v1'))
+    require(study['schema']=='qr-formed-research-study-v1' and strategy['schema']==schema
             and study['task_id']==protocol['task_id']==service['task_id']==p['task_id']
             and study['lane']==service['lane']==p['lane']=='trend_following'
             and service['runner']=='historical' and study['source_execution']==execution['source_execution']
             and study['accounts']==service['accounts'] and study['source_execution']['cohort']==cohort
             and study['source_execution']['initial_cash']==100000
-            and study['source_execution']['opening_policy']=='trend_observed_open_v1'
-            and study['formation_contract']==execution['formation_contract']=='trend_round',
+            and study['source_execution']['opening_policy']==policy
+            and study['formation_contract']==execution['formation_contract']==contract,
             'formed service plan or funding differs from frozen study')
     for key in ('market_ref','strategy_ref','formation_ref'):
         require(p[key]['sha256']==study[key]['sha256'],'formed campaign source differs',source=key)
+    declared_candidates = protocol['candidate_roles'] if stock else protocol['candidate_ids']
+    declared_controls = protocol['control_roles'] if stock else protocol['direct_controls']
     require(strategy['protocol_ref']['sha256']==p['protocol_ref']['sha256']
             and market['packet']['sha256']==protocol['source_sha256']
-            and set(study['candidate_roles'])==set(protocol['candidate_ids'])==set(period['strategy_ids'])
-            and study['control_roles']==protocol['direct_controls']
-            and set(study['base_roles'])=={f'{b}-{g}' for b in protocol['passives'] for g in protocol['grids']},
+            and set(study['candidate_roles'])==set(declared_candidates)==set(period['strategy_ids'])
+            and study['control_roles']==declared_controls
+            and set(study['base_roles'])==(set(protocol['base_roles']) if stock else
+                                          {f'{b}-{g}' for b in protocol['passives'] for g in protocol['grids']}),
             'formed economic roles differ from the original declarations')
     plan_id = canonical_hash(p)
     row, = [x for x in p['experiments'] if x['item_id']==work['item_id']]
@@ -170,7 +176,8 @@ def comparison_spec(state, plan_ref, workload_ref, account_root, workspace):
                 accounts=accounts,pairs=pairs,candidate_role='candidate:normal',
                 candidate_accounts=['candidate:'+s for s in ('normal','cost','delay')],
                 base_role=study['base_roles'],sessions=sessions,window=dict(start=sessions[0],end=sessions[-1]),
-                initial_cash=100000,required_tables=['daily_account','daily_equity','fills','positions','targets',
+                initial_cash=100000,required_tables=['daily_equity','accounting','orders','positions','targets',
+                                                     'corporate_actions','corporate_action_issues','tax_ledger'] if stock else ['daily_account','daily_equity','fills','positions','targets',
                                                      'corporate_actions','decisions','execution_contract'],
                 result_path=work['result_path'])
 
@@ -247,6 +254,25 @@ def implementation_readback(tables, identity, sessions, grid):
     dates=sessions[:-delay]
     available=set(dates)
     active={d:w for d,w in grid.items() if d in available}
+    if identity.get('cost_policy')=='trend_stock_round_v1':
+        targets=tables['targets']
+        orders=tables['orders']
+        expected={(day,s):w for day,weights in active.items() for s,w in weights.items() if w>0}
+        actual={}
+        next_open=dict(zip(dates,sessions[delay:],strict=True))
+        for row in targets.itertuples(index=False):
+            formed=str(row.formation.date())
+            trade=str(row.trade_date.date())
+            require(formed in active and next_open[formed]==trade,
+                    'stock target outside the frozen decision clock')
+            if row.target_weight>0:
+                actual[formed,row.ts_code]=row.target_weight
+            else:
+                require(not active[formed].get(row.ts_code), 'stock liquidation contradicts frozen target')
+        require(actual==expected and orders.target_id.tolist()==targets.target_id.tolist()
+                and orders.requested_quantity.equals(targets.requested_quantity),'stock order clock or target weights differ')
+        return dict(status='observed',formations=len(active),positive_targets=len(actual),requests=len(orders),
+                    filled_requests=int(orders.fill_quantity.ne(0).sum()),frozen_targets=identity['targets'])
     decisions=tables['decisions']
     require(decisions.formation_date.astype(str).tolist()==sessions[:-1], 'formed close calendar differs')
     intents=Counter()

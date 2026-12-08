@@ -136,7 +136,7 @@ class RoundInputs:
         return study
 
 
-def verified_passives(client, inputs, parent, cohort, market, grids, roles):
+def verified_passives(client, inputs, parent, cohort, market, grids, roles, *, stock_roles=None):
     """Select a completed service result only for an identical passive target stream."""
     if not parent or 'passive_reference_builds' not in client.settings:
         return None
@@ -148,15 +148,26 @@ def verified_passives(client, inputs, parent, cohort, market, grids, roles):
         execution = plan['execution']
         source = execution['source_execution']
         accepted = [client.settings['build_sha256'], *client.settings['passive_reference_builds']]
+        stock=stock_roles is not None
+        contract='trend_stock_round_v1' if stock else 'trend_round'
+        policy='trend_stock_round_v1' if stock else 'trend_observed_open_v1'
+        cost_policy='trend_stock_round_v1' if stock else 'trend_live_daily_20261204'
         if (receipt['artifact'] != parent['artifact'] or not receipt['formation_authenticated']
                 or receipt['build_sha256'] not in accepted or plan['build_sha256'] != receipt['build_sha256']
-                or execution['formation_contract'] != 'trend_round' or source['runtime_ref'] != market
+                or execution['formation_contract'] != contract or source['runtime_ref'] != market
                 or source['cohort'] != cohort or source['initial_cash'] != 100000
-                or source['cost_policy'] != 'trend_live_daily_20261204'
-                or source['opening_policy'] != 'trend_observed_open_v1'):
+                or source['cost_policy'] != cost_policy
+                or source['opening_policy'] != policy):
             return None
         books = {n+'.parquet' for n in ('daily_account','daily_equity','positions','corporate_actions',
                                         'fills','targets','execution_contract','decisions')}
+        if stock:
+            from .dynamic_stock_orders import program_identity
+            strategy=read(inputs.service.resolve(source['definition_ref']['sha256']))
+            if strategy['program']!=program_identity() or any(stock_roles[r]!=strategy['roles'][r] for r in roles):
+                return None
+            books={n+'.parquet' for n in ('accounting','daily_equity','orders','positions','targets',
+                                           'corporate_actions','tax_ledger','corporate_action_issues')}
         accounts = []
         for account in receipt['accounts']:
             if account['role'] in roles:
