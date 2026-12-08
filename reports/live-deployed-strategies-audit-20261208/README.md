@@ -117,3 +117,5 @@ C1 按候选相对同日基准权重发生变化计事件，延至下一会话�
 | 勘误 JSON | `df5f04836a1a1c6faa4dfde5cecbcec782a98f1ffda9139973629cd7b1481ed0` | `live-deployed-strategies-audit-20261208/errata/df5f04836a1a1c6faa4dfde5cecbcec782a98f1ffda9139973629cd7b1481ed0` | `c01790f58bb4a711dea97d5e6e46cd1a0e4cd712db96bdc9fcf8112680c06744` |
 
 经 `CentralStore.seed` 追加后，从 `qr_head` 与 `qr_record` 读回正文和版本，从 NAS CAS 逐字核对两个对象。ZIP 内为追加本段定位信息前的三份文件；Git 中的 `archive` 字段提供外部回执。
+
+[修订账本、压力测试与服务回执](../live-repaired-ledgers-20261208/README.md)
