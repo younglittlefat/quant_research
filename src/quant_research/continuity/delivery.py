@@ -28,6 +28,10 @@ RUST_TREND_AUDIT = 'qr-trend-native-independent-audit-v1'
 
 
 def validate_implementation_inventory(spec, body, state, workspace='.'):
+    if 'formed_service_study' in spec:
+        from .formed_service_delivery import inventory
+        inventory(spec, body, state, workspace)
+        return
     if 'trend54_original42_ref' in spec:
         from .trend54_original42_contract import validate_inventory
         validate_inventory(spec, body, state, workspace)
@@ -336,6 +340,19 @@ def _inspect_accounts(spec, *, frozen_refs=None, workspace=None, recovery_root=N
             refs.append({'path': str(declared_manifest), 'sha256': manifest_sha})
             refs.extend({'path':str(declared_manifest.parent/info['file']), 'sha256':info['sha256']}
                         for info in manifest['tables'].values())
+            if 'formed_service_study' in spec and role in candidate_roles:
+                from .formed_service_delivery import implementation_readback as formed_readback
+                from ..adapters.central import CentralStore
+                target_sha=row['identity']['targets']
+                if operation is None:
+                    target_grid=read_json(CentralStore().resolve(target_sha))
+                else:
+                    if operation.get('formed_targets_sha')!=target_sha:
+                        operation['formed_targets']=read_json(CentralStore().resolve(target_sha))
+                        operation['formed_targets_sha']=target_sha
+                    target_grid=operation['formed_targets']
+                implementation_readback[role]=formed_readback(tables,row['identity'],spec['sessions'],
+                                                              target_grid[row['identity']['role']])
             if row['identity'].get('implementation_check'):
                 from .implementation import inspect_participation
                 prepared = row['identity']['implementation_check']
@@ -539,7 +556,11 @@ def inspect_comparison(spec, body, state, workspace, *, loaded_period_plan=None)
                 if any(ref.get('audit', {}).get('schema') == RUST_TREND_AUDIT and
                        'implementation' not in ref['audit'] for ref in collected.get('accounts', {}).values()):
                     from .provider_binding import _signed_service_result
-                    rust_accounts = _signed_service_result(body, mandate, workspace, spec, collected, receipt_only=True)
+                    if 'formed_service_study' in spec:
+                        from .formed_service_delivery import verified_accounts
+                        rust_accounts = final_refs or verified_accounts(spec, workspace)
+                    else:
+                        rust_accounts = _signed_service_result(body, mandate, workspace, spec, collected, receipt_only=True)
                     final_refs = rust_accounts
         else:
             trial = state['trials'][spec['trial_id']]; finding = trial.get('outcome', {}).get('finding', {})

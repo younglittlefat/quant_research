@@ -111,6 +111,9 @@ def prepare_base(ledger, adapter, plan, experiment, native_accounts, *, current_
 def comparison_spec(state, plan_ref, workload_ref, account_root, workspace):
     from .delivery import candidate_identity
     plan = read_json(verify_ref(plan_ref, workspace))
+    if plan.get('schema') == 'formed_service_campaign_v1':
+        from .formed_service_delivery import comparison_spec as formed_spec
+        return formed_spec(state, plan_ref, workload_ref, account_root, workspace)
     if 'trend54_original42_ref' in plan:
         from .trend54_original42_contract import comparison_spec as original42_spec
         return original42_spec(state, plan_ref, workload_ref, account_root, workspace)
@@ -187,6 +190,14 @@ def comparison_spec(state, plan_ref, workload_ref, account_root, workspace):
 def final_result(spec, workspace, *, result=None, result_ref=None, session=None, store=None):
     """Bind account references for the original campaign's frozen audit checks."""
     result = read_json(Path(spec['result_path'])) if result is None else result
+    if 'formed_service_study' in spec:
+        from .formed_service_delivery import verified_accounts
+        accounts = verified_accounts(spec, workspace)
+        require(result.get('status') == 'completed' and result.get('delivery_comparison_id') == spec['comparison_id']
+                and result.get('run_id') == read_json(verify_ref(spec['workload_ref'],workspace))['run_id']
+                and result.get('accounts') == accounts and result.get('deployment_allowed') is False,
+                'formed campaign publication differs from its registered accounts')
+        return accounts
     if 'service_supersession' in result:
         # The current result exposes new books. Only the frozen review uses old NI,
         # audit and gate fields, after verifying the active successor and its scope.

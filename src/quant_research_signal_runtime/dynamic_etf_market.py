@@ -79,7 +79,32 @@ def pending_disposition_quote(last_close):
                 full_session_halt=True,valuation_only=True)
 
 
-def trend_market(path, reference, share_events, cash_decisions, post_split_cash):
+def adjudicated_dividends(symbol, rows, dates, cash_decisions, payment_terms):
+    """Select one economic distribution using published terms for ambiguous payments."""
+    dividends = {}
+    payments = {}
+    for row in rows:
+        ex = row['ex_date']
+        if row['div_proc'] != '实施' or ex not in dates:
+            continue
+        record, pay, cash = row['record_date'], row['pay_date'], row['div_cash']
+        terms = payment_terms.get((symbol, pay))
+        if terms is not None:
+            if ex != terms['ex_date'] or cash != terms['cash_per_share']:
+                continue
+            record = terms['record_date']
+        fields = (record, pay, cash)
+        decision = cash_decisions.get((symbol, ex))
+        if decision is not None and decision != fields:
+            continue
+        if row['imp_anndate'] > ex or dividends.setdefault(ex, fields) != fields:
+            raise ValueError(f'unresolved distribution {symbol} {ex}')
+        if payments.setdefault((record, pay, cash), ex) != ex:
+            raise ValueError(f'conflicting ex dates for one distribution {symbol} {pay}')
+    return dividends
+
+
+def trend_market(path, reference, share_events, cash_decisions, post_split_cash, *, payment_terms=None):
     """Build session-close signal panels from raw quotes and adjudicated entitlements.
 
     Lifecycle dates refer to the supplied directory vintage. Calling this loader
@@ -109,21 +134,13 @@ def trend_market(path, reference, share_events, cash_decisions, post_split_cash)
         columns = {k:{} for k in ('price','open','close','amount','eligible','liquidity')}
         for row in identities:
             symbol = row['ts_code']
-            bars, dividends = [], {}
+            bars, cash_rows = [], []
             for page,rows in read_pages(member(symbol+'.zip')):
                 if page['api']=='fund_daily':
                     bars.extend(rows)
                 if page['api']=='fund_div':
-                    for event in rows:
-                        ex = event['ex_date']
-                        if event['div_proc']!='实施' or ex not in dates:
-                            continue
-                        fields = (event['record_date'], event['pay_date'], event['div_cash'])
-                        decision = cash_decisions.get((symbol,ex))
-                        if decision is not None and decision!=fields:
-                            continue
-                        if event['imp_anndate']>ex or dividends.setdefault(ex,fields)!=fields:
-                            raise ValueError(f'unresolved distribution {symbol} {ex}')
+                    cash_rows.extend(rows)
+            dividends = adjudicated_dividends(symbol, cash_rows, dates, cash_decisions, payment_terms or {})
             bars = pd.DataFrame(bars,columns=['trade_date','open','close','amount','vol'])
             bars = bars.set_index('trade_date').reindex(dates).astype(float)
             close = bars.close.where(bars.close>0)

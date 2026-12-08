@@ -947,9 +947,13 @@ def _progress(body, specs, rows, workspace, *, loaded_plan=None, selected_ids=No
         research_aliases, campaign_refs = campaign_inventory_bindings(body, plan, specs, workspace)
         aliases.update(research_aliases)
         refs = [*refs, *binding_refs, *campaign_refs]
+        expected = cohorts(plan)
+        if body.get('formed_service_delivery'):
+            from .formed_service_delivery import declared_cohorts
+            expected = declared_cohorts(body, expected, workspace)
     except (EvidenceError, KeyError, ValueError, OSError) as exc:
         return {'required':True, 'ready':False, 'errors':[str(exc)]}, []
-    expected = cohorts(plan); by_id = {s['comparison_id']:s for s in specs}
+    by_id = {s['comparison_id']:s for s in specs}
     strategy_ids = (selected_ids if selected_ids is not None else
                     plan.get('strategy_ids') or sorted({s['candidate_id'] for s in specs}))
     if body.get('scope') == 'historical_supplement' and not plan.get('historical_inventory_ref'):

@@ -1,0 +1,225 @@
+"""Read admitted, source-bound dynamic trend accounts into the existing campaign ledger."""
+from datetime import datetime, timezone
+import json
+from collections import Counter
+from pathlib import Path
+
+from ..adapters.storage import read_json
+from ..core.experiment import canonical_hash
+from .contracts import require, verify_ref
+
+
+def document(ref, workspace):
+    return read_json(verify_ref(ref, workspace))
+
+
+def declared_cohorts(task, standard, workspace):
+    """Retain the standard funded periods and require every additional frozen study window."""
+    from ..adapters.central import CentralStore
+    index=document(task['formed_service_delivery']['index_ref'],workspace)
+    store=CentralStore()
+    windows={}
+    for cohort,ref in index.items():
+        study=read_json(store.resolve(ref['sha256']))
+        require(study['task_id']==task['run_id'] and study['source_execution']['cohort']==cohort,
+                'formed period belongs to another study')
+        days=read_json(store.resolve(study['market_ref']['sha256']))['sessions']
+        require(len(days)>=2 and sorted(set(days))==days,'invalid formed session calendar')
+        windows[cohort]=days
+    require(all(sum(days==other for other in windows.values())==1 for days in standard.values()),
+            'formed studies omit or duplicate a mandatory funded window')
+    return windows
+
+
+def bind_delivery(ledger, index_ref, protocol_ref, target_event_ref):
+    """Append an operator-selected formed study scope to the existing task at the current time."""
+    from .session import load_session, _save
+    task,path,revision = load_session(ledger,materialize_accounts=False)
+    period = document(task['period_plan_ref'],ledger.workspace)
+    event = document(target_event_ref,ledger.workspace)
+    protocol = document(protocol_ref,ledger.workspace)
+    require(task['status']=='active' and task['scope']=='research' and task['lane']=='trend_following'
+            and task['run_id']==event['root_run_id']==event['run_id']==protocol['task_id']
+            and task['round_number']==protocol['round_number']
+            and index_ref in period['data_admission_refs'] and protocol_ref in period['data_admission_refs']
+            and event['event']=='evidence_available' and event['evidence_kind']=='targets'
+            and index_ref in event['evidence_refs'], 'formed delivery scope lacks the original central target evidence')
+    scope=dict(index_ref=index_ref,protocol_ref=protocol_ref,target_event_ref=target_event_ref,
+               period_plan_ref=task['period_plan_ref'])
+    existing=task.get('formed_service_delivery')
+    if existing:
+        require(all(existing[k]==v for k,v in scope.items()), 'formed delivery scope is already bound')
+        return existing
+    with Path(task['timing_path']).open('rb') as log:
+        require(any(json.loads(line)==event for line in log if line.strip()), 'original target clock entry is absent')
+    scope['registered_at']=datetime.now(timezone.utc).isoformat()
+    ledger.store.archive_evidence([index_ref,protocol_ref,target_event_ref],ledger.workspace)
+    task['formed_service_delivery']=scope
+    _save(ledger,task,path,expected=revision)
+    return scope
+
+
+def comparison_spec(state, plan_ref, workload_ref, account_root, workspace):
+    from .delivery import candidate_identity
+    p = document(plan_ref,workspace)
+    work = document(workload_ref,workspace)
+    period = document(p['period_plan_ref'],workspace)
+    bindings = period['data_admission_refs']
+    require(p['study_index_ref'] in bindings and p['protocol_ref'] in bindings,
+            'formed campaign is absent from the central period plan')
+    protocol = document(p['protocol_ref'],workspace)
+    index = document(p['study_index_ref'],workspace)
+    cohort = p['cohort']
+    require(index[cohort]['sha256']==p['study_ref']['sha256'],'formed cohort differs from the registered index')
+    study = document(p['study_ref'],workspace)
+    strategy = document(p['strategy_ref'],workspace)
+    market = document(p['market_ref'],workspace)
+    formation = document(p['formation_ref'],workspace)
+    service = document(work['service_plan_ref'],workspace)
+    execution = service['execution']
+    require(study['schema']=='qr-formed-research-study-v1' and strategy['schema']=='dynamic_etf_formed_trend_v1'
+            and study['task_id']==protocol['task_id']==service['task_id']==p['task_id']
+            and study['lane']==service['lane']==p['lane']=='trend_following'
+            and service['runner']=='historical' and study['source_execution']==execution['source_execution']
+            and study['accounts']==service['accounts'] and study['source_execution']['cohort']==cohort
+            and study['source_execution']['initial_cash']==100000
+            and study['source_execution']['opening_policy']=='trend_observed_open_v1'
+            and study['formation_contract']==execution['formation_contract']=='trend_round',
+            'formed service plan or funding differs from frozen study')
+    for key in ('market_ref','strategy_ref','formation_ref'):
+        require(p[key]['sha256']==study[key]['sha256'],'formed campaign source differs',source=key)
+    require(strategy['protocol_ref']['sha256']==p['protocol_ref']['sha256']
+            and market['packet']['sha256']==protocol['source_sha256']
+            and set(study['candidate_roles'])==set(protocol['candidate_ids'])==set(period['strategy_ids'])
+            and study['control_roles']==protocol['direct_controls']
+            and set(study['base_roles'])=={f'{b}-{g}' for b in protocol['passives'] for g in protocol['grids']},
+            'formed economic roles differ from the original declarations')
+    plan_id = canonical_hash(p)
+    row, = [x for x in p['experiments'] if x['item_id']==work['item_id']]
+    role = row['item_id']
+    require(work['plan_id']==plan_id and role in study['candidate_roles']
+            and row['lane']==p['lane'] and row['round_number']==p['round_number']==protocol['round_number']
+            and row['sources']==protocol['source_sha256'],'formed campaign item differs')
+    proposal = verify_ref(p['proposal_ref'],workspace).read_text(encoding='utf8')
+    require(any(ref['sha256']==p['proposal_ref']['sha256'] for ref in protocol['contracts'])
+            and row['formula'] in proposal.splitlines() and row['formula'].startswith('|'+role.split('-')[-1]+' '),
+            'formed formula does not identify the frozen proposal row')
+    version = state['versions'][p['mandate_version']]
+    require(version['sha256']==p['mandate_sha256'] and version['mandate']['lane']==p['lane']
+            and version['mandate']['execution']['initial_cash']==100000,'formed campaign mandate differs')
+    controls = strategy['controls'][role]
+    aliases = {'candidate':role, **{x:x for x in [*controls,*study['base_roles']]}}
+    mapping = {(r['role'],r['scenario']):r for r in execution['accounts']}
+    sessions = market['sessions']
+    accounts, pairs = {}, {}
+    for alias,name in aliases.items():
+        for scenario,cost,delay,bps in [('normal',1,1,25),('cost',2,1,50),('delay',1,2,25)]:
+            binding = mapping[name,scenario]
+            ref = binding['account_identity']
+            expected = dict(role=name,cohort=cohort,scenario=scenario,initial_cash=100000,
+                            runtime=study['market_ref']['sha256'],definition=study['strategy_ref']['sha256'],
+                            targets=formation['targets']['sha256'],input=binding['input_ref']['sha256'],
+                            cost_policy=study['source_execution']['cost_policy'],cost=cost,delay=delay,
+                            slippage_bps=bps,withdrawal=False)
+            require(ref['identity']==expected and ref['account_id']==canonical_hash(expected)
+                    and binding['account_rule']==study['source_execution']['opening_policy'],
+                    'formed financial identity or scenario differs')
+            key = alias+':'+scenario
+            accounts[key] = ref
+            if alias!='candidate':
+                pairs[key] = ['candidate:'+scenario,key]
+    return dict(kind='campaign',formed_service_study=p['study_ref']['sha256'],
+                comparison_id='campaign:'+plan_id+':'+role,campaign_id=plan_id,item_id=role,
+                candidate_id=candidate_identity(row),name=row['mechanism'],formula_key=canonical_hash(row['formula']),
+                provider_id=canonical_hash([study['strategy_ref']['sha256'],role]),mandate_sha256=version['sha256'],
+                plan_ref=plan_ref,workload_ref=workload_ref,account_root=str(Path(account_root).resolve()),
+                accounts=accounts,pairs=pairs,candidate_role='candidate:normal',
+                candidate_accounts=['candidate:'+s for s in ('normal','cost','delay')],
+                base_role=study['base_roles'],sessions=sessions,window=dict(start=sessions[0],end=sessions[-1]),
+                initial_cash=100000,required_tables=['daily_account','daily_equity','fills','positions','targets',
+                                                     'corporate_actions','decisions','execution_contract'],
+                result_path=work['result_path'])
+
+
+def inventory(spec, task, state, workspace):
+    p = document(spec['plan_ref'],workspace)
+    scope = task.get('formed_service_delivery',{})
+    require(task['scope']=='research' and task['run_id']==p['task_id'] and task['round_number']==p['round_number']
+            and task['period_plan_ref']==p['period_plan_ref'] and task['mandate_sha256']==p['mandate_sha256']
+            and scope.get('index_ref')==p['study_index_ref'] and scope.get('protocol_ref')==p['protocol_ref']
+            and scope.get('target_event_ref')==p['target_event_ref'],
+            'formed campaign belongs to another central task or period plan')
+    event = document(p['target_event_ref'],workspace)
+    require(event['root_run_id']==task['run_id'] and event['lane']==task['lane']
+            and event['event']=='evidence_available' and event['evidence_kind']=='targets'
+            and p['study_index_ref'] in event['evidence_refs'],
+            'formed preregistration does not identify the target evidence')
+
+
+def verified_accounts(spec, workspace):
+    from ..adapters.central import CentralStore
+    from quant_research_backtest_service.daily import daily_release
+    from quant_research_backtest_service.jobs import MySQLJobs
+    from quant_research_backtest_service.protocol import verify_attestation_manifest, receipt_authority
+    p = document(spec['plan_ref'],workspace)
+    w = document(spec['workload_ref'],workspace)
+    plan = document(w['service_plan_ref'],workspace)
+    settings = read_json(daily_release()/'installation.json')
+    store = CentralStore(prefix=settings['store_prefix'],archive_root=settings['archive_root'])
+    job = MySQLJobs(store,settings['environment']).get(w['run_id'])
+    require(job and job['state']=='succeeded' and job['plan_sha256']==canonical_hash(plan)
+            and datetime.fromisoformat(document(p['target_event_ref'],workspace)['at'])<datetime.fromisoformat(job['created_at']),
+            'formed account lacks a completed job after the original freeze')
+    manifest = verify_attestation_manifest(job['attestation'],receipt_authority(settings,store,job=job),
+                environment=settings['environment'],trial_id=plan['trial_id'],task_id=p['task_id'],lane=p['lane'],
+                definition_sha256=plan['definition_sha256'],plan_revision=plan['plan_revision'],
+                expected_accounts=plan['accounts'],build_sha256=plan['build_sha256'],run_id=w['run_id'],
+                plan_sha256=job['plan_sha256'])
+    require(manifest['evaluation']['qualification']['formation_authenticated'] is True
+            and manifest['artifact_ref']==w['artifact_ref'],'formed service receipt differs')
+    by_id = {a['computation_id']:a for a in manifest['accounts']}
+    result = {}
+    for role,row in spec['accounts'].items():
+        aid = row['account_id']
+        account = by_id[aid]
+        require(all(account[k]==row['identity'][k] for k in ('role','cohort','scenario')),
+                'formed service account role differs')
+        member, = [r for r in account['evidence'] if r['path']=='accounts/'+aid+'/manifest.json']
+        local = Path(spec['account_root'])/member['path']
+        native = document(dict(path=str(local),sha256=member['sha256']),workspace)
+        require(native['identity']==row['identity'] and native['audit']['status']=='passed'
+                and native['audit']['sessions']==len(spec['sessions']),'formed account audit differs')
+        result[role] = dict(**row,manifest_sha256=member['sha256'],audit=native['audit'])
+    return result
+
+
+def implementation_readback(tables, identity, sessions, grid):
+    """Verify the sparse close clock, published weights and dated requests against the funded ledger."""
+    delay=identity['delay']
+    dates=sessions[:-delay]
+    available=set(dates)
+    active={d:w for d,w in grid.items() if d in available}
+    decisions=tables['decisions']
+    require(decisions.formation_date.astype(str).tolist()==sessions[:-1], 'formed close calendar differs')
+    intents=Counter()
+    for i,row in enumerate(decisions.itertuples(index=False)):
+        day=sessions[i]
+        decision=json.loads(row.result_json)
+        weights={s:x['target_weight'] for s,x in decision['target_portfolio']['target_positions'].items()}
+        require(decision['decision_date']==day and bool(row.execution_in_window)==(i<len(dates))
+                and decision['rebalance']==(day in active) and weights==active.get(day,{}),
+                'formed account did not execute its frozen close policy', day=day)
+        for order in decision['orders']:
+            require(day in active, 'formed order outside the rebalance calendar')
+            intents[day,sessions[i+delay],order['symbol'],order['action'],order['shares']]+=1
+    fills=tables['fills']
+    actual=Counter((str(f.formation_date),str(f.trade_date),f.ts_code,f.side,abs(f.requested_quantity))
+                   for f in fills.itertuples(index=False))
+    require(actual==intents,'formed account requests differ from the admitted decision clock')
+    expected_weights={(d,s):w for d,weights in active.items() for s,w in weights.items()}
+    targets=tables['targets']
+    require(len(targets)==len(expected_weights) and
+            {(str(t.formation_date),t.ts_code):t.target_weight for t in targets.itertuples(index=False)}==expected_weights,
+            'formed account target table differs')
+    return dict(status='observed',formations=len(active),positive_targets=len(targets),requests=len(fills),
+                filled_requests=int(fills.fill_quantity.ne(0).sum()),frozen_targets=identity['targets'])

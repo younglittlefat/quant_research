@@ -63,6 +63,7 @@
     "adapters/source_requests.py",
     "continuity/account_summary.py",
     "continuity/campaign_delivery.py",
+    "continuity/formed_service_delivery.py",
     "continuity/campaign_recovery.py",
     "continuity/cohort_batch.py",
     "continuity/contracts.py",

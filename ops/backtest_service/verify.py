@@ -77,7 +77,16 @@ def verified_result(root, response, args, *, live_settings=None):
     claims = response["manifest"]
     settings, plan = approved_release(root, claims["build_sha256"], claims["plan_sha256"], args.trial_id,
                                       args.definition_sha256, claimed_key=claims.get("key_id"))
-    archive = CentralStore(prefix=settings["store_prefix"], archive_root=settings["archive_root"])
+    archive_root = settings["archive_root"]
+    if (live_settings and 'rust_engineering_root_identity' in settings
+            and 'rust_engineering_root_identity' in live_settings
+            and live_settings['store_prefix'] == settings['store_prefix']
+            and live_settings['environment'] == settings['environment']
+            and archive_root != live_settings['archive_root'] and not Path(archive_root).is_dir()):
+        # An in-place queue migration can retire the historical NAS share name.
+        # Keep the original plan/build and verify every byte at the active queue's root.
+        archive_root = live_settings['archive_root']
+    archive = CentralStore(prefix=settings["store_prefix"], archive_root=archive_root)
 
     resolved = {}
 

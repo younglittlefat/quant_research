@@ -1081,6 +1081,11 @@ def campaign_accounts(body, mandate, workspace, comparison_id, work, cache, outp
 
 def start_delivery(body, mandate, workspace, spec):
     require(not _carried_comparison(body, spec['comparison_id']), 'completed carry cannot open another delivery')
+    if 'formed_service_study' in spec:
+        from .formed_service_delivery import verified_accounts
+        verified_accounts(spec, workspace)
+        require(not Path(spec['result_path']).exists(), 'formed campaign publication already exists')
+        return
     if mandate.get('efficiency_policy', {}).get('execution_mode') == 'signed_service_batch_v1':
         transport, plans, runtime, definition = _signed_service_scope(body, mandate, workspace)
         _signed_service_spec(spec, mandate, workspace, plans, runtime, definition)
@@ -1110,6 +1115,12 @@ def start_delivery(body, mandate, workspace, spec):
 
 
 def finish_delivery(body, mandate, workspace, spec, *, correct, evidence_refs):
+    if 'formed_service_study' in spec:
+        from .campaign_delivery import final_result
+        require(correct is True and any(Path(ref['path']).resolve()==Path(spec['result_path']).resolve()
+                                        for ref in evidence_refs), 'formed campaign delivery lacks its actual result')
+        final_result(spec, workspace)
+        return
     if _carried_comparison(body, spec['comparison_id']):
         # Its original clock and acceptance already exist. The delivery API
         # still freshly verifies every account/review before reaching here.

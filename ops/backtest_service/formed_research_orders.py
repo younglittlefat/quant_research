@@ -29,7 +29,7 @@ def cas_file(store, reference):
     return store.resolve_many(size, expected_sizes=size)[reference['sha256']]
 
 
-def study_matrix(study, matrix):
+def study_matrix(study, matrix, *, dynamic_inventory=None):
     """The predeclared study supplies the required roles and exact scenario exceptions."""
     contract = study['formation_contract']
     require(contract in LANES and LANES[contract] == study['lane'] and token(study['task_id']), 'formed_study_lane_differs')
@@ -46,7 +46,9 @@ def study_matrix(study, matrix):
     roles = set.union(*role_sets)
     require(sum(map(len, role_sets)) == len(roles) and roles == {r['role'] for r in rows},
             'formed_study_role_inventory_differs')
-    if contract == 'trend_round':
+    if dynamic_inventory is not None:
+        require(contract == 'trend_round' and role_sets == dynamic_inventory, 'dynamic_etf_role_inventory_differs')
+    elif contract == 'trend_round':
         require(bases == {'family_mix'}, 'trend_formed_study_deployed_role_differs')
     elif contract == 'aer_reconstruction':
         require(candidates == {'candidate'} and bases == {'deployed'}, 'aer_formed_study_role_contract_differs')
@@ -171,8 +173,12 @@ def _form(source, target, study, source_file, output, binary, timer):
         return resolved[key]
 
     matrix = parse_json(resolve(study['matrix_ref']).read_bytes())
-    study_matrix(study, matrix)
     strategy = parse_json(resolve(study['strategy_ref']).read_bytes())
+    dynamic = strategy.get('schema') == 'dynamic_etf_formed_trend_v1'
+    if dynamic:
+        from .dynamic_trend_orders import form_dynamic_study
+        return form_dynamic_study(study, strategy, matrix, source_file, resolve, files, target, output, binary, timer)
+    study_matrix(study, matrix)
     market = parse_json(resolve(study['market_ref']).read_bytes())
     formation = {**parse_json(resolve(study['formation_ref']).read_bytes()),
                  'formed_study_ref': reference(source_file), 'required_matrix_ref': study['matrix_ref']}
