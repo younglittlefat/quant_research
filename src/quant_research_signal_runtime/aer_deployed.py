@@ -41,22 +41,28 @@ def retain_sources(query, destination, *, end):
     manifest = {"schema": SCHEMA, "source_end": end_date,
                 "visibility": "retained_database_version_not_first_publication",
                 "price_basis": "raw_price", "tables": {}}
+    definitions = source_queries(end_date)
+    for name, (sql, params) in definitions.items():
+        _retain(query, root, manifest, name, sql, params)
+    manifest["retained_at"] = datetime.now(timezone.utc).isoformat()
+    write_json(root / "manifest.json", manifest)
+    return _ref(root / "manifest.json")
+
+
+def source_queries(end_date):
+    tables = {}
     for code in signal.REQUIRED_CODES:
         data_type = "index" if code == "000300.SH" else "etf"
         sql = ("SELECT trade_date,open_price,close_price,adj_factor FROM instrument_daily "
                "WHERE ts_code=%s AND data_type=%s AND trade_date<=%s ORDER BY trade_date")
-        _retain(query, root, manifest, "daily_" + code, sql, (code, data_type, end_date))
+        tables["daily_" + code] = (sql, (code, data_type, end_date))
     definitions = {
         "shibor": ("SELECT trade_date,rate_1w FROM market_shibor WHERE trade_date<=%s ORDER BY trade_date", (end_date,)),
         "hsgt": ("SELECT trade_date,north_money FROM market_moneyflow_hsgt WHERE trade_date<=%s ORDER BY trade_date", (end_date,)),
         "yields": ("SELECT trade_date,curve_term,yield_rate FROM market_yield_curve_cb WHERE curve_code='1001.CB' AND curve_type='0' AND curve_term IN (1.0000,10.0000) AND trade_date<=%s ORDER BY trade_date,curve_term", (end_date,)),
         "lpr": ("SELECT trade_date,rate_1y,rate_5y FROM market_lpr WHERE trade_date<=%s ORDER BY trade_date", (end_date,)),
     }
-    for name, (sql, params) in definitions.items():
-        _retain(query, root, manifest, name, sql, params)
-    manifest["retained_at"] = datetime.now(timezone.utc).isoformat()
-    write_json(root / "manifest.json", manifest)
-    return _ref(root / "manifest.json")
+    return {**tables, **definitions}
 
 
 def _retain(query, root, manifest, name, sql, params):

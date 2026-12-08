@@ -255,7 +255,7 @@ def _compute_c889_base_decision(as_of_date: str, *, daily: dict[str, pd.DataFram
 def _compute_decision(as_of_date: str, *, daily: dict[str, pd.DataFrame],
                       shibor: pd.DataFrame, hsgt: pd.DataFrame,
                       yields: pd.DataFrame, lpr: pd.DataFrame,
-                      c889_prelisting: bool,
+                      c889_prelisting: bool, live_predict=None,
                       calculations: _StreamCalculations | None = None) -> dict[str, Any]:
     requested = pd.Timestamp(as_of_date)
     macros = (shibor, hsgt, yields, lpr)
@@ -308,7 +308,10 @@ def _compute_decision(as_of_date: str, *, daily: dict[str, pd.DataFrame],
     feature_frame = c.build_trade_feature_frame(
         external_features=targets.external, reference_result=reference_result, trade_dates=trade_dates)
     model = _model_spec()
-    predictions, window_count = _predict(feature_frame, model, calculations.models if calculations else None)
+    if live_predict is not None:
+        predictions, window_count = live_predict(feature_frame, model, trade_dates, requested, execution)
+    else:
+        predictions, window_count = _predict(feature_frame, model, calculations.models if calculations else None)
     if predictions.empty:
         raise RuntimeError("adaptive ETF true top1 model produced no live predictions")
     signal = predictions.set_index("trade_date")["model_score"] > THRESHOLD

@@ -124,6 +124,7 @@ def run(job, apply):
         from quant_daily_events import dispatch
         dispatch(job, dry_run=not apply, timeout_minutes=CONFIG["jobs"][job]["limit_minutes"] - 1)
         return 0
+    env["QUANT_RESEARCH_ROOT"] = CONFIG["signal_source_root"]
     if job == "backend":
         if not apply:
             with urlopen("http://127.0.0.1:8000/api/health", timeout=8) as response:

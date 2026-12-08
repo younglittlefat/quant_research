@@ -67,6 +67,9 @@ def financial_runtime(root=None):
     if whole & set(mixed) or whole & pipeline or set(mixed) & pipeline:
         raise ValueError('ambiguous financial runtime classification')
     current = {p.relative_to(root).as_posix() for p in root.rglob('*.py')}
+    live = root.parent / 'quant_research_signals' / 'live'
+    current.update('../quant_research_signals/live/' + p.relative_to(live).as_posix()
+                   for p in live.rglob('*.py'))
     listed = {p for p in whole if p.endswith('.py')} | set(mixed) | pipeline
     if current != listed:
         raise ValueError('unclassified or missing runtime modules: ' + str(sorted(current ^ listed)))

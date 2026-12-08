@@ -31,17 +31,7 @@ def retain_sources(query, destination, *, end):
     root = Path(destination)
     require(not root.exists(), 'I9A3 source destination already exists')
     start, end = '20150101', pd.Timestamp(end).strftime('%Y%m%d')
-    banks, etfs = signal.BANK_CODES, tuple(signal.ETF_CODES.values())
-    slots = ','.join(['%s']*len(banks))
-    definitions = {
-        'bank_prices': (f"SELECT ts_code,trade_date,close_price FROM instrument_daily WHERE data_type='stock' AND ts_code IN ({slots}) AND trade_date BETWEEN %s AND %s ORDER BY ts_code,trade_date", (*banks, start, end)),
-        'etf_prices': (f"SELECT ts_code,trade_date,close_price FROM instrument_daily WHERE data_type='etf' AND ts_code IN ({','.join(['%s']*len(etfs))}) AND trade_date BETWEEN %s AND %s ORDER BY ts_code,trade_date", (*etfs, start, end)),
-        'basics': (f'SELECT ts_code,trade_date,close_price,pb,dv_ttm,total_mv,turnover_rate,volume_ratio FROM stock_daily_basic WHERE ts_code IN ({slots}) AND trade_date BETWEEN %s AND %s ORDER BY trade_date,ts_code', (*banks, start, end)),
-        'finance': (f"SELECT ts_code,ann_date,roe_yearly,roa,netprofit_yoy,debt_to_assets FROM stock_financial_indicator WHERE ts_code IN ({slots}) AND ann_date IS NOT NULL AND ann_date<>'' AND ann_date<=%s ORDER BY ts_code,ann_date", (*banks, end)),
-        'dividends': (f"SELECT ts_code,ann_date,ex_date,pay_date,div_proc,cash_div_tax FROM stock_dividend WHERE ts_code IN ({slots}) ORDER BY ts_code,ann_date,ex_date", banks),
-        'listed': (f'SELECT ts_code,list_date FROM instrument_basic WHERE ts_code IN ({slots})', banks),
-        'market_margin': ('SELECT trade_date,SUM(rzrqye) AS rzrqye FROM market_margin WHERE trade_date BETWEEN %s AND %s GROUP BY trade_date ORDER BY trade_date', (start, end)),
-        'bank_margin': (f'SELECT trade_date,ts_code,rzrqye FROM margin_detail WHERE ts_code IN ({slots}) AND trade_date BETWEEN %s AND %s ORDER BY trade_date,ts_code', (*banks, start, end))}
+    definitions = source_queries(start, end)
     root.mkdir(parents=True)
     manifest = {'schema': SCHEMA, 'source_start': start, 'source_end': end,
                 'visibility': 'retained_database_version_not_first_publication', 'tables': {}}
@@ -56,6 +46,24 @@ def retain_sources(query, destination, *, end):
     manifest['retained_at'] = datetime.now(timezone.utc).isoformat()
     write_json(root/'manifest.json', manifest)
     return _ref(root/'manifest.json')
+
+
+def source_queries(start, end, *, implementation_dates=False):
+    banks, etfs = signal.BANK_CODES, tuple(signal.ETF_CODES.values())
+    slots = ','.join(['%s']*len(banks))
+    definitions = {
+        'bank_prices': (f"SELECT ts_code,trade_date,close_price FROM instrument_daily WHERE data_type='stock' AND ts_code IN ({slots}) AND trade_date BETWEEN %s AND %s ORDER BY ts_code,trade_date", (*banks, start, end)),
+        'etf_prices': (f"SELECT ts_code,trade_date,close_price FROM instrument_daily WHERE data_type='etf' AND ts_code IN ({','.join(['%s']*len(etfs))}) AND trade_date BETWEEN %s AND %s ORDER BY ts_code,trade_date", (*etfs, start, end)),
+        'basics': (f'SELECT ts_code,trade_date,close_price,pb,dv_ttm,total_mv,turnover_rate,volume_ratio FROM stock_daily_basic WHERE ts_code IN ({slots}) AND trade_date BETWEEN %s AND %s ORDER BY trade_date,ts_code', (*banks, start, end)),
+        'finance': (f"SELECT ts_code,ann_date,roe_yearly,roa,netprofit_yoy,debt_to_assets FROM stock_financial_indicator WHERE ts_code IN ({slots}) AND ann_date IS NOT NULL AND ann_date<>'' AND ann_date<=%s ORDER BY ts_code,ann_date", (*banks, end)),
+        'dividends': (f"SELECT ts_code,ann_date,ex_date,pay_date,div_proc,cash_div_tax FROM stock_dividend WHERE ts_code IN ({slots}) ORDER BY ts_code,ann_date,ex_date", banks),
+        'listed': (f'SELECT ts_code,list_date FROM instrument_basic WHERE ts_code IN ({slots})', banks),
+        'market_margin': ('SELECT trade_date,SUM(rzrqye) AS rzrqye FROM market_margin WHERE trade_date BETWEEN %s AND %s GROUP BY trade_date ORDER BY trade_date', (start, end)),
+        'bank_margin': (f'SELECT trade_date,ts_code,rzrqye FROM margin_detail WHERE ts_code IN ({slots}) AND trade_date BETWEEN %s AND %s ORDER BY trade_date,ts_code', (*banks, start, end))}
+    if implementation_dates:
+        sql, params = definitions['dividends']
+        definitions['dividends'] = (sql.replace('ann_date,ex_date', 'ann_date,imp_ann_date,ex_date'), params)
+    return definitions
 
 
 def _dates(frame, column):

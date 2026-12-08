@@ -1,4 +1,5 @@
 {
+  "signal_source_root": "D:/git/quant-research",
   "engine_root": "G:/git/backtesting",
   "linux_engine_root": "/mnt/d/git/backtesting",
   "python": "D:/miniconda3/envs/backtesting/python.exe",
