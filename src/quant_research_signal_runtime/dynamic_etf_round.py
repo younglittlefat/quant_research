@@ -4,6 +4,9 @@ A seat function receives price, open, close, amount, eligibility and keyword
 arguments control, prior and the frozen strategy parameters. Its input ends at
 the actual close. An omitted target date means keep the existing shares.
 """
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+from functools import lru_cache
+from inspect import Parameter, signature
 from hashlib import sha256
 from importlib import import_module
 from math import isfinite, lcm
@@ -76,6 +79,30 @@ def market_input(panels, rules):
     return None
 
 
+_PANEL_ARGS = {'price':'price', 'opens':'open', 'closes':'close', 'amount':'amount'}
+
+
+@lru_cache(maxsize=256)
+def _declared_panels(select):
+    params = signature(select).parameters
+    if any(p.kind == Parameter.VAR_KEYWORD for p in params.values()):
+        return tuple(_PANEL_ARGS.values())
+    return tuple(key for arg,key in _PANEL_ARGS.items() if arg in params)
+
+
+def signal_panels(rule, select):
+    # R93 predates explicit declarations. These five source-pinned functions
+    # take **kwargs for compatibility and consume price plus the eligibility row.
+    if rule.get('source_sha256') == 'a8dc1ee37427d79175647fa27fe3dda501954e173ca288feeb0aa298719626a7':
+        return ('price',)
+    if 'input_panels' not in rule:
+        return _declared_panels(select)
+    keys = tuple(rule['input_panels'])
+    if not set(keys) <= set(_PANEL_ARGS.values()):
+        raise ValueError('unknown signal input panel')
+    return keys
+
+
 def _formation(frames, i, rule, select, prior, control, *, truncated=False, factor=None):
     mask = frames['eligible'].iloc[i]
     if mask.dtype != bool or mask.hasnans:
@@ -98,15 +125,52 @@ def _formation(frames, i, rule, select, prior, control, *, truncated=False, fact
         else:
             tail = factor.iloc[i-lookback:i+1]
         extra['market_factor'] = tail.iloc[-lookback:]
-    chosen = frozenset(select(price=window(frames['price']),opens=window(frames['open']),
-                              closes=window(frames['close']),amount=window(frames['amount']),
-                              eligible=mask[keep],prior=prior,control=control,**extra,**rule.get('parameters', {})))
+    keys = signal_panels(rule, select)
+    inputs = {arg: window(frames[key]) for arg, key in _PANEL_ARGS.items() if key in keys}
+    chosen = frozenset(select(**inputs, eligible=mask[keep], prior=prior, control=control,
+                              **extra, **rule.get('parameters', {})))
     if not chosen <= set(mask.index[keep]):
         raise ValueError('signal selected a symbol outside its historical scope')
     return chosen
 
 
-def form_round(spec, panels, functions, timings=None):
+def _form_world(mode, frames, functions, spec, cohorts, sample):
+    calendar = frames['price'].index
+    names = {code:f'blind_{i}' for i,code in enumerate(reversed(frames['price'].columns))}
+    if mode == 'u6':
+        frames = {k:v.iloc[:,::-1].rename(columns=names) for k,v in frames.items()}
+    if mode == 'u7':
+        frames = {k:v.set_axis(calendar + pd.Timedelta(days=863)) for k,v in frames.items()}
+    factor = market_input(frames, spec['signals'].values())
+    output = {}
+    started = perf_counter()
+    probe_seconds = 0.
+    restore = {v:k for k,v in names.items()}
+    for cohort, dates in cohorts.items():
+        positions = calendar.get_indexer(dates[:-1])
+        targets = {}
+        for role, peer in zip(spec['candidate_ids'], spec['direct_controls'], strict=True):
+            rule = spec['signals'][role]
+            for arm, control in ((role, False), (peer, True)):
+                prior, grid = frozenset(), {}
+                for i in positions[::rule['step']]:
+                    chosen = _formation(frames, i, rule, functions[role], prior, control, factor=factor)
+                    day = calendar[i]
+                    if mode == 'normal' and day in sample[cohort]:
+                        start = perf_counter()
+                        if _formation(frames, i, rule, functions[role], prior, control, truncated=True) != chosen:
+                            raise ValueError(f'prefix formation differs for {cohort}/{arm}/{day}')
+                        probe_seconds += perf_counter() - start
+                    if not rule.get('changes_only', False) or chosen != prior:
+                        original = (restore[s] for s in chosen) if mode == 'u6' else chosen
+                        grid[day.date().isoformat()] = dict.fromkeys(sorted(original), 1/len(chosen)) if chosen else {}
+                    prior = chosen
+                targets[arm] = grid
+        output[cohort] = targets
+    return output, perf_counter() - started - probe_seconds, probe_seconds
+
+
+def form_round(spec, panels, functions, timings=None, *, workers=3):
     calendar = panels['price'].index
     symbols = panels['price'].columns
     if (not calendar.is_unique or not calendar.is_monotonic_increasing or not symbols.is_unique
@@ -121,60 +185,37 @@ def form_round(spec, panels, functions, timings=None):
     if len(cohorts) != 9 or any(len(dates) < 2 for dates in cohorts.values()):
         raise ValueError('incomplete nine-cohort calendar')
     sample = sample_calendar(spec, calendar)
-    # Avoid combining time translation and anonymization into a single oracle.
-    names = {code:f'blind_{i}' for i,code in enumerate(reversed(symbols))}
-    blind = {k:v.iloc[:,::-1].rename(columns=names) for k,v in panels.items()}
-    offset = pd.Timedelta(days=863)
-    shifted = {k:v.set_axis(calendar+offset) for k,v in panels.items()}
-    factor, blind_factor, shifted_factor = (market_input(world, spec["signals"].values())
-                                           for world in (panels, blind, shifted))
-    output = {}
-    elapsed = dict(normal=0., u6=0., u7=0., sampled_prefix=0., passive=0.)
-    for cohort, sessions in cohorts.items():
-        targets = {}
-        positions = calendar.get_indexer(sessions[:-1])
-        for role, control in zip(ids, controls, strict=True):
-            rule = spec['signals'][role]
-            step = rule['step']
-            if type(step) is not int or step < 1:
-                raise ValueError('invalid formation cadence')
-            # Only compare prefixes on a date when this rule actually forms.
-            eligible_positions = positions[::step]
-            probes = {calendar.get_loc(day) for day in sample[cohort]}
-            for name, direct in ((role, False), (control, True)):
-                grid = {}
-                prior = frozenset()
-                for i in eligible_positions:
-                    start = perf_counter()
-                    chosen = _formation(panels, i, rule, functions[role], prior, direct, factor=factor)
-                    blind_start = perf_counter()
-                    anonymous = _formation(blind, i, rule, functions[role],
-                                           frozenset(names[s] for s in prior), direct, factor=blind_factor)
-                    shift_start = perf_counter()
-                    translated = _formation(shifted, i, rule, functions[role], prior, direct, factor=shifted_factor)
-                    end = perf_counter()
-                    elapsed['normal'] += blind_start - start
-                    elapsed['u6'] += shift_start - blind_start
-                    elapsed['u7'] += end - shift_start
-                    if anonymous != {names[s] for s in chosen} or translated != chosen:
-                        raise ValueError(f'blind formation differs for {cohort}/{name}/{calendar[i]}')
-                    if i in probes and _formation(panels,i,rule,functions[role],prior,direct,truncated=True) != chosen:
-                        raise ValueError(f'prefix formation differs for {cohort}/{name}/{calendar[i]}')
-                    if i in probes:
-                        elapsed['sampled_prefix'] += perf_counter() - end
-                    if not rule.get('changes_only', False) or chosen != prior:
-                        grid[calendar[i].date().isoformat()] = dict.fromkeys(sorted(chosen), 1/len(chosen)) if chosen else {}
-                    prior = chosen
-                targets[name] = grid
+    keys = {'price', 'eligible'}.union(*(signal_panels(rule, functions[r]) for r,rule in spec['signals'].items()))
+    frames = {key:panels[key] for key in keys}
+    modes = ('normal', 'u6', 'u7')
+    args = (frames, functions, spec, cohorts, sample)
+    # Locally supplied callables can be unpicklable, including CLI fixtures.
+    executor = ProcessPoolExecutor if all(f.__module__.startswith('quant_research_signals.')
+                                          for f in functions.values()) else ThreadPoolExecutor
+    with executor(max_workers=workers) as pool:
+        futures = {mode:pool.submit(_form_world, mode, *args) for mode in modes} if workers > 1 else {}
         start = perf_counter()
-        for base in spec['passives']:
-            top = {'Passive-Top20-Liq':20, 'Passive-Full-Equal':None}[base]
-            for step in spec['grids']:
-                targets[f'{base}-{step}'] = {
-                    calendar[i].date().isoformat():passive_weights(panels['liquidity'].iloc[i], top=top)
-                    for i in positions[::step]}
-        output[cohort] = targets
-        elapsed['passive'] += perf_counter() - start
+        passive = {}
+        for cohort, dates in cohorts.items():
+            positions = calendar.get_indexer(dates[:-1])
+            passive[cohort] = {}
+            for base in spec['passives']:
+                top = {'Passive-Top20-Liq':20, 'Passive-Full-Equal':None}[base]
+                for step in spec['grids']:
+                    passive[cohort][f'{base}-{step}'] = {
+                        calendar[i].date().isoformat():passive_weights(panels['liquidity'].iloc[i], top=top)
+                        for i in positions[::step]}
+        elapsed = dict(passive=perf_counter()-start)
+        output = None
+        for mode in modes:
+            targets, elapsed[mode], probes = futures[mode].result() if futures else _form_world(mode, *args)
+            if mode == 'normal':
+                output = targets
+                elapsed['sampled_prefix'] = probes
+            elif targets != output:
+                raise ValueError(f'blind formation differs for {mode}')
+    for cohort in output:
+        output[cohort].update(passive[cohort])
     if timings is not None:
         timings.update(elapsed)
     return output, {k:sorted(d.date().isoformat() for d in v) for k,v in sample.items()}
@@ -195,7 +236,7 @@ def supplemental_purposes(calendar_cagr, flags):
     return tuple(purposes)
 
 
-def account_results(receipt):
+def account_results(receipt, *, table_reader=None):
     """Read original verified account rows, retaining the calendar and net cash attribution."""
     from quant_research.continuity.account_summary import trend_pnl
     from quant_research.core.evaluation import metrics
@@ -204,6 +245,8 @@ def account_results(receipt):
     for account in receipt['accounts']:
         refs = {row['name']:row for row in account['tables']}
         def table(name):
+            if table_reader is not None:
+                return table_reader(account, name)
             ref = refs[name+'.parquet']
             path = Path(ref['path'])
             if path.stat().st_size != ref['bytes'] or sha256(path.read_bytes()).hexdigest() != ref['sha256']:
@@ -239,17 +282,23 @@ def account_results(receipt):
     return results
 
 
-def funded_pipeline(labels, prepare, submit, verify):
-    """Form the next frozen study while one admitted job runs. A single owner submits in order."""
-    from concurrent.futures import ThreadPoolExecutor
-    with ThreadPoolExecutor(max_workers=1) as reader:
-        pending = None
+def funded_pipeline(labels, prepare, submit, verify, *, session_counts=None, prepare_workers=1):
+    """Prepare disjoint studies concurrently. Only the calling owner submits and verifies."""
+    from contextvars import copy_context
+    labels = list(labels)
+    if session_counts is not None:
+        labels.sort(key=session_counts.__getitem__, reverse=True)
+    with ThreadPoolExecutor(max_workers=prepare_workers) as pool:
+        work = iter(labels)
+        futures = {}
+        def enqueue():
+            label = next(work, None)
+            if label is not None:
+                futures[label] = pool.submit(copy_context().run, prepare, label)
+        for _ in range(prepare_workers):
+            enqueue()
         for label in labels:
-            formed = prepare(label)
-            if pending is not None:
-                yield prior, pending.result()
+            formed = futures.pop(label).result()
             submitted = submit(label, formed)
-            prior = label
-            pending = reader.submit(verify, label, submitted)
-        if pending is not None:
-            yield prior, pending.result()
+            enqueue()
+            yield label, verify(label, submitted)

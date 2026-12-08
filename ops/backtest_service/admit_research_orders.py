@@ -76,7 +76,8 @@ def prepare(args, *, timer=None):
     source, target, output = (path.resolve() for path in (args.source_release, args.release, args.output))
     settings = parse_json((target / 'installation.json').read_bytes())
     old = parse_json((source / 'installation.json').read_bytes())
-    store, original = store_for(settings), store_for(old)
+    store = store_for(settings)
+    original = store if target == source else store_for(old)
     binary = target / 'qr-backtest.exe'
     require(reference(binary)['sha256'] == settings['build_sha256'], 'installed_order_binary_differs')
     formed_study = getattr(args, 'formed_study_sha256', None)

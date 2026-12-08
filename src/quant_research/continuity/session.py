@@ -896,6 +896,41 @@ def _register_comparison(ledger, state, body, plan_ref, workload_ref, account_ro
 
 
 @_workload_operation
+def register_campaign_batch(ledger, campaigns):
+    """Register ordered (plan, workloads) groups under a single task revision."""
+    from .provider_binding import start_delivery
+    status = ledger.status()
+    state = status['state']
+    body, path, revision = load_session(ledger, state=state)
+    specs, refs, fresh = [], [], []
+    mandate = ledger.mandate(state)
+    changed = False
+    for plan, workloads in campaigns:
+        _, added = _register_plan(ledger, state, body, plan)
+        changed |= added
+        refs.append(plan)
+        for workload, account_root in workloads:
+            spec, added = _register_comparison(ledger, state, body, plan, workload, account_root)
+            if added:
+                require(not body.get("provider_execution_ref") or "formed_service_study" in spec,
+                        "reserve external provider jobs through their individual registrations")
+                start_delivery(body, mandate, ledger.workspace, spec)
+                fresh.append(spec)
+                body.setdefault('comparisons', []).append(spec)
+            refs.append(workload)
+            specs.append(spec)
+            changed |= added
+    if changed:
+        for ref in refs:
+            verify_ref(ref, ledger.workspace)
+        require(body["scope"] == "historical_supplement" or all(not Path(s["result_path"]).exists() for s in fresh),
+                "campaign result predates registration")
+        require(ledger.status()['sha256'] == status['sha256'], 'lane changed during campaign registration')
+        _save(ledger, body, path, expected=revision)
+    return specs
+
+
+@_workload_operation
 def register_signed_campaign_batch(ledger, *, plan_refs=None, workloads=None):
     """Commit one complete planning phase. All plans must be durable before any workload."""
     from .provider_binding import _carried_comparison, _signed_service_scope, _signed_service_spec

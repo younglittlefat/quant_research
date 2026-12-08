@@ -226,7 +226,7 @@ def test_p5_zero_order_broad_targets_keep_one_valuation_series_and_split_evidenc
     assert decision['orders'] == [] and len(decision['target_portfolio']['target_positions']) == 300
 
 
-def test_round_prefix_blinds_and_diagnostic_boundary():
+def test_p9_round_prefix_blinds_and_diagnostic_boundary(tmp_path):
     import numpy as np
     import pandas as pd
     from quant_research_signal_runtime.dynamic_etf_round import form_round, supplemental_purposes
@@ -245,6 +245,7 @@ def test_round_prefix_blinds_and_diagnostic_boundary():
         return {price.iloc[-1][eligible].idxmax()}
     functions = dict.fromkeys(roles,select)
     formed,samples = form_round(spec,panels,functions)
+    assert form_round(spec, panels, functions, workers=1) == (formed, samples)
     assert len(set().union(*map(set,samples.values())))==50
     assert formed['0']['i'][str(dates[3].date())]=={'A':1}
     assert formed['8']['i'][str(dates[483].date())]=={'B':1}
@@ -280,3 +281,373 @@ def test_p6_published_r89_exact_and_timing_floors():
     for failed in (dict(gold_exact=False),dict(gold_input_ratio=19.99),dict(whole_service_ratio=9.99)):
         with pytest.raises(AssertionError):
             assert_performance(dict(checks={**evidence['checks'],**failed}))
+
+def central_batch_fixture(root, monkeypatch, original=None):
+    """Measure session I/O with a local SQLite head, local CAS and frozen account observations."""
+    import sqlite3
+    from time import perf_counter
+    from types import SimpleNamespace
+    from quant_research.adapters.central import CentralStore
+    from quant_research.core.experiment import canonical_hash
+    from quant_research.continuity import session, delivery, campaign_delivery
+    from ops.backtest_service.dynamic_etf_round import deliver_review_batch
+
+    root.mkdir(exist_ok=True, parents=True)
+    db = sqlite3.connect(root/'fixture.sqlite')
+    db.execute('create table if not exists state(body text, revision text)')
+    db.execute('create table if not exists objects(digest text primary key, size integer)')
+    calls = Counter()
+    class Store(CentralStore):
+        def get(self, domain, key):
+            body, revision = db.execute('select body, revision from state').fetchone()
+            return json.loads(body), revision
+
+        def put(self, domain, key, body, expected=None):
+            revision = canonical_hash(body)
+            with db:
+                row = db.execute('select revision from state').fetchone()
+                assert row is None or row[0] == expected
+                db.execute('delete from state')
+                db.execute('insert into state values (?,?)', (json.dumps(body),revision))
+            calls['save'] += 1
+            return revision
+
+        def register_objects(self, items):
+            with db:
+                db.executemany('insert or ignore into objects values (?,?)',
+                               [(r['sha256'],r['byte_size']) for r in items])
+
+    store = Store(archive_root=root/'cas')
+    ledger = SimpleNamespace(store=store, workspace=root, status=lambda:dict(state={'lane':'fixture'},sha256='fixed'),
+                             mandate=lambda state:{})
+    state = dict(status='active', run_id='fixture', lane='fixture', scope='research', comparisons=[], deliveries=[],
+                 timing_path=str(root/'timing.jsonl'))
+    path = root/'session.json'
+    pointer = session._pointer(ledger, 'fixture')
+    pointer.parent.mkdir(parents=True, exist_ok=True)
+    pointer.write_text(json.dumps(dict(path=str(path))))
+    report = root/'analysis.md'
+    report.write_text('Measured engineering fixture.')
+    evidence = session.reference(report)
+    inventory, facts, campaigns = {}, {}, []
+    if original:
+        record = json.loads((original/'session.json').read_bytes())['record']
+    for i in range(9):
+        plan = root/f'plan-{i}.json'
+        plan.write_text(json.dumps(dict(lane='fixture',experiments=[i])))
+        group = []
+        for j in range(5):
+            k = i*5+j
+            spec = dict(comparison_id=f'c{k}',candidate_id=f'role{j}')
+            observed = dict(backtested=True,complete=True,missing_roles=[],errors=[],comparisons={},cohorts={},
+                            account_summary={'version':2})
+            if original:
+                frozen = record['comparisons'][k]
+                spec.update(frozen)
+                spec.pop('formed_service_study')
+                archived = json.loads((Path(frozen['result_path']).parent/'economic-review.json').read_bytes())
+                observed = {n:archived[n] for n in observed}
+            workload = root/f'work-{k}.json'
+            spec.update(kind='fixture', result_path=str(root/f'result-{k}.json'))
+            workload.write_text(json.dumps(spec))
+            work = session.reference(workload)
+            inventory[work['sha256']] = spec
+            facts[spec['comparison_id']] = dict(observed,account_refs=[evidence])
+            group.append((work,root))
+        campaigns.append((session.reference(plan),group))
+    def comparison(state,plan,work,book,workspace):
+        return json.loads(Path(work['path']).read_bytes())
+    monkeypatch.setattr(campaign_delivery,'comparison_spec',comparison)
+    monkeypatch.setattr(delivery,'inspect_comparison',lambda spec,*a,**kw:(facts[spec['comparison_id']],True,None))
+    def register(batch):
+        if batch:
+            return session.register_campaign_batch(ledger,campaigns)
+        specs = []
+        for plan, workloads in campaigns:
+            session.register_campaign(ledger,plan_ref=plan)
+            for work,book in workloads:
+                specs.append(session.register_campaign_comparison(ledger,plan_ref=plan,workload_ref=work,account_root=book))
+        return specs
+
+    # Seed the same immutable objects before both arms. A cache hit must not copy them.
+    for plan, works in campaigns:
+        for obj in [plan, *[w for w,_ in works]]:
+            store.register_objects([store.stage_object(Path(obj['path']),obj['sha256'])])
+    import shutil
+    copy = shutil.copyfile
+    def counted(source,destination,*args,**kw):
+        if Path(destination).is_relative_to(store.archive_root):
+            calls['cas_copies'] += 1
+        return copy(source,destination,*args,**kw)
+    monkeypatch.setattr(shutil,'copyfile',counted)
+    previous, measurements = None, {}
+    for batch in (False, True):
+        db.execute('delete from state')
+        for spec in inventory.values():
+            Path(spec['result_path']).unlink(missing_ok=True)
+        session._save(ledger,state,path)
+        calls.clear()
+        start = perf_counter()
+        specs = register(batch)
+        requests, deliveries = [], []
+        for k,spec in enumerate(specs):
+            result = Path(spec['result_path'])
+            result.write_text(json.dumps(dict(delivery_comparison_id=spec['comparison_id'])))
+            requests.append(dict(comparison_id=spec['comparison_id'],report_ref=evidence,
+                analysis={n:'Fixture observation '+n for n in delivery.ANALYSIS_FIELDS},
+                evidence_refs=[evidence],output=str(root/f'review-{k}.json')))
+            deliveries.append(dict(item_id=f'item{k}',classification='variant',status='completed',
+                comparison_id=spec['comparison_id'],result_ref=session.reference(result)))
+        width = 45 if batch else 5
+        for i in range(0,45,width):
+            deliver_review_batch(ledger,requests[i:i+width],deliveries[i:i+width])
+        seconds = perf_counter()-start
+        actual,revision = store.get('research_session','fixture/fixture')
+        assert len(actual['comparisons']) == len(actual['deliveries']) == 45
+        if batch:
+            assert actual == previous
+        previous = actual
+        measurements['batch' if batch else 'individual'] = dict(seconds=seconds,writes=calls['save'],
+            cas_hit_copies=calls['cas_copies'],revision=revision)
+    db.close()
+    return measurements
+
+
+def test_p7_batched_session_and_cas_match_individual(tmp_path, monkeypatch):
+    result = central_batch_fixture(tmp_path, monkeypatch)
+    assert result['individual']['writes'] == 63  # Economic reviews read the session without saving it.
+    assert result['batch']['writes'] <= 4
+    assert result['batch']['cas_hit_copies'] == 0
+    assert result['individual']['revision'] == result['batch']['revision']
+
+
+def test_p7_projection_rechecks_changed_cas_bytes(tmp_path, monkeypatch):
+    from quant_research.adapters import central
+    from quant_research.core.experiment import EvidenceError
+    store = central.CentralStore(archive_root=tmp_path/'cas')
+    source = tmp_path/'account'
+    source.write_bytes(b'original bytes')
+    digest = sha256(source.read_bytes()).hexdigest()
+    store.stage_object(source, digest)
+    target = store.object_path(digest)
+    observed = Counter()
+    identity = central.artifact_file_identity
+    def read_file(path):
+        observed[path] += 1
+        return identity(path)
+    monkeypatch.setattr(central,'artifact_file_identity',read_file)
+    with store.verified_cas_scope():
+        for _ in range(3):
+            store.stage_object(source, digest)
+        assert observed[target] == 1
+        target.write_bytes(b'changed archive')
+        with pytest.raises(EvidenceError,match='archive object is corrupt'):
+            store.stage_object(source, digest)
+    assert observed[target] == 2
+
+
+def test_p7_collector_registers_all_nine_groups_together(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from ops.backtest_service import dynamic_round_delivery as delivery
+    from quant_research.adapters.central import CentralStore
+    from quant_research.continuity.session import reference
+    from quant_research.core.experiment import canonical_hash
+
+    root = tmp_path/'fixture'
+    def save(path, body):
+        path.parent.mkdir(parents=True,exist_ok=True)
+        path.write_bytes(canonical_bytes(body))
+        return reference(path)
+    studies = root/'studies'
+    index = save(studies/'studies.json', {})
+    roles = [f'r{i}' for i in range(5)]
+    proposal = root/'proposal.md'
+    proposal.write_text('formula',encoding='utf8')
+    save(root/'protocol-freeze.json', dict(proposal_ref=reference(proposal),candidate_ids=roles,round_number=1,
+         source_sha256='source',signals={r:dict(formula='formula',mechanism=r) for r in roles}))
+    timing = root/'timing.jsonl'
+    save(timing, dict(evidence_kind='targets',evidence_refs=[index],at='2020'))
+    save(studies/'strategy.json', {})
+    save(tmp_path/'installation.json', dict(environment='fixture',archive_root=str(tmp_path/'cas'),store_prefix='qr_fixture_'))
+    bundle = root/'bundle.json'
+    artifact = save(bundle,dict(files={}))
+    jobs = {}
+    cohorts = [f'period{i}' for i in range(9)]
+    for c in cohorts:
+        for kind in ('study','market','targets'):
+            save(studies/(c+'-'+kind+'.json'),{})
+        folder = root/'service'/c
+        plan = dict(execution=dict(source_execution={}))
+        save(folder/'service-plan.json',plan)
+        save(folder/'submitted.json',dict(run_id=c))
+        save(folder/'verified.json',dict(run_id=c,artifact=artifact))
+        jobs[c] = dict(state='succeeded',created_at='2021',plan_sha256=canonical_hash(plan),
+                       attestation=dict(manifest=dict(artifact_ref=artifact,evaluation=dict(qualification={}))))
+    class Local(CentralStore):
+        def archive_evidence(self, *args):
+            pass
+        def resolve(self, digest):
+            assert digest == artifact['sha256']
+            return bundle
+    store = Local(archive_root=tmp_path/'cas')
+    ledger = SimpleNamespace(store=store,status=lambda:dict(state=dict(versions=[dict(sha256='mandate')])))
+    task = dict(run_id=root.name,scope='research',status='active',timing_path=str(timing),
+                lane='fixture',mandate_sha256='mandate',period_plan_ref={})
+    monkeypatch.setattr(delivery,'MySQLResearchLedger',lambda *a,**kw:ledger)
+    monkeypatch.setattr(delivery,'load_session',lambda *a,**kw:(task,None,None))
+    monkeypatch.setattr(delivery,'daily_release',lambda:tmp_path)
+    monkeypatch.setattr(delivery,'CentralStore',Local)
+    monkeypatch.setattr(delivery,'MySQLJobs',lambda *a:jobs)
+    monkeypatch.setattr(delivery,'bind_delivery',lambda *a:None)
+    monkeypatch.setattr(delivery,'_project_original',lambda *a:None)
+    monkeypatch.setattr(delivery,'verified_accounts',lambda *a:{})
+    batches = []
+    def register(owner, groups):
+        assert owner is ledger
+        batches.append([len(works) for _,works in groups])
+        return [dict(comparison_id=ref['sha256']) for _,works in groups for ref,_ in works]
+    monkeypatch.setattr(delivery,'register_campaign_batch',register)
+    delivery.collect(root,cohorts)
+    assert batches == [[5]*9]
+    assert len(list((root/'central').glob('*/*/result.json'))) == 45
+
+
+def test_p8_lpt_and_concurrent_prepare():
+    from threading import Event, get_ident
+    from quant_research_signal_runtime.dynamic_etf_round import funded_pipeline
+    counts = {**{f'cash-{i}':40+i for i in range(7)}, 'continuous_2020':900, 'early_2015_2019':600}
+    verify_started, second_preparing = Event(), Event()
+    owner = get_ident()
+    def prepare(label):
+        if label == 'early_2015_2019':
+            assert verify_started.wait(10)
+            second_preparing.set()
+        return label
+    def submit(label, formed):
+        assert label == formed and get_ident() == owner
+        return formed
+    def verify(label, submitted):
+        assert get_ident() == owner
+        if label == 'continuous_2020':
+            verify_started.set()
+            assert second_preparing.wait(10)
+        return submitted
+    order = list(funded_pipeline(counts,prepare,submit,verify,session_counts=counts,prepare_workers=2))
+    assert [k for k,v in order] == sorted(counts,key=counts.get,reverse=True)
+
+
+def test_p9_price_only_physical_prefixes(tmp_path):
+    import numpy as np
+    import pandas as pd
+    from quant_research_signals import dynamic_etf_event_regime as module
+    from quant_research_signal_runtime.dynamic_etf_round import form_round
+    from ops.backtest_service.dynamic_round_report import audit_secular_prefixes
+    class Forbidden(pd.DataFrame):
+        @property
+        def iloc(self):
+            raise AssertionError('unused price input was sliced')
+        @property
+        def loc(self):
+            raise AssertionError('unused price input was sliced by date')
+    dates = pd.bdate_range('2015-01-02', periods=620)
+    price = pd.DataFrame(np.arange(1,1241).reshape(620,2),index=dates,columns=['a','b'])
+    roles = list('abcde')
+    rule = dict(step=5,lookback=21,parameters={'h':1},function=module.__name__+'.positive_blocks',
+                source_sha256=sha256(Path(module.__file__).read_bytes()).hexdigest())
+    spec = dict(candidate_ids=roles,direct_controls=[r+'-control' for r in roles],passives=[],grids=[],
+                signals=dict.fromkeys(roles,rule), periods={str(i):(dates[24+65*i],dates[84+65*i]) for i in range(9)})
+    panels = dict(price=price,eligible=price>0,liquidity=price,**dict.fromkeys(('open','close','amount'),Forbidden(price)))
+    functions = dict.fromkeys(roles,module.positive_blocks)
+    expected = form_round(spec,panels,functions,workers=1)
+    assert form_round(spec,panels,functions) == expected
+    (tmp_path/'studies').mkdir()
+    for c,(start,end) in spec['periods'].items():
+        (tmp_path/'studies'/(c+'-market.json')).write_text(json.dumps(dict(sessions=dates[(dates>=start)&(dates<=end)].strftime('%Y-%m-%d').tolist())))
+    counts = audit_secular_prefixes(spec,tmp_path,panels,expected[0],workers=1)
+    assert audit_secular_prefixes(spec,tmp_path,panels,expected[0]) == counts
+    assert sum(sum(v.values()) for v in counts.values()) == 1080
+
+
+def test_p10_report_verified_book_scope(tmp_path, monkeypatch):
+    import pandas as pd
+    from ops.backtest_service import dynamic_round_report as report
+    path = tmp_path/'account.parquet'
+    baseline = pd.DataFrame({'nav':[100000.,100121.]})
+    baseline.to_parquet(path)
+    row = dict(tables=[dict(name='daily_account.parquet',path=str(path),**ref(path.read_bytes()))])
+    calls = Counter()
+    def read(source):
+        assert isinstance(source, BytesIO)
+        calls['parquet'] += 1
+        return decode(source)
+    def digest(raw):
+        calls['sha'] += 1
+        return sha256(raw)
+    panels = dict(price=baseline)
+    def consume(root,spec,supplied,output):
+        assert report.report_panels(root,spec,supplied) is panels
+        for _ in range(5):
+            pd.testing.assert_frame_equal(report.book(row,'daily_account'),baseline,check_exact=True)
+    decode = pd.read_parquet
+    monkeypatch.setattr(report.pd,'read_parquet',read)
+    monkeypatch.setattr(report,'sha256',digest)
+    monkeypatch.setattr(report,'_write_report',consume)
+    report.write_report(tmp_path,{},panels)
+    assert calls == {'parquet':1,'sha':1}
+    report.write_report(tmp_path,{},panels)
+    assert calls == {'parquet':2,'sha':2}
+
+
+def test_p8_verified_passive_selection_excludes_only_matching_accounts(tmp_path):
+    from types import SimpleNamespace
+    from ops.backtest_service.dynamic_etf_round import (RoundInputs, comparison_books, verified_passives)
+    from ops.backtest_service.admit_research_orders import immutable
+    bases = ['Passive-Top20-Liq-1','Passive-Full-Equal-1']
+    roles = ['candidate', 'control', *bases]
+    market = ref(b'market')
+    grids = dict.fromkeys(roles,{'2024-02-01':{'A':1.}})
+    frozen = tmp_path/'old-targets.json'
+    immutable(frozen,grids)
+    class Inputs(RoundInputs):
+        def save(self, name, value):
+            path = tmp_path/(name+'.json')
+            immutable(path,value)
+            return ref(path.read_bytes())
+    inputs = Inputs.__new__(Inputs)
+    inputs.service = SimpleNamespace(resolve=lambda digest:frozen)
+    key = ref(frozen.read_bytes())['sha256']
+    terms = dict(runtime_ref=market,cohort='period',initial_cash=100000,cost_policy='trend_live_daily_20261204',
+                 opening_policy='trend_observed_open_v1')
+    accounts, bindings = [], []
+    for role in roles:
+        for sc in ('normal','delay','cost'):
+            row = dict(role=role,cohort='period',scenario=sc)
+            contents = ['fills','decisions','execution_contract','corporate_actions','daily_equity','daily_account','positions','targets']
+            tables = [dict(name=t+'.parquet',path=str(tmp_path/t),**ref((role+sc+t).encode())) for t in contents]
+            aid = sha256((role+sc).encode()).hexdigest()
+            accounts.append(dict(row,computation_id=aid,tables=tables))
+            bindings.append(dict(row,account_identity=dict(account_id=aid,identity=dict(targets=key))))
+    plan = dict(build_sha256='installed',execution=dict(accounts=bindings,source_execution=terms,formation_contract='trend_round'))
+    parent = dict(run_id='run',trial_id='trial',definition_sha256='def',artifact=ref(b'archive'))
+    def verify(run,trial,definition,*,tables,include_plan):
+        assert (run,trial,definition)==('run','trial','def') and tables and include_plan
+        return dict(verified_plan=plan,accounts=accounts,formation_authenticated=True,artifact=parent['artifact'],
+                    build_sha256='installed')
+    client = SimpleNamespace(verify=verify,settings=dict(passive_reference_builds=[],build_sha256='installed'))
+    assert verified_passives(client,inputs,None,'period',market,grids,bases) is None
+    assert verified_passives(client,inputs,parent,'period',ref(b'other market'),grids,bases) is None
+    assert verified_passives(client,inputs,parent,'period',market,{**grids,bases[0]:{}},bases) is None
+    reference, prior = verified_passives(client,inputs,parent,'period',market,grids,bases)
+    inputs.study(dict(round_id='round',task_id='task'),'period',ref(b'strategy'),market,grids,
+                 (['candidate'],bases,['control']),passive_reference=reference)
+    matrix = json.loads((tmp_path/'period-matrix.json').read_bytes())
+    assert len(matrix)==6 and {r['role'] for r in matrix}=={'candidate','control'}
+    immutable(tmp_path/'service-plan.json',dict(execution=dict(source_execution=dict(passive_reference=reference))))
+    immutable(tmp_path/'passive-verified.json',prior)
+    active = dict(accounts=[a for a in accounts if a['role'] not in bases])
+    assert comparison_books(tmp_path,active)['accounts']==accounts
+    prior['accounts'][0]['tables'][0]['sha256']='0'*64
+    (tmp_path/'passive-verified.json').write_text(json.dumps(prior))
+    with pytest.raises(ValueError,match='receipt differs'):
+        comparison_books(tmp_path,active)
+

@@ -125,6 +125,12 @@ ops/backtest_service/cargo.cmd test --offline --locked --manifest-path rust/back
 
 ### 动态 ETF 批研究入口
 
+P7–P10 在 `test_dynamic_etf_performance_regressions.py` 随工程门禁运行。P7 用 SQLite session 和本地 CAS 对照逐条与合批登记，P8 核对被动引用、未命中回退、调度顺序和准备重叠，P9 比对串并行形成、物理截断和面板访问，P10 计数单次报告的验哈希和 Parquet 解码。
+
+已有完整的核验回执时，运行 `python tests/engineering/dynamic_etf_report_benchmark.py <已核研究轮目录> <仓库外的新输出目录>`。命令用原冻结包准备一次行情，分别生成无缓存和有缓存报告，逐文件核对字节，记录实际解码和验哈希次数。
+
+需要复用被动户时，在冻结规格的 `passive_references` 中按 cohort 填入原服务的 `run_id`、`trial_id`、`definition_sha256` 和 `artifact`。准备阶段取回原计划、角色、情景、输入行情和目标权重。Rust 核账再从已完成作业和原始日收益账表核对比较。回执中的账户数是本作业实际计算的户数，报告另列引用来源。安装元数据 `passive_reference_builds` 列出获准跨构建复用的来源 SHA，空列表仅允许本构建。
+
 在已领取的趋势任务中运行 `python -m ops.backtest_service.dynamic_etf_round <冻结规格.json>`。入口核对活动任务与轮号，通过默认 Rust 服务出账和回读，沿中央研究 API 登记复盘并结案。工程金样使用上一节的 P6 命令。
 
 | 规格字段 | 内容 |

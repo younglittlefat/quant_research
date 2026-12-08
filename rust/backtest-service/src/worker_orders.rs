@@ -981,7 +981,12 @@ pub(crate) fn audit_cached(packet: &Value, release: &Path, source: &Path, destin
         report["evaluation"]["research_admission"] = Value::Object(research_refs);
     }
     if plan["execution"]["formation_contract"] == "trend_round" {
-        trend_evaluation.ok_or_else(invalid)?.finish(&mut report["evaluation"])?;
+        let mut round = trend_evaluation.ok_or_else(invalid)?;
+        if let Some(reference) = plan["execution"]["source_execution"].get("passive_reference") {
+            add_passive_accounts(&mut round, reference, release, &prepared, plan)?;
+            report["evaluation"]["passive_reference"] = reference.clone();
+        }
+        round.finish(&mut report["evaluation"])?;
         report["audit_version"] = json!(TREND_COST_AUDIT);
         report["evaluation"]["cost_policy"] = json!(TREND_COST_POLICY);
         report["evaluation"]["scenario_slippage_bps"] = trend_rates(&report)?;
@@ -1009,6 +1014,65 @@ pub(crate) fn audit_cached(packet: &Value, release: &Path, source: &Path, destin
     Ok((report,files))
 }
 
+/// Use the prior completed job as authority for the comparison. The submitted
+/// run keeps its own active account matrix and never claims to have replayed
+/// these referenced accounts.
+fn add_passive_accounts(round: &mut crate::trend_order_evaluation::Round, reference: &Value,
+    release: &Path, prepared: &Prepared, plan: &Value) -> Result<()> {
+    let settings = wire::parse(&fs::read(release.join("installation.json")).map_err(|_|invalid())?)?;
+    let store = crate::queue::Store::new(wire::text(&settings,"store_prefix"), wire::text(&settings,"environment"))?;
+    let run = wire::text(reference, "run_id");
+    if !wire::run_id(run) { return Err(invalid()); }
+    let job = store.get(run)?.ok_or_else(invalid)?;
+    let envelope = &job["attestation"];
+    crate::attestation::check_registered(&job, envelope)?;
+    let load = |r: &Value| wire::parse(&read_object(&prepared.root, r)?);
+    let prior = load(&reference["plan_ref"])?;
+    let mut origin = settings.clone();
+    origin["build_sha256"] = reference["build_sha256"].clone();
+    let manifest = crate::attestation::verify_manifest(envelope, &origin, &prior, run)?;
+    let execution = &plan["execution"]["source_execution"];
+    let source = &prior["execution"]["source_execution"];
+    // Cross-build reuse is limited to builds named by the operator at installation.
+    if (origin["build_sha256"] != settings["build_sha256"] && !settings["passive_reference_builds"]
+        .as_array().is_some_and(|builds|builds.contains(&origin["build_sha256"])))
+        || job["plan_sha256"] != manifest["plan_sha256"] || manifest["artifact_ref"] != reference["artifact"]
+        || prior["trial_id"] != reference["trial_id"] || prior["definition_sha256"] != reference["definition_sha256"]
+        || prior["execution"]["formation_contract"] != "trend_round"
+        || manifest["evaluation"]["qualification"]["formation_authenticated"] != true
+        || ["cohort","runtime_ref","initial_cash","cost_policy","opening_policy"].iter().any(|k|source[*k] != execution[*k]) {
+        return Err(invalid());
+    }
+    let grids = |proof: &Value| -> Result<Value> {
+        let study = load(&proof["formed_study_ref"])?;
+        let formation = load(&study["formation_ref"])?;
+        load(&formation["targets"])
+    };
+    let original = load(&prior["execution"]["admission_ref"])?;
+    let old = grids(&load(&original["formation_ref"])?)?;
+    let new = grids(prepared.formation.as_ref().ok_or_else(invalid)?)?;
+    let names: BTreeSet<_> = reference["roles"].as_array().ok_or_else(invalid)?.iter()
+        .map(|v| v.as_str().ok_or_else(invalid)).collect::<Result<_>>()?;
+    for role in &names {
+        if !role.strip_prefix("Passive-Full-Equal-").or_else(||role.strip_prefix("Passive-Top20-Liq-"))
+            .is_some_and(|step|step.parse::<usize>().is_ok_and(|n|n>0))
+            || !new[*role].is_object() || new[*role] != old[*role] { return Err(invalid()); }
+    }
+    let mut covered = BTreeSet::new();
+    for account in manifest["accounts"].as_array().ok_or_else(invalid)? {
+        let role = wire::text(account,"role");
+        if !names.contains(role) { continue; }
+        let scenario = wire::text(account,"scenario");
+        if !matches!(scenario, "normal"|"cost"|"delay") || !covered.insert((role,scenario)) { return Err(invalid()); }
+        let member = format!("accounts/{}/daily_equity.parquet", wire::text(account, "computation_id"));
+        let table = account["evidence"].as_array().ok_or_else(invalid)?.iter().find(|r| r["path"] == member).ok_or_else(invalid)?;
+        round.reference_account(account, &manifest["evaluation"], read_object(&prepared.root, &json!({
+            "sha256":table["sha256"], "bytes":table["bytes"]}))?)?;
+    }
+    if names.is_empty() || covered.len() != names.len()*3 { return Err(invalid()); }
+    Ok(())
+}
+
 pub(crate) fn archived_member(name: &str, plan: &Value) -> bool {
     name.starts_with("inputs/") || (name.starts_with("research/") && name != "research/admission.json")
         || (plan["execution"]["formation_contract"] == "fire_historical_cost" && name.split_once('/')
@@ -1031,7 +1095,7 @@ fn check_copied_tables(receipt: &Value, files: &Value, trend: bool) -> Result<()
 pub(crate) fn check_delivery(plan: &Value, report: &Value, files: &Value) -> Result<()> {
     worker::checked_audit(plan,report)?;
     worker::checked_audit_files(report,files)?;
-    native_sealing::validate_stress_reference(&plan["accounts"],&report["evaluation"]["stress_reference"])?;
+    native_sealing::validate_plan_stress(plan,&report["evaluation"])?;
     let rows = report["accounts"].as_array().ok_or_else(invalid)?;
     let audits = report["account_audits"].as_array().filter(|a|a.len()==rows.len()).ok_or_else(invalid)?;
     let bindings = plan["execution"]["accounts"].as_array().filter(|a|a.len()==rows.len()).ok_or_else(invalid)?;

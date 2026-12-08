@@ -171,6 +171,17 @@ fn decode_table(raw: Vec<u8>, expected: &[(&str, Kind)], daily: bool) -> Result<
 /// Read all eight tables independently from the writer and reject missing,
 /// extra, reordered or wrongly typed fields, including empty-table null types.
 /// The returned diagnostic JSON uses `native_targets` for `targets.parquet`.
+pub(crate) fn daily_returns(raw: Vec<u8>) -> Result<(Vec<String>, Vec<f64>)> {
+    let rows = decode_table(raw, EQUITY, false)?;
+    let mut dates = Vec::with_capacity(rows.len());
+    let mut returns = Vec::with_capacity(rows.len());
+    for row in rows {
+        dates.push(row["trade_date"].as_str().ok_or_else(bad)?.to_owned());
+        returns.push(row["daily_return"].as_f64().ok_or_else(bad)?);
+    }
+    Ok((dates, returns))
+}
+
 pub fn decode_book(load: impl FnMut(&str) -> Result<Vec<u8>>) -> Result<Value> {
     decode_book_with_contract(load, false)
 }

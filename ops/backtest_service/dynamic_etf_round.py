@@ -5,6 +5,7 @@ from collections import defaultdict
 from pathlib import Path
 from time import perf_counter, time_ns
 import inspect
+from hashlib import sha256
 import json
 from zipfile import ZipFile
 
@@ -112,17 +113,19 @@ class RoundInputs:
     def resolve(self, ref):
         return self.central.resolve_many([ref['sha256']],expected_sizes={ref['sha256']:ref['bytes']})[ref['sha256']]
 
-    def study(self, spec, cohort, strategy, market, targets, roles, *, label=None, parent=None):
+    def study(self, spec, cohort, strategy, market, targets, roles, *, label=None, parent=None, passive_reference=None):
         name = (label+'-' if label else '')+cohort
         frozen = self.save(name+'-grid',targets)
         manifest = self.save(name+'-manifest',dict(files={cohort+'.json':dict(sha256=frozen['sha256'],byte_size=frozen['bytes'])}))
         formation = self.save(name+'-targets',dict(targets=frozen,target_manifest=manifest))
         candidates,bases,controls = roles
-        matrix = [dict(role=r,cohort=cohort,scenario=s) for r in [*candidates,*bases,*controls]
+        matrix = [dict(role=r,cohort=cohort,scenario=s) for r in [*candidates,*([] if passive_reference else bases),*controls]
                   for s in (('normal',) if parent else ('normal','cost','delay'))]
         execution = dict(schema='trend_round_v1',cohort=cohort,candidate=label or spec['round_id'],
                          runtime_ref=market,definition_ref=strategy,initial_cash=100000,
                          cost_policy='trend_live_daily_20261204',opening_policy='trend_observed_open_v1')
+        if passive_reference:
+            execution["passive_reference"] = passive_reference
         if parent:
             execution.update(purpose=label,parent_run=parent)
         study = self.save(name+'-study',dict(schema='qr-formed-research-study-v1',task_id=spec['task_id'],
@@ -131,6 +134,75 @@ class RoundInputs:
             formation_ref=formation,accounts=matrix,candidate_roles=candidates,base_roles=bases,
             control_roles=controls,source_execution=execution))
         return study
+
+
+def verified_passives(client, inputs, parent, cohort, market, grids, roles):
+    """Select a completed service result only for an identical passive target stream."""
+    if not parent or 'passive_reference_builds' not in client.settings:
+        return None
+    from quant_research_backtest_service.protocol import ServiceError
+    try:
+        receipt = client.verify(parent['run_id'], parent['trial_id'], parent['definition_sha256'],
+                                tables=True, include_plan=True)
+        plan = receipt.pop('verified_plan')
+        execution = plan['execution']
+        source = execution['source_execution']
+        accepted = [client.settings['build_sha256'], *client.settings['passive_reference_builds']]
+        if (receipt['artifact'] != parent['artifact'] or not receipt['formation_authenticated']
+                or receipt['build_sha256'] not in accepted or plan['build_sha256'] != receipt['build_sha256']
+                or execution['formation_contract'] != 'trend_round' or source['runtime_ref'] != market
+                or source['cohort'] != cohort or source['initial_cash'] != 100000
+                or source['cost_policy'] != 'trend_live_daily_20261204'
+                or source['opening_policy'] != 'trend_observed_open_v1'):
+            return None
+        books = {n+'.parquet' for n in ('daily_account','daily_equity','positions','corporate_actions',
+                                        'fills','targets','execution_contract','decisions')}
+        accounts = []
+        for account in receipt['accounts']:
+            if account['role'] in roles:
+                tables = [t for t in account['tables'] if t['name'] in books]
+                if len(tables) != len(books) or {t['name'] for t in tables} != books:
+                    return None
+                accounts.append(dict(account, tables=tables))
+        bindings = [a for a in execution['accounts'] if a['role'] in roles]
+        expected = {(r, s) for r in roles for s in ('normal', 'cost', 'delay')}
+        if {(a['role'],a['scenario']) for a in accounts} != expected or len(accounts) != len(expected):
+            return None
+        ids = {(a['role'],a['scenario']):a['computation_id'] for a in accounts}
+        if len(bindings) != len(expected) or any(a['cohort'] != cohort or
+                ids[a['role'],a['scenario']] != a['account_identity']['account_id'] for a in bindings):
+            return None
+        target, = {a['account_identity']['identity']['targets'] for a in bindings}
+        original = read(inputs.service.resolve(target))
+        if any(original[r] != grids[r] for r in roles):
+            return None
+    except (KeyError, ValueError, ServiceError):
+        return None
+    plan_ref = inputs.save(cohort+'-passive-plan', plan)
+    reference = {k:parent[k] for k in ('run_id','trial_id','definition_sha256','artifact')}
+    reference.update(plan_ref=plan_ref, roles=list(roles), build_sha256=receipt['build_sha256'],
+                     accounts_sha256=passive_book_digest(accounts))
+    return reference, dict(reference=reference, accounts=accounts)
+
+
+def passive_book_digest(accounts):
+    rows = [{**account, 'tables':[{k:t[k] for k in ('name','bytes','sha256')} for t in account['tables']]}
+            for account in accounts]
+    return sha256(canonical_bytes(rows)).hexdigest()
+
+
+def comparison_books(folder, receipt):
+    source = folder/'passive-verified.json'
+    plan_path = folder/'service-plan.json'
+    if not source.exists() and not plan_path.exists():
+        return receipt
+    reference = read(plan_path)['execution']['source_execution'].get('passive_reference')
+    if not reference:
+        return receipt
+    prior = read(source)
+    if prior['reference'] != reference or passive_book_digest(prior['accounts']) != reference['accounts_sha256']:
+        raise ValueError('referenced passive receipt differs from the funded plan')
+    return dict(receipt, accounts=[*receipt['accounts'], *prior['accounts']], passive_reference=reference)
 
 
 def target_states(grid, dates):
@@ -170,8 +242,23 @@ def source_symmetry(source, market, inputs):
     actual = [r['account_identity']['identity']['shared_market_ref'] for r in bindings]
     if any(ref != actual[0] for ref in actual) or plan['execution']['source_execution']['runtime_ref'] != market:
         raise ValueError('adjudication market differs across roles or scenarios')
-    metadata_path = inputs.service.resolve_many([actual[0]['sha256']],
-        expected_sizes={actual[0]['sha256']:actual[0]['bytes']})[actual[0]['sha256']]
+    result = _scope_symmetry(plan, market, inputs, actual[0])
+    origin = plan['execution']['source_execution'].get('passive_reference')
+    if origin:
+        parent = read(inputs.service.resolve(origin['plan_ref']['sha256']))
+        bindings = parent['execution']['accounts']
+        shared, = {r['account_identity']['identity']['shared_market_ref']['sha256'] for r in bindings}
+        reference = bindings[0]['account_identity']['identity']['shared_market_ref']
+        if parent['execution']['source_execution']['runtime_ref'] != market or shared != reference['sha256']:
+            raise ValueError('passive adjudication market differs')
+        result['referenced_passives'] = _scope_symmetry(parent, market, inputs, reference)
+    return result
+
+
+def _scope_symmetry(plan, market, inputs, shared):
+    bindings = plan['execution']['accounts']
+    metadata_path = inputs.service.resolve_many([shared['sha256']],
+        expected_sizes={shared['sha256']:shared['bytes']})[shared['sha256']]
     def consumed(ref):
         return read(inputs.service.resolve_many([ref['sha256']],expected_sizes={ref['sha256']:ref['bytes']})[ref['sha256']])
     terms = consumed(market)
@@ -201,7 +288,7 @@ def source_symmetry(source, market, inputs):
                     for s in header['corporate_actions'] if s['kind']=='split' and s['symbol'] in selected}
         if observed != expected:
             raise ValueError('split coverage differs for '+role)
-    return dict(status='observed',runtime_ref=market,shared_market_ref=actual[0],roles=sorted(roles),
+    return dict(status='observed',runtime_ref=market,shared_market_ref=shared,roles=sorted(roles),
                 checked_opening_halts=count,source_terms={k:terms[k] for k in ('opening','splits','cash','payments')})
 
 
@@ -320,6 +407,16 @@ def variant_grid(panels, dates, rule, function, params, *, excluded_symbol=None)
     return result
 
 
+def deliver_review_batch(ledger, requests, deliveries):
+    for delivery,ref in zip(deliveries,session.economic_reviews(ledger,reviews=requests),strict=True):
+        review = read(Path(ref['path']))
+        if not review['complete'] or review['errors']:
+            raise ValueError(review['errors'])
+        delivery['economic_review_ref'] = ref
+    if deliveries:
+        session.record_deliveries(ledger,deliveries=deliveries)
+
+
 def review_and_deliver(root, ledger, spec, results, diagnostics):
     from quant_research.adapters.storage import file_hash
     from quant_research.continuity.session import reference as local_ref
@@ -328,8 +425,8 @@ def review_and_deliver(root, ledger, spec, results, diagnostics):
     reviewed = {d['comparison_id'] for d in task['deliveries'] if d.get('economic_review_ref')}
     representative = None
     summaries = []
+    requests,deliveries = [],[]
     for cohort, accounts in results.items():
-        requests,deliveries = [],[]
         source = root/'service'/cohort
         receipt = read(source/'verified.json')
         for role,peer in zip(spec['candidate_ids'],spec['direct_controls'],strict=True):
@@ -364,13 +461,7 @@ def review_and_deliver(root, ledger, spec, results, diagnostics):
                     status='completed',comparison_id=comparison,result_ref=local_ref(folder/'result.json')))
             if representative is None:
                 representative = (folder,source,path,result)
-        for delivery,ref in zip(deliveries,session.economic_reviews(ledger,reviews=requests),strict=True):
-            review = read(Path(ref['path']))
-            if not review['complete'] or review['errors']:
-                raise ValueError(review['errors'])
-            delivery['economic_review_ref'] = ref
-        if deliveries:
-            session.record_deliveries(ledger,deliveries=deliveries)
+    deliver_review_batch(ledger, requests, deliveries)
     folder,source,path,result = representative
     books = folder.parent/'books'
     account = result['accounts']['candidate:normal']
@@ -431,11 +522,24 @@ def run(spec_file):
         strategy = inputs.save('strategy',dict(schema='dynamic_etf_formed_trend_v1',candidate_id=spec['round_id'],
             candidates={r:r for r in candidates},controls=role_map,roles={r:r for r in candidates+controls+bases},
             protocol_ref=protocol,python_sources=code))
-        studies,markets = {},{}
+        studies, markets, session_counts = {}, {}, {}
         for cohort,(first,last) in spec['periods'].items():
             dates = panels['price'].loc[first:last].index.strftime('%Y-%m-%d').tolist()
+            session_counts[cohort] = len(dates)
             markets[cohort] = inputs.save(cohort+'-market',dict(market,sessions=dates))
-            studies[cohort] = inputs.study(spec,cohort,strategy,markets[cohort],grids[cohort],(candidates,bases,controls))
+            parent = spec.get('passive_references', {}).get(cohort)
+            frozen = inputs.root/(cohort+'-study.json')
+            if frozen.exists():
+                parent = read(frozen)['source_execution'].get('passive_reference')
+            reused = verified_passives(client, inputs, parent, cohort, markets[cohort], grids[cohort], bases)
+            if frozen.exists() and parent and (not reused or reused[0] != parent):
+                raise ValueError('cannot verify the passive reference of the already frozen study')
+            if reused:
+                folder = root/'service'/cohort
+                folder.mkdir(parents=True, exist_ok=True)
+                immutable(folder/'passive-verified.json', reused[1])
+            studies[cohort] = inputs.study(spec,cohort,strategy,markets[cohort],grids[cohort],
+                (candidates,bases,controls), passive_reference=reused[0] if reused else None)
         inputs.save('studies',studies)
         if spec.get('full_prefix_count'):
             from .dynamic_round_report import audit_secular_prefixes
@@ -460,11 +564,16 @@ def run(spec_file):
         def verify_main(cohort, submitted):
             with ServiceClient(client.release) as reader:
                 return measured(root,'wait_verify/'+cohort,verify_study,reader,root/'service'/cohort,studies[cohort],spec['round_id']+'-'+cohort,submitted)
-        for cohort,receipt in funded_pipeline(studies,prepare_main,submit_main,verify_main):
-            if not measurements and spec.get('full_prefix_count'):
+        first_path = root/'first-comparison.json'
+        first_cohort = read(first_path)['cohort'] if first_path.exists() else max(studies, key=session_counts.__getitem__)
+        for cohort,receipt in funded_pipeline(studies,prepare_main,submit_main,verify_main,
+                                              session_counts=session_counts, prepare_workers=2):
+            if cohort == first_cohort and spec.get('full_prefix_count'):
                 from .dynamic_round_report import first_comparison
                 first_comparison(root,spec,cohort,grids[cohort],receipt)
+            receipt = comparison_books(root/'service'/cohort, receipt)
             measurements[cohort] = measured(root,'read_books/'+cohort,account_results,receipt)
+        measurements = {cohort:measurements[cohort] for cohort in studies}
         cohort = 'continuous_2020'
         source = root/'service'/cohort
         symmetry = source_symmetry(source,markets[cohort],inputs)
@@ -507,7 +616,7 @@ def run(spec_file):
         immutable(root/'diagnostics.json',grades)
         if spec.get('full_prefix_count'):
             from .dynamic_round_report import write_report
-            measured(root,'write_report',write_report,root,spec)
+            measured(root,'write_report',write_report,root,spec,panels)
         measured(root,'central_collect',collect,root,studies)
         return review_and_deliver(root,ledger,spec,measurements,grades)
 

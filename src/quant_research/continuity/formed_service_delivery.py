@@ -119,6 +119,21 @@ def comparison_spec(state, plan_ref, workload_ref, account_root, workspace):
     controls = strategy['controls'][role]
     aliases = {'candidate':role, **{x:x for x in [*controls,*study['base_roles']]}}
     mapping = {(r['role'],r['scenario']):r for r in execution['accounts']}
+    reference = execution['source_execution'].get('passive_reference')
+    if reference:
+        from ..adapters.central import CentralStore
+        store = CentralStore()
+        require(set(reference['roles']) == set(study['base_roles']), 'formed passive scope differs')
+        ancestor = read_json(store.resolve(reference['plan_ref']['sha256']))
+        previous = ancestor['execution']['source_execution']
+        require(all(previous[k] == study['source_execution'][k] for k in
+                    ('cohort','runtime_ref','initial_cash','cost_policy','opening_policy')),
+                'formed passive execution terms differ')
+        for binding in ancestor['execution']['accounts']:
+            if binding['role'] in reference['roles']:
+                key = binding['role'], binding['scenario']
+                require(key not in mapping, 'duplicate funded passive account')
+                mapping[key] = binding
     sessions = market['sessions']
     accounts, pairs = {}, {}
     for alias,name in aliases.items():
@@ -131,6 +146,9 @@ def comparison_spec(state, plan_ref, workload_ref, account_root, workspace):
                             cost_policy=study['source_execution']['cost_policy'],cost=cost,delay=delay,
                             slippage_bps=bps,withdrawal=False)
             # The worker binds the consumed pack to both the admitted input and the sealed evidence.
+            if reference and name in reference['roles']:
+                expected['definition'] = previous['definition_ref']['sha256']
+                expected['targets'] = ref['identity']['targets']
             if 'shared_market_ref' in ref['identity']:
                 from quant_research_backtest_service.protocol import digest
                 shared = ref['identity']['shared_market_ref']
@@ -194,6 +212,20 @@ def verified_accounts(spec, workspace):
     require(manifest['evaluation']['qualification']['formation_authenticated'] is True
             and manifest['artifact_ref']==w['artifact_ref'],'formed service receipt differs')
     by_id = {a['computation_id']:a for a in manifest['accounts']}
+    reference = plan['execution']['source_execution'].get('passive_reference')
+    if reference:
+        require(manifest['evaluation']['passive_reference'] == reference, 'passive evaluation binding differs')
+        origin = MySQLJobs(store,settings['environment']).get(reference['run_id'])
+        parent = read_json(store.resolve(reference['plan_ref']['sha256']))
+        require(origin['state']=='succeeded' and origin['plan_sha256']==canonical_hash(parent),
+                'passive plan differs from its completed service job')
+        prior = verify_attestation_manifest(origin['attestation'],receipt_authority(settings,store,job=origin),
+            environment=settings['environment'],trial_id=reference['trial_id'],task_id=parent['task_id'],lane=p['lane'],
+            definition_sha256=reference['definition_sha256'],plan_revision=parent['plan_revision'],
+            expected_accounts=parent['accounts'],build_sha256=reference['build_sha256'],run_id=reference['run_id'],
+            plan_sha256=origin['plan_sha256'])
+        require(prior['artifact_ref']==reference['artifact'], 'passive archive differs')
+        by_id.update({a['computation_id']:a for a in prior['accounts'] if a['role'] in reference['roles']})
     result = {}
     for role,row in spec['accounts'].items():
         aid = row['account_id']

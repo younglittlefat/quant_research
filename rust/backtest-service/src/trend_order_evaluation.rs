@@ -139,6 +139,23 @@ impl Round {
         Ok(())
     }
 
+    pub(crate) fn reference_account(&mut self, row: &Value, evaluation: &Value, equity: Vec<u8>) -> Result<()> {
+        let role = text(row, "role")?;
+        let scenario = text(row, "scenario")?;
+        let (dates, returns) = crate::trend_base_readback::daily_returns(equity)?;
+        metrics::session_returns(&dates, &self.calendar, &returns).map_err(|_|bad())?;
+        if row["cohort"] != self.cohort || self.definition["roles"].get(role).is_none()
+            || self.returns.insert((role.to_owned(), scenario.to_owned()), returns).is_some() { return Err(bad()); }
+        let key = format!("{role}/{scenario}");
+        let copy = |section: &Value, name: &str| section.get(name).filter(|v|v.is_object()).cloned().ok_or_else(bad);
+        self.activity.insert(key.clone(), copy(&evaluation["activity"], &key)?);
+        self.attribution.insert(key.clone(), copy(&evaluation["trend_attribution"], &key)?);
+        if scenario == "normal" {
+            self.stress.insert(role.to_owned(), copy(&evaluation["stress_reference"]["roles"], role)?);
+        }
+        Ok(())
+    }
+
     pub(crate) fn finish(mut self, evaluation: &mut Value) -> Result<()> {
         let candidates = self.definition["candidates"].as_object().ok_or_else(bad)?;
         let controls = self.definition["controls"].as_object().ok_or_else(bad)?;

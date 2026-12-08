@@ -61,16 +61,31 @@ def diagnostic_references(study, protocol, strategy, peer_roles, release):
     books = {}
     expected = {name + '.parquet' for name in ('daily_account', 'daily_equity', 'positions', 'fills',
                                                'targets', 'decisions', 'corporate_actions', 'execution_contract')}
-    for row, bound in zip(receipt['accounts'], execution['accounts'], strict=True):
-        if row['role'] not in peer_roles or row['scenario'] != 'normal':
-            continue
-        identity = bound['account_identity']
-        require(identity['account_id'] == row['computation_id'] and row['cohort'] == cohort
-                and identity['identity']['targets'] == protocol['parent_targets_ref']['sha256'],
-                'dynamic_diagnostic_reference_identity_differs')
-        refs = {t['name']: {k:t[k] for k in ('sha256','bytes')} for t in row['tables'] if t['name'] in expected}
-        require(refs.keys() == expected, 'dynamic_diagnostic_reference_books_missing')
-        books[row['role']] = dict(account_id=row['computation_id'], tables=refs)
+    sources = [(receipt, execution, peer_roles, True)]
+    inherited = execution['source_execution'].get('passive_reference')
+    if inherited:
+        needed = peer_roles.intersection(inherited['roles'])
+        if needed:
+            with ServiceClient(release) as client:
+                previous = client.verify(inherited['run_id'], inherited['trial_id'], inherited['definition_sha256'],
+                                         tables=True, include_plan=True)
+            old_plan = previous['verified_plan']
+            require(previous['artifact'] == inherited['artifact'] and previous['formation_authenticated']
+                    and sha256(canonical_bytes(old_plan)).hexdigest() == inherited['plan_ref']['sha256'],
+                    'dynamic_diagnostic_passive_reference_differs')
+            sources.append((previous, old_plan['execution'], needed, False))
+    for source, source_plan, required, current in sources:
+        bindings = {(r['role'], r['scenario']):r for r in source_plan['accounts']}
+        for row in source['accounts']:
+            if row['role'] not in required or row['scenario'] != 'normal':
+                continue
+            identity = bindings[row['role'],row['scenario']]['account_identity']
+            require(identity['account_id'] == row['computation_id'] and row['cohort'] == cohort
+                    and (not current or identity['identity']['targets'] == protocol['parent_targets_ref']['sha256']),
+                    'dynamic_diagnostic_reference_identity_differs')
+            refs = {t['name']: {k:t[k] for k in ('sha256','bytes')} for t in row['tables'] if t['name'] in expected}
+            require(refs.keys() == expected and row['role'] not in books, 'dynamic_diagnostic_reference_books_missing')
+            books[row['role']] = dict(account_id=row['computation_id'], tables=refs)
     require(books.keys() == peer_roles, 'dynamic_diagnostic_parent_roles_missing')
     return dict(parent_run=parent, accounts=books)
 
@@ -142,6 +157,13 @@ def form_dynamic_study(study, strategy, matrix, source_file, resolve, files, tar
     # An empty 100k account cannot initiate a position below the declared 500 CNY order floor.
     cash_scopes = {role for role, grid in targets.items() if grid and all(
         w > 0 and w * 100000. < 500. for weights in grid.values() for w in weights.values())}
+    reference_run = execution.get('passive_reference')
+    if reference_run:
+        require(set(reference_run['roles']) == bases, 'dynamic_etf_passive_inventory_differs')
+        for role in bases:
+            assets[role] = carrier_sets[role]
+            del scopes[role]
+        cash_scopes -= bases
     universe = set.union(*scopes.values())
     raw, closes = pack_market(resolve(market['packet']), market['packet'], sessions, universe,
                               halts, events, decisions, payments, basis, scopes=scopes, cash_scopes=cash_scopes)

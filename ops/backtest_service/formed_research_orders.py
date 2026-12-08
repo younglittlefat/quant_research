@@ -46,7 +46,11 @@ def study_matrix(study, matrix, *, dynamic_inventory=None):
         role_sets.append(set(values))
     candidates, bases, controls = role_sets
     roles = set.union(*role_sets)
-    require(sum(map(len, role_sets)) == len(roles) and roles == {r['role'] for r in rows},
+    referenced = study.get('source_execution', {}).get('passive_reference')
+    omitted = set(referenced['roles']) if referenced else set()
+    require(not omitted or contract == 'trend_round' and dynamic_inventory and omitted == bases,
+            'formed_study_passive_inventory_differs')
+    require(sum(map(len, role_sets)) == len(roles) and roles - omitted == {r['role'] for r in rows},
             'formed_study_role_inventory_differs')
     if dynamic_inventory is not None:
         require(contract in ('trend_round','trend_diagnostic') and role_sets == dynamic_inventory, 'dynamic_etf_role_inventory_differs')
@@ -66,6 +70,7 @@ def study_matrix(study, matrix, *, dynamic_inventory=None):
         require(candidates == {'candidate'} and len(bases) == 1
                 and bool(controls & {'control', 'control:control'})
                 and bool(controls & {'reverse', 'control:reverse'}), 'fire_formed_study_role_contract_differs')
+    roles -= omitted
     for cohort in {r['cohort'] for r in rows}:
         scoped = [r for r in rows if r['cohort'] == cohort]
         scenarios = {r['scenario'] for r in scoped}

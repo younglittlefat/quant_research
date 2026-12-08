@@ -162,6 +162,25 @@ pub fn bundle(files: &Value) -> Result<Vec<u8>> {
 /// Assemble and sign only the explicitly supplied engineering claims. The
 /// caller is responsible for ensuring `bundle_ref` and every member have
 /// already been registered and read back and for verifying the final envelope.
+/// Validate disclosure over both funded and independently referenced accounts.
+/// The signed account evidence matrix below still covers only the submitted job.
+pub(crate) fn validate_plan_stress(plan: &Value, evaluation: &Value) -> Result<()> {
+    let execution = &plan["execution"]["source_execution"];
+    let stress = &evaluation["stress_reference"];
+    let Some(reference) = execution.get("passive_reference") else {
+        return validate_stress_reference(&plan["accounts"], stress);
+    };
+    if plan["execution"]["formation_contract"] != "trend_round" || evaluation["passive_reference"] != *reference
+        || stress.get("status").is_some() { return Err(invalid_stress()); }
+    let mut accounts = plan["accounts"].as_array().ok_or_else(invalid_stress)?.clone();
+    for role in reference["roles"].as_array().ok_or_else(invalid_stress)? {
+        for scenario in ["normal", "cost", "delay"] {
+            accounts.push(json!({"role":role, "cohort":execution["cohort"], "scenario":scenario}));
+        }
+    }
+    validate_stress_reference(&Value::Array(accounts), stress)
+}
+
 pub fn receipt(plan: &Value, job: &Value, saved_audit: &Value, bundle_raw: &[u8], bundle_ref: &Value) -> Result<Value> {
     plan::check_plan(plan)?;
     if !wire::run_id(wire::text(job, "run_id"))
@@ -212,7 +231,7 @@ pub fn receipt(plan: &Value, job: &Value, saved_audit: &Value, bundle_raw: &[u8]
         || plan::account_matrix(&report["accounts"], false)? != plan::account_matrix(&plan["accounts"], true)? {
         return Err(Error::bad("invalid_verification_receipt"));
     }
-    validate_stress_reference(&plan["accounts"], &evaluation["stress_reference"])?;
+    validate_plan_stress(plan, &evaluation)?;
     let files = saved_audit["files"].as_object().unwrap();
     let mut accounts = Vec::new();
     for account in report["accounts"].as_array().unwrap() {

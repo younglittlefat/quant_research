@@ -8,6 +8,7 @@ from io import BytesIO, StringIO
 import json
 from pathlib import Path
 from math import isfinite
+from threading import Lock
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 from quant_research.adapters.etf_source_capture import read_pages
@@ -27,6 +28,7 @@ class FrozenMarketCache:
         self.packet = ZipFile(BytesIO(raw))
         self.versions = json.loads(self.packet.read('metadata.json'))['source_versions']
         self.members = {}
+        self.lock = Lock()
 
     def __enter__(self):
         return self
@@ -36,8 +38,9 @@ class FrozenMarketCache:
         self.members.clear()
 
     def member(self, symbol, early):
-        if symbol not in self.members:
-            self.members[symbol] = self._read(symbol)
+        with self.lock:
+            if symbol not in self.members:
+                self.members[symbol] = self._read(symbol)
         bars, limits, proxies, dividends = self.members[symbol]
         return bars, (limits | proxies if early and proxies else limits), dividends
 
@@ -72,7 +75,7 @@ def frozen_market_batch():
         yield
         return
     with ExitStack() as stack:
-        token = _batch.set((stack, {}))
+        token = _batch.set((stack, {}, Lock()))
         try:
             yield
         finally:
@@ -86,10 +89,11 @@ def _packet(path, ref):
         with FrozenMarketCache(path, ref) as packet:
             yield packet
         return
-    stack, packets = context
+    stack, packets, lock = context
     key = ref['sha256'], ref['bytes']
-    if key not in packets:
-        packets[key] = stack.enter_context(FrozenMarketCache(path, ref))
+    with lock:
+        if key not in packets:
+            packets[key] = stack.enter_context(FrozenMarketCache(path, ref))
     yield packets[key]
 
 

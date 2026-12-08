@@ -56,7 +56,8 @@ try {
         $stages += 'inventory'
         Invoke-Stage 'inventory' $python @('-c', 'from quant_research.continuity.financial_identity import financial_runtime; financial_runtime()')
     }
-    if ($Full -or $code.Count -or ($changed -match 'rust/backtest-service/src/(worker_orders|trend_shared_market)') -or ($changed -match '^(ops/verify_gate.ps1|ops/githooks/pre-commit)$')) {
+    $dynamicRound = $changed -match '(dynamic_etf|dynamic_round_|dynamic_trend_orders|formed_research_orders|admit_research_orders|form_trend_orders|worker_orders|trend_shared_market|trend_order_evaluation|native_sealing|continuity/(session|formed_service_delivery)\.py|/account_checks\.py)'
+    if ($dynamicRound -or $Full -or $code.Count -or ($changed -match 'rust/backtest-service/src/(worker_orders|trend_shared_market)') -or ($changed -match '^(ops/verify_gate.ps1|ops/githooks/pre-commit)$')) {
         $stages += 'python'
         $suite = @(
             'tests/test_anti_lookahead_conformance.py', 'tests/test_wave1_anti_lookahead.py',
@@ -64,7 +65,7 @@ try {
             'tests/test_performance_anti_patterns.py', 'tests/test_spiral_errata_shield.py', 'tests/test_verify_gate.py'
         )
         if ($Full) { $suite += 'tests/test_four_lane_order_regression.py', 'tests/test_submit_orders_client.py' }
-        if ($Full -or ($changed -match '(dynamic_etf|dynamic_trend_orders|form_trend_orders|worker_orders|trend_shared_market)')) {
+        if ($Full -or $dynamicRound) {
             $suite += 'tests/engineering/test_dynamic_etf_performance_regressions.py'
         }
         $suite += @($code -match '^tests/test_[^/]+\.py$')

@@ -321,6 +321,34 @@ class CentralStore:
         packed = resolve_packed_object(self.archive_root, digest)
         return packed if packed is not None else loose
 
+    @contextmanager
+    def verified_cas_scope(self, *other_stores):
+        """Share immutable CAS readbacks only for the lifetime of a projection."""
+        stores = (self, *other_stores)
+        before = [getattr(store, '_verified_cas', None) for store in stores]
+        memo = {}
+        try:
+            for store in stores:
+                store._verified_cas = memo
+            yield
+        finally:
+            for store, prior in zip(stores, before):
+                store._verified_cas = prior
+
+    def _cas_identity(self, path):
+        cache = getattr(self, '_verified_cas', None)
+        if cache is None:
+            return artifact_file_identity(path)
+        def signature():
+            s = path.stat()
+            return (path, s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns)
+        key = signature()
+        if key not in cache:
+            identity = artifact_file_identity(path)
+            check(key == signature(), 'archive object changed during verification')
+            cache[key] = identity
+        return cache[key]
+
     def stage_object(self, source, expected=None):
         started = time.perf_counter()
         source = Path(source)
@@ -341,7 +369,7 @@ class CentralStore:
                 return {'sha256': digest, 'byte_size': packed.stat().st_size, 'uri': uri}
 
         def checked_item():
-            identity = artifact_file_identity(target)
+            identity = self._cas_identity(target)
             check(identity['sha256'] == digest, 'archive object is corrupt')
             return {'sha256': digest, 'byte_size': identity['bytes'], 'uri': uri}
 
@@ -362,7 +390,7 @@ class CentralStore:
             # Keep failed copies, and never mask a rename error with cleanup.
             from .cas_io import replace_staged_object
             replace_staged_object(temporary,target,measurements)
-        if not prepare_directory:
+        if not prepare_directory or getattr(self, '_verified_cas', None) is not None:
             return checked_item()
         check(file_hash(target) == digest, 'archive object is corrupt')
         return {'sha256': digest, 'byte_size': target.stat().st_size, 'uri': uri}
@@ -519,7 +547,7 @@ class CentralStore:
                 size = expected_sizes[digest]
                 check(rows[digest][0] == size, 'registered archive object size differs from attestation')
                 try:
-                    observed = cached or artifact_file_identity(path)
+                    observed = cached or self._cas_identity(path)
                 except (FileNotFoundError, IsADirectoryError):
                     observed = None
                 check(observed == {'sha256': digest, 'bytes': size}, 'registered archive object missing or changed')
