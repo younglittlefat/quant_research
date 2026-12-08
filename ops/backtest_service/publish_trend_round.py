@@ -175,6 +175,18 @@ def _item_role_sources(formed, definition, item_id, controls):
     return {role: formed[role][0].sources for role in sorted(peers)}
 
 
+def frozen_visibility(definition):
+    """Read the declared exposure snapshot verbatim, including on publication retries."""
+    if 'freeze_ts' not in definition and 'prior_results_visible' not in definition:
+        return {}  # Older frozen studies predate A7.
+    from quant_research.core.visibility import prior_results_visible
+    cutoff = definition['freeze_ts']
+    rows = definition['prior_results_visible']
+    if prior_results_visible(rows, lane=LANE, freeze_ts=cutoff) != rows:
+        raise ValueError('Trend publications differ from the declared pre-freeze snapshot')
+    return dict(freeze_ts=cutoff, prior_results_visible=rows)
+
+
 def _campaign_plan(task, state, mandate, definition, experiment, candidate_role, controls,
                    account, base, files, service_plan, *, role_sources=None):
     jobs = _jobs(controls, common_roles(definition))
@@ -202,7 +214,7 @@ def _campaign_plan(task, state, mandate, definition, experiment, candidate_role,
             'roles': roles, 'comparison_protocol': 'descriptive_comparison_v1',
             'account_jobs': jobs, 'target_directions': {'candidate': 1, **{role: 0 for role in controls}},
             'strategy_keys': {experiment['item_id']: definition['roles'][candidate_role]['mechanism']},
-            'delivery_contract': binding,
+            'delivery_contract': binding, **frozen_visibility(definition),
             'signed_suite': {'trial_id': service_plan['trial_id'],
                              'candidate_role': candidate_role,
                              'definition_sha256': service_plan['definition_sha256'],
@@ -529,7 +541,7 @@ def _projected_result(row, signed, evidence):
             'design': row['plan']['experiments'][0], 'accounts': accounts,
             'base_accounts': bases, 'base_equivalences': row['workload']['base_equivalences'],
             'qualification': signed['manifest']['evaluation'].get('qualification', {}),
-            'deployment_allowed': False, 'signed_service': evidence}
+            'deployment_allowed': False, 'signed_service': evidence, **frozen_visibility(row['plan'])}
 
 
 def _collected_suite(group, workspace, settings, service_plan, run_id, production):

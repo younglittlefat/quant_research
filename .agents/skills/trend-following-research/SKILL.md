@@ -17,6 +17,8 @@ The shared round completion requirements apply unchanged: at least five distinct
 
 Recover the global NAS MySQL lane with `research handoff --lane trend_following --compact`; use `storage search --lane trend_following` before proposing or reopening a mechanism. Read `docs/README.md` and the exact matching historical evidence; `docs/agent-handoff.md` is a historical projection, not the current authority.
 
+For every spiral round, including a return/risk goal alone, apply the shared A1–A7 checks. Declare A7 at freeze time through the trend study entry point and retain that exact snapshot during publication. Run U4/U6/U7 on each newly proposed formation mechanism before promotion. Use asof and DecisionClock with authenticated formation, and PreOpenV2 for new stock or dividend execution. Include the full 2020 C1–C10 results and the A+C nomination decision against each applicable live incumbent before listing or claiming a lead. Show the C3 margin, drawdown, both stress comparisons and any hard lookahead finding in the review.
+
 New standard backtests use **CNY 100,000**, zero initial positions, for every candidate, deployed-policy replay, matched control and cohort. Read `src/quant_research/data/trend_backtest.json`, `docs/trend-continuous-requirement.md` and `docs/trend-capital-usage.md`. Pass the declared cash into the actual engine and independent audit; bind it to account identity, reporting and switching-cost calculations.
 
 Each original cohort starts independently. Retain the original formula, formation clock, fees, integer lots, minimum ticket and gates when comparing a capital change. Rerun stateful production decisions using the new account's balances; multiplying an old NAV or importing another cohort's holdings is invalid.

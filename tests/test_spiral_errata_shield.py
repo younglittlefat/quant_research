@@ -1,4 +1,6 @@
-from ops.live_shortlist import nomination_lists
+from pathlib import Path
+
+from ops.live_shortlist import LIVE_AUDIT_ERRATA, SPIRAL_ERRATA, load_errata, nomination_lists
 
 
 def test_contaminated_winner_and_its_alias_stay_visible_but_ineligible():
@@ -27,4 +29,41 @@ def test_research_only_signed_versions_are_disclosed_with_no_deployed_comparison
     assert report['eligible'] == []
     assert report['evaluated_comparisons'] == 0
     assert [row['result_ref'] for row in report['contaminated']] == [e['result_ref'] for e in entries]
+
+
+def test_live_deployed_audit_errata_loaded_and_shields_aer228():
+    assert SPIRAL_ERRATA.is_file() and LIVE_AUDIT_ERRATA.is_file()
+    entries = load_errata()
+    aer_entry = next(e for e in entries if e['lane'] == 'adaptive_etf_rotation' and e['role'] == 'AER228-05')
+    assert aer_entry['hard_lookahead_contaminated'] is True
+    row = dict(lane='adaptive_etf_rotation', item='AER228-05', candidate_id='AER228-05',
+               incumbent='adaptive_etf_rotation_top1', initial_cash=50000., end='2026-09-30', sessions=1636,
+               candidate_return=0.8884, incumbent_return=0.57, candidate_drawdown=-0.0836, incumbent_drawdown=-0.1526,
+               task='t', comparison_id='c', result_sha256=aer_entry['result_ref']['sha256'], run_id=None,
+               performance_match=True, qualified=True, reasons=[])
+    report = nomination_lists([row], entries)
+    assert report['eligible'] == []
+    assert any(r['candidate_id'] == 'AER228-05' and r['hard_lookahead_contaminated'] for r in report['contaminated'])
+
+
+def test_spiral_research_skills_preserve_automatic_anti_lookahead_hooks():
+    root = Path(__file__).resolve().parents[1]
+    shared_skill = (root / '.agents/skills/continuous-lane-research/SKILL.md').read_text(encoding='utf-8')
+    trend_skill = (root / '.agents/skills/trend-following-research/SKILL.md').read_text(encoding='utf-8')
+    for token in (
+        'anti-lookahead-governance-requirements.md',
+        'prior_results_visible',
+        'PreOpenV2',
+        'U4',
+        'U6',
+        'U7',
+        'C1–C10',
+        'run_round_lookahead_diagnostics',
+        'nomination_decision_v2',
+        'FrozenReadback.market_panel',
+    ):
+        assert token in shared_skill, f'Missing automatic anti-lookahead hook in shared skill: {token}'
+    for token in ('A1–A7', 'A7', 'U4/U6/U7', 'PreOpenV2', 'C1–C10', 'C3'):
+        assert token in trend_skill, f'Missing automatic anti-lookahead hook in trend skill: {token}'
+
 

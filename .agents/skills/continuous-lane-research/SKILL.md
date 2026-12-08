@@ -31,6 +31,12 @@ description: Start or continue one round or sustained research in any registered
 用户只给研究方向和目标即可。读取 `docs/README.md` 和 `docs/research-efficiency-usage.md` 的实际命令；从 `lanes/adapters.py::REGISTRY` 确认lane，再读取其合同和已有专用skill。新lane也必须先有合同和标准适配器，不能靠改名跳过关口。
 加入 `lanes/adapters.py::REGISTRY` 的新 lane 必须提供 `ConformanceAdapter`，并通过 `tests/test_anti_lookahead_conformance.py` 的 11 项硬门禁（U1–U5、U8–U11、U14–U15）。
 
+每个 lane 的每一轮螺旋研究均自动执行[防前视治理](../../../docs/research-framework/anti-lookahead-governance-requirements.md)，仅给出收益／风险目标也适用。
+
+- 冻结时运行 A7，按本 lane 与 UTC 冻结时刻调用 `prior_results_visible`，将 `freeze_ts` 和发布时刻严格早于它的回执清单随定义归档，恢复时读原快照。
+- 按 A1–A7 核验实际输入的 asof、DecisionClock、形成认证、执行与财富账。新股票和红利研究显式冻结 PreOpenV2，开盘决策只用当时已可见字段。对每个新机制在其实际形成函数及冻结行情上执行 U4 时点资产池、U6 证券改名和 U7 日历平移探测，保存输入摘要、差异和适用限制。重复取同一行情区间用 FrozenReadback.market_panel。
+- 逐轮复盘调用 `run_round_lookahead_diagnostics`，按同历实盘基准批量计算 C3，并在报告中展示 2020 全段 C1–C10、未观测证据及 `nomination_decision_v2`。宣称领先或列单前核查净收益严格超过实盘加 C3 噪声余量、回撤不更深、双倍成本与延迟一天均未倒挂、形成已认证且无硬前视污染。探测缺证据时记录缺口并保留原晋级限制。
+
 全部注册lane的新研究每轮至少完成5个不同候选的完整同cohort比较，所有已产生回测账户的候选经济复盘100%。失败候选可贡献真实比较结果，但控制组、情景、额外cohort、重复/修复、旧研究恢复不增加候选数。完成条件由公共session核验；没有达到就继续选题或补复盘，不能把一轮缩成一次筛查。数据/中心真实受阻时保存未完成进度与恢复条件，不宣称本轮成功。
 
 命令使用本工作区的源码：在仓库根目录设置`PYTHONPATH=<本工作区>/src`，再用已有Python环境执行`python -m quant_research.cli`。task/continue会在写入前拒绝另一个checkout的意外导入。记录的公共运行时与已核验的冻结经济provider可以不同，后者仍走原依赖验证。普通单agent在当前项目工作；仅需隔离时创建worktree。

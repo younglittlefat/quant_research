@@ -232,3 +232,23 @@ def test_manifest_only_yields_nav_reference_without_loading_account_tables(tmp_p
         {'account_id': 'account', 'manifest_sha256': manifest['sha256']})
     assert descriptor['nav_ref']['sha256'] == 'f' * 64
     assert descriptor['nav_ref']['path'].endswith('daily_equity.parquet')
+
+def test_moved_original_is_verified_when_absent_from_the_catalog(tmp_path, monkeypatch):
+    from hashlib import sha256
+    from types import SimpleNamespace
+    from quant_research_observatory import data
+
+    old, current = tmp_path / "retired", tmp_path / "current"
+    current.mkdir()
+    path = current / "result.json"
+    path.write_bytes(b'{"value":3}')
+    monkeypatch.setattr(data, "_OLD_ARCHIVE_ROOT", old)
+    monkeypatch.setattr(data, "_MOVED_ARCHIVE_ROOT", current)
+    def missing(digest):
+        raise ValueError("unregistered object")
+    reader = data.ObservatoryData(SimpleNamespace(archive_root=current, resolve=missing), cache_frozen_reads=True)
+    ref = {"path": str(old / path.name), "sha256": sha256(path.read_bytes()).hexdigest()}
+    assert reader._json(ref) == {"value": 3}
+    import pytest
+    with pytest.raises(ValueError, match="unregistered"):
+        reader._json({**ref, "sha256": "0" * 64})

@@ -13,10 +13,11 @@ from tempfile import NamedTemporaryFile
 import pandas as pd
 
 from quant_research.adapters.central import CentralStore
+from quant_research.adapters.readback import prefetch_refs
 from quant_research.continuity.central_ledger import MySQLResearchLedger
 from quant_research.core.live_selection import nomination_decision_v2, nomination_evidence
 from quant_research.core.evaluation import metrics
-from quant_research.core.lookahead_diagnostics import (evaluate_diagnostics_2020, summarize_c1_to_c10,
+from quant_research.core.lookahead_diagnostics import (c3_margin_and_stress_batch, evaluate_diagnostics_2020, summarize_c1_to_c10,
                                                        validate_window)
 from quant_research_backtest_service.jobs import MySQLJobs
 from quant_research_backtest_service.protocol import verify_attestation
@@ -28,6 +29,16 @@ from ops.backtest_service.verify import approved_release
 
 ROOT = Path(__file__).resolve().parents[1]
 SPIRAL_ERRATA = ROOT / 'reports/spiral-full-reaudit-20261208/errata.json'
+LIVE_AUDIT_ERRATA = ROOT / 'reports/live-deployed-strategies-audit-20261208/errata.json'
+ERRATA_FILES = (SPIRAL_ERRATA, LIVE_AUDIT_ERRATA)
+
+
+def load_errata(paths=ERRATA_FILES):
+    entries = []
+    for path in paths:
+        if path.is_file():
+            entries.extend(json.loads(path.read_bytes())['entries'])
+    return entries
 
 
 def contamination_status(*sources):
@@ -165,7 +176,7 @@ def signed_opening_issue(qualification):
     return None
 
 
-def comparison(lane, item, cid, incumbent, window, cash, pair, source, reference, *, evidence=None, **provenance):
+def comparison(lane, item, cid, incumbent, window, cash, pair, source, reference, *, evidence=None, batched_c3=None, **provenance):
     if not standard_window(window['start'], window['end']) or not isinstance(cash, (float, int)) or cash <= 0:
         raise ValueError('Expected the standard funded continuous account')
     a, b = pair['candidate'], pair['control']
@@ -190,7 +201,11 @@ def comparison(lane, item, cid, incumbent, window, cash, pair, source, reference
                    for k in ('total_return', 'max_drawdown')):
                 raise ValueError('Daily ledger differs from the signed account metrics')
         if not isinstance(prior.get('C3'), dict) or prior['C3'].get('bootstrap_se') is None:
-            inputs['C3'] = dict(candidate_returns=a['daily_returns'], incumbent_returns=b['daily_returns'],
+            if batched_c3 is not None:
+                prior = {**prior, 'C3': batched_c3}
+                diagnostics = summarize_c1_to_c10(prior, **span)
+            else:
+                inputs['C3'] = dict(candidate_returns=a['daily_returns'], incumbent_returns=b['daily_returns'],
                                 **{k: v for k, v in (evidence.get('stress_checks') or {}).items()
                                    if k in ('cost_2x', 'delay_1d')})
         previous_mix = prior.get('C8')
@@ -227,15 +242,22 @@ def comparison(lane, item, cid, incumbent, window, cash, pair, source, reference
 
 
 def registered_books(reader, snapshot, active, counts, errors):
-    rows = []
+    pending = []
     mandates = {}
+    readback = reader.readback
+    records = []
     for r in snapshot['comparisons']:
         if not (r['status'] == 'completed' and r['cohort'] == 'continuous'
                 and standard_window(r['start'], r['end']) and r['research_scope'] == 'quant_research'):
             continue
         if r['base_role'] != 'deployed' or r['lane'] not in active.values():
             counts['research_benchmark_or_no_live_slot'] += 1
-            continue
+        else:
+            records.append(r)
+    if readback:
+        prefetch_refs(readback.warm_json, (r['plan_ref'] for r in records if r.get('plan_ref')))
+
+    for r in records:
         try:
             if r.get('plan_ref'):
                 plan = reader._json(r['plan_ref'])
@@ -268,28 +290,66 @@ def registered_books(reader, snapshot, active, counts, errors):
             for field in ('prior_results_visible', 'parent_strategy', 'declared_universe'):
                 evidence.setdefault(field, r.get(field))
             nav_refs = [(book.get(field) or {}).get('nav_ref') for field in ('candidate_account', 'base_account')]
-            if all(nav_refs) and not (evidence.get('diagnostics_2020') or {}).get('full_window'):
-                for role, ref in zip(('candidate', 'control'), nav_refs):
-                    ledger = pd.read_parquet(reader.resolve_ref(ref))
-                    if {'trade_date', 'daily_return'} <= set(ledger):
-                        ledger = ledger.set_index(pd.to_datetime(ledger.trade_date))
-                        pair[role] = {**pair[role], 'daily_returns': ledger.daily_return}
-                        if 'gross_risk_exposure' in ledger:
-                            pair[role]['average_gross_risk_exposure'] = ledger.gross_risk_exposure.mean(skipna=False)
             if any(source.get('formation_authenticated') is False or source.get('formation_unauthenticated') is True
                    for source in (r, book, qualification if isinstance(qualification, dict) else {})):
                 evidence['formation_authenticated'] = False
-            rows.append(comparison(r['lane'], r.get('item_id') or r['trial_id'], r.get('economic_candidate_id') or r['candidate_id'],
-                incumbent, r, r['initial_cash'],
-                pair, 'service' if run else 'central_account', r['result_ref'],
-                evidence=evidence,
+            kwargs = dict(lane=r['lane'], item=r.get('item_id') or r['trial_id'],
+                cid=r.get('economic_candidate_id') or r['candidate_id'], incumbent=incumbent,
+                window=r, cash=r['initial_cash'], pair=pair, source='service' if run else 'central_account',
+                reference=r['result_ref'], evidence=evidence,
                 comparison_id=r['comparison_id'], run_id=run, artifact_ref=service.get('artifact_ref'),
                 name=r.get('name'), environment=service.get('environment'), task=r['record_key'],
                 full_day_opening_source=signed_opening_issue(book.get('qualification')) or opening_issue(reader, r, book),
-                limitations=limitations(book.get('qualification') or {})))
+                limitations=limitations(book.get('qualification') or {}))
+            needs_nav = all(nav_refs) and not (evidence.get('diagnostics_2020') or {}).get('full_window')
+            pending.append((kwargs, nav_refs if needs_nav else []))
         except Exception as exc:
             errors.append({'task': r['record_key'], 'item': r.get('item_id') or r.get('trial_id'),
                            'comparison_id': r['comparison_id'], 'error': str(exc)})
+    return _complete_registered_comparisons(reader, pending, errors)
+
+
+def _complete_registered_comparisons(reader, pending, errors):
+    readback = reader.readback
+    tables = (prefetch_refs(readback.table, (ref for _, refs in pending for ref in refs))
+              if readback else {})
+    groups = defaultdict(list)
+    ready = []
+    for kwargs, refs in pending:
+        try:
+            pair = kwargs['pair']
+            for role, ref in zip(('candidate', 'control'), refs):
+                ledger = (tables[ref['sha256']].result().to_pandas(use_threads=False) if readback
+                          else pd.read_parquet(reader.resolve_ref(ref)))
+                if {'trade_date', 'daily_return'} <= set(ledger):
+                    ledger = ledger.set_index(pd.to_datetime(ledger.trade_date))
+                    pair[role] = {**pair[role], 'daily_returns': ledger.daily_return}
+                    if 'gross_risk_exposure' in ledger:
+                        pair[role]['average_gross_risk_exposure'] = ledger.gross_risk_exposure.mean(skipna=False)
+            diag = kwargs['evidence'].get('diagnostics_2020') or {}
+            prior = diag.get('flags', {}).get('C3')
+            if (refs and all('daily_returns' in v for v in pair.values())
+                    and not (isinstance(prior, dict) and prior.get('bootstrap_se') is not None)):
+                groups[refs[1]['sha256']].append((len(ready), pair, kwargs))
+            ready.append(kwargs)
+        except Exception as exc:
+            errors.append({**{k: kwargs[k] for k in ('task', 'item', 'comparison_id')}, 'error': str(exc)})
+    for group in groups.values():
+        try:
+            values = {i: p['candidate']['daily_returns'] for i, p, _ in group}
+            stresses = {i: kw['evidence'].get('stress_checks') for i, _, kw in group}
+            results = c3_margin_and_stress_batch(values, group[0][1]['control']['daily_returns'], stress_checks_map=stresses)
+            for i, _, kwargs in group:
+                kwargs['batched_c3'] = results[i]
+        except ValueError:
+            # Let comparison identify a bad calendar or stress cell at its original row.
+            pass
+    rows = []
+    for kwargs in ready:
+        try:
+            rows.append(comparison(**kwargs))
+        except Exception as exc:
+            errors.append({**{k: kwargs[k] for k in ('task', 'item', 'comparison_id')}, 'error': str(exc)})
     return rows
 
 
@@ -434,7 +494,7 @@ def merge_versions(rows):
 
 def build():
     active = live_strategies()
-    reader = ObservatoryData()
+    reader = ObservatoryData(cache_frozen_reads=True)
     snapshot = reader.build_snapshot()
     counts = Counter()
     errors = list(snapshot['source']['errors'])
@@ -474,7 +534,7 @@ def build():
             errors.append({'task': task, 'item': item, 'error': str(exc)})
     return {'as_of': datetime.now(timezone.utc).isoformat(), 'source_revision': snapshot['source_revision'],
             'active': active, 'verified_comparisons': len(rows), 'counts': dict(counts), 'errors': errors,
-            **nomination_lists(rows, json.loads(SPIRAL_ERRATA.read_bytes())['entries'])}
+            **nomination_lists(rows, load_errata())}
 
 
 if __name__ == '__main__':

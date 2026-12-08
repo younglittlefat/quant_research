@@ -9,7 +9,7 @@ from scipy.stats import kurtosis, norm, rankdata, skew
 
 from .evaluation import metrics
 from .experiment import EvidenceError
-from .live_selection import nomination_stresses
+from .live_selection import nomination_decision_v2, nomination_stresses
 from .wealth import decompose_wealth_identity, verify_fire_withdrawal_schedule
 
 
@@ -167,23 +167,61 @@ def c3_margin_and_stress(candidate_returns, incumbent_returns, *, cost_2x=None, 
     a, b = _paired(candidate_returns, incumbent_returns)
     ca, cb = metrics(a), metrics(b)
     x, y = a.to_numpy(), b.to_numpy()
-    margin = ca["total_return"] - cb["total_return"]
     draws = [np.prod(1+x[ix], axis=1) - np.prod(1+y[ix], axis=1)
              for ix in _bootstrap_indices(len(x), block_length, resamples, seed)]
     se = float(np.std(np.concatenate(draws), ddof=1))
+    return _c3_result(ca, cb, se, dict(cost_2x=cost_2x, delay_1d=delay_1d), block_length, resamples, seed)
+
+
+def _c3_result(ca, cb, se, scenarios, block_length, resamples, seed):
+    sessions = ca["sessions"]
+    margin = ca["total_return"] - cb["total_return"]
     checks = {}
-    for scenario, pair in (("cost_2x", cost_2x), ("delay_1d", delay_1d)):
+    for scenario in ("cost_2x", "delay_1d"):
+        pair = scenarios.get(scenario)
         checks[scenario] = {}
         for role in ("candidate", "control"):
             account = (pair or {}).get(role) or {}
             checks[scenario][role] = {key: account[key] for key in ("total_return", "max_drawdown", "sessions")
                                       if key in account}
-    stress = nomination_stresses(checks, len(x))
+    stress = nomination_stresses(checks, sessions)
     return dict(status="flagged" if margin <= se or "inverted" in stress.values() else "observed",
                 unrounded_return_margin=margin, unrounded_drawdown_margin=ca["max_drawdown"]-cb["max_drawdown"],
                 bootstrap_se=se, margin_to_se_ratio=margin/se if se else None, within_noise_margin=margin <= se,
-                stress_status=stress, stress_checks=checks, block_length=min(block_length, max(1, len(x)//2)),
+                stress_status=stress, stress_checks=checks, block_length=min(block_length, max(1, sessions//2)),
                 resamples=resamples, seed=seed)
+
+
+def c3_margin_and_stress_batch(candidate_returns_map, incumbent_returns, *, stress_checks_map=None,
+                               block_length=20, resamples=1000, seed=1964053):
+    """Pair each candidate with one incumbent. Multiply in draw order for scalar parity."""
+    base = _series(incumbent_returns)
+    names = list(candidate_returns_map)
+    if not names:
+        return {}
+    columns = []
+    for name in names:
+        candidate = pd.Series(candidate_returns_map[name], dtype=float)
+        if not candidate.index.equals(base.index):
+            raise ValueError("Return calendars differ")
+        columns.append(candidate.to_numpy())
+    factors = np.column_stack([*columns, base.to_numpy()])
+    if not np.isfinite(factors).all() or np.min(factors) <= -1:
+        raise ValueError("Invalid daily net returns")
+    factors += 1
+    draws = []
+    for ix in _bootstrap_indices(len(base), block_length, resamples, seed):
+        # Keep small draw groups in cache, vectorizing across draws and accounts.
+        growth = np.ones((len(ix), len(names)+1))
+        for days in ix.T:
+            growth *= factors[days]
+        draws.append(growth[:, :-1] - growth[:, -1:])
+    spreads = np.ascontiguousarray(np.concatenate(draws).T).std(axis=1, ddof=1)
+    control = metrics(base)
+    scenarios = stress_checks_map or {}
+    return {name: _c3_result(metrics(values), control, float(se), scenarios.get(name) or {},
+                             block_length, resamples, seed)
+            for name, values, se in zip(names, columns, spreads)}
 
 
 def c4_placebo_comparison(candidate, controls):
@@ -258,6 +296,8 @@ def c5_multiple_testing(daily_returns_matrix, target_key, *, effective_n=None, b
     frame = pd.DataFrame(daily_returns_matrix)
     if not frame.columns.is_unique:
         raise ValueError("Duplicate trial columns")
+    if target_key not in frame:
+        raise KeyError(target_key)
     clusters = None
     if weight_frames is not None:
         if set(frame) != set(weight_frames):
@@ -266,48 +306,58 @@ def c5_multiple_testing(daily_returns_matrix, target_key, *, effective_n=None, b
         frame = frame[[target_key if target_key in group else name for name, group in clusters.items()]]
         if effective_n is not None and effective_n < len(clusters):
             raise ValueError("Effective N omits retained trial identities")
+    return _c5_family(frame, [target_key], effective_n, benchmark_returns, clusters,
+                      blocks, block_length, resamples, seed)[target_key]
+
+
+def _c5_family(frame, targets, effective_n, benchmark_returns, clusters, blocks, block_length, resamples, seed):
+    """CSCV folds and joint bootstrap are common to all targets in this retained family."""
     for name in frame:
         _series(frame[name])
     values = frame.to_numpy(dtype=float)
     if benchmark_returns is not None:
-        _, benchmark = _paired(frame[target_key], benchmark_returns)
+        _, benchmark = _paired(frame.iloc[:, 0], benchmark_returns)
         values = values - benchmark.to_numpy()[:, None]
     n = len(frame.columns) if effective_n is None else effective_n
     if int(n) != n or n < 1:
         raise ValueError("Invalid effective trial count")
-    target = frame.columns.get_loc(target_key)
-    x = values[:, target]
+    length = len(values)
     scales = values.std(axis=0, ddof=1)
-    if len(x) < 4 or np.any(scales <= 1e-15):
-        return dict(status="unverified", reason="insufficient observations or undefined trial Sharpe",
+    if length < 4 or np.any(scales <= 1e-15):
+        return {name: dict(status="unverified", reason="insufficient observations or undefined trial Sharpe",
                     dsr=None, pbo=None, spa_pvalue=None, effective_n=int(n), n_is_lower_bound=True,
-                    behavior_clusters=clusters)
+                    behavior_clusters=clusters) for name in targets}
     sample_means = values.mean(axis=0)
     ratios = sample_means/scales
     cutoff = 0.
     if n > 1:
         cutoff = (float(ratios.std(ddof=1)) * ((1-np.euler_gamma)*norm.isf(1/n)
                   + np.euler_gamma*norm.isf(1/(n*e)))) if len(ratios) > 1 else None
-    sr = ratios[target]
-    variance = 1 - skew(x)*sr + (kurtosis(x, fisher=False)-1)*sr**2/4
-    dsr = float(norm.cdf((sr-cutoff)*sqrt((len(x)-1)/variance))) if cutoff is not None and variance > 0 else None
     pbo, folds, dropped = _pbo(values, blocks)
     # Bootstrap vector means with shared circular blocks, preserving cross-strategy dependence.
     # Aggregate block sums first to avoid materializing (draws x sessions x strategies).
-    block = min(block_length, max(1, len(x)//2))
+    block = min(block_length, max(1, length//2))
     prefix = np.vstack([np.zeros(values.shape[1]), np.cumsum(np.vstack([values, values[:block]]), axis=0)])
     observed = max(0., float(ratios.max()))
     exceed = 0
-    for ix in _bootstrap_indices(len(x), block, resamples, seed):
+    for ix in _bootstrap_indices(length, block, resamples, seed):
         starts = ix[:, ::block]
-        lengths = np.minimum(block, len(x)-np.arange(0, len(x), block))
-        means = (prefix[starts+lengths]-prefix[starts]).sum(axis=1)/len(x)
+        lengths = np.minimum(block, length-np.arange(0, length, block))
+        means = (prefix[starts+lengths]-prefix[starts]).sum(axis=1)/length
         null_max = np.maximum(0., ((means-sample_means)/scales).max(axis=1))
         exceed += int(np.count_nonzero(null_max >= observed))
-    return dict(status="observed" if dsr is not None and pbo is not None else "unverified",
-                dsr=dsr, expected_max_sharpe=cutoff, pbo=pbo, cscv_folds=folds,
-                cscv_trailing_sessions=dropped, spa_pvalue=(1+exceed)/(1+resamples),
-                effective_n=int(n), observed_columns=len(ratios), n_is_lower_bound=True, behavior_clusters=clusters)
+    results = {}
+    for name in targets:
+        target = frame.columns.get_loc(name)
+        x = values[:, target]
+        sr = ratios[target]
+        variance = 1 - skew(x)*sr + (kurtosis(x, fisher=False)-1)*sr**2/4
+        dsr = float(norm.cdf((sr-cutoff)*sqrt((length-1)/variance))) if cutoff is not None and variance > 0 else None
+        results[name] = dict(status="observed" if dsr is not None and pbo is not None else "unverified",
+                    dsr=dsr, expected_max_sharpe=cutoff, pbo=pbo, cscv_folds=folds,
+                    cscv_trailing_sessions=dropped, spa_pvalue=(1+exceed)/(1+resamples),
+                    effective_n=int(n), observed_columns=len(ratios), n_is_lower_bound=True, behavior_clusters=clusters)
+    return results
 
 
 def c6_patch_depth(lineage):
@@ -371,7 +421,8 @@ def c8_equal_exposure_derisk(parent_returns, candidate_returns, avg_exp_cand, av
 
 def c9_cashflow_conservation(rows, *, actual_withdrawals=None, contract_schedule=None, tol=1e-6):
     """Wealth identity and exact FIRE dates/amounts, including surplus and off-schedule payments."""
-    rows = rows.to_dict("records") if isinstance(rows, pd.DataFrame) else list(rows)
+    if not isinstance(rows, pd.DataFrame):
+        rows = list(rows)
     wealth = decompose_wealth_identity(rows, tol=tol)
     if contract_schedule is not None or actual_withdrawals is not None:
         def amounts(entries):
@@ -386,7 +437,8 @@ def c9_cashflow_conservation(rows, *, actual_withdrawals=None, contract_schedule
             return totals
         actual, contract = amounts(actual_withdrawals), amounts(contract_schedule)
         verify_fire_withdrawal_schedule(actual, contract, tol=tol)
-        booked = [(r.get("trade_date", r.get("date")), r["withdrawals"]) for r in rows if r.get("withdrawals")]
+        entries = rows.to_dict("records") if isinstance(rows, pd.DataFrame) else rows
+        booked = [(r.get("trade_date", r.get("date")), r["withdrawals"]) for r in entries if r.get("withdrawals")]
         if abs(sum(actual.values()) - wealth["withdrawals"]) > tol:
             raise EvidenceError("accounting", "fire_withdrawal_violation", detail="ledger total differs")
         sources = [actual]
@@ -476,3 +528,79 @@ def summarize_c1_to_c10(flags, *, start, end, sessions):
     statuses = [value.get("status", "observed") if isinstance(value, dict) else value for value in flags.values()]
     full = start == "2020-01-02" and all(s in ("observed", "flagged", "passed", "unobserved") for s in statuses)
     return dict(start=start, end=end, sessions=sessions, full_window=full, flags=flags)
+
+
+def run_round_lookahead_diagnostics(candidate_returns_map, incumbent_returns, *, evidence_by_candidate,
+                                    start, end, sessions, trial_returns=None, effective_n=None,
+                                    block_length=20, resamples=1000, seed=1964053):
+    """Evaluate same-calendar accounts. Evidence bundles use evaluate_diagnostics_2020 keyword fields.
+
+    trial_returns optionally supplies one column per retained behavior (including controls) for shared C5.
+    Each record carries inputs (C1..C10 argument bundles), stress_checks,
+    formation_authenticated and hard_lookahead_contaminated. Missing checks stay unverified.
+    """
+    base = _series(incumbent_returns)
+    span = dict(start=start, end=end, sessions=sessions)
+    validate_window(base, **span)
+    if set(evidence_by_candidate) != set(candidate_returns_map):
+        raise ValueError("Round evidence differs from the candidate inventory")
+    stresses = {name: record.get("stress_checks") for name, record in evidence_by_candidate.items()}
+    batched = c3_margin_and_stress_batch(candidate_returns_map, base, stress_checks_map=stresses,
+                                         block_length=block_length, resamples=resamples, seed=seed)
+    family = {}
+    if trial_returns is not None:
+        frame = pd.DataFrame(trial_returns)
+        if (not frame.columns.is_unique or not frame.index.equals(base.index)
+                or any(name not in frame or not np.array_equal(frame[name], values)
+                       for name, values in candidate_returns_map.items())):
+            raise ValueError("C5 family differs from the round accounts")
+        family = _c5_family(frame, candidate_returns_map, effective_n, base, None, 8,
+                            block_length, resamples, seed)
+    reports = {}
+    incumbent = metrics(base)
+    for name, returns in candidate_returns_map.items():
+        record = evidence_by_candidate[name]
+        inputs = {k: dict(v) for k, v in record.get("inputs", {}).items() if k != "C3"}
+        if "C1" in inputs:
+            inputs["C1"].update(candidate_returns=returns, baseline_returns=base)
+        if "C4" in inputs:
+            inputs["C4"]["candidate"] = metrics(returns)
+        if "C8" in inputs:
+            inputs["C8"]["candidate_returns"] = returns
+        # A balanced one-day account cannot attest conservation across the entire round.
+        accounting = inputs.pop("C9", None)
+        adjudication = inputs.pop("C10", None)
+        flags = evaluate_diagnostics_2020(inputs, **span)["flags"]
+        if accounting is not None:
+            rows = pd.DataFrame(accounting["rows"])
+            dates = rows.get("trade_date", rows.get("date"))
+            if dates is not None and pd.DatetimeIndex(dates).unique().equals(pd.DatetimeIndex(base.index)):
+                try:
+                    flags["C9"] = c9_cashflow_conservation(**{**accounting, "rows": rows})
+                except EvidenceError as error:
+                    flags["C9"] = dict(status="failed", reason=error.reason)
+            else:
+                flags["C9"] = dict(status="unverified", reason="wealth rows do not cover the return calendar")
+        if adjudication is not None:
+            try:
+                flags["C10"] = c10_data_adjudication_symmetry(**adjudication)
+            except EvidenceError as error:
+                flags["C10"] = dict(status="failed", reason=error.reason)
+        if name in family:
+            if "C5" in inputs:
+                raise ValueError("Specify one C5 family per candidate")
+            flags["C5"] = family[name]
+        flags["C3"] = batched[name]
+        diagnostics = summarize_c1_to_c10(flags, **span)
+        decision = nomination_decision_v2(metrics(returns), incumbent, diagnostics_2020=diagnostics,
+                                         formation_authenticated=record.get("formation_authenticated"),
+                                         stress_checks=stresses[name])
+        contaminated = (record.get("hard_lookahead_contaminated") is True or record.get("hard_lookahead_status")
+                        in ("hard_lookahead_contaminated", "contaminated_sw2021_taxonomy"))
+        if contaminated or record.get("hard_lookahead_contaminated") is not False:
+            decision["qualified"] = False
+            decision["reasons"].append("hard_lookahead_contaminated" if contaminated
+                                       else "hard_lookahead_unverified")
+        reports[name] = dict(diagnostics_2020=diagnostics, decision=decision,
+                             critical_loeo_events=select_critical_loeo_events(flags["C1"]) if "C1" in inputs else [])
+    return reports

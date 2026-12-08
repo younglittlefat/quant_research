@@ -23,6 +23,44 @@ def _number(value, reason):
     return number
 
 
+def _numeric_ledger(frame, tolerance):
+    """Columnar explicit-P&L ledger. Leave derived payouts and error details to the row reader."""
+    import numpy as np
+
+    required = ("prior_wealth", "ending_wealth", "price_pnl")
+    if (frame.empty or not frame.columns.is_unique or "distribution_per_share" in frame
+            or any(key not in frame for key in required)):
+        return None
+    flows = [key for key in (*INFLOWS, *OUTFLOWS) if key in frame]
+    names = ["prior_wealth", "ending_wealth", *flows]
+    columns = {}
+    for name in names:
+        values = frame[name].to_numpy()
+        if values.dtype.kind not in "fiu":
+            return None
+        values = values.astype(float, copy=False)
+        if not np.isfinite(values).all():
+            return None
+        columns[name] = values
+    prior, ending = columns["prior_wealth"], columns["ending_wealth"]
+    if np.any(np.abs(prior[1:] - ending[:-1]) > tolerance):
+        return None
+    signed = []
+    for key in flows:
+        amounts = columns[key]
+        if key in OUTFLOWS:
+            if np.any(amounts < 0):
+                return None
+            amounts = -amounts
+        signed.append(amounts)
+    change = signed[0] if len(signed) == 1 else np.fromiter(map(fsum, zip(*signed)), dtype=float, count=len(frame))
+    observed = ending - prior
+    if not np.isfinite(observed).all() or np.any(np.abs(change - observed) > tolerance):
+        return None
+    totals = {key: fsum(columns[key]) if key in columns else 0. for key in (*INFLOWS, *OUTFLOWS)}
+    return {**totals, "wealth_delta": fsum(observed), "underlying_dividend": "unknown"}
+
+
 def decompose_wealth_identity(rows, *, tol=1e-6):
     """Sum reconciled period rows, checking each one against its opening and ending NAV.
 
@@ -37,7 +75,12 @@ def decompose_wealth_identity(rows, *, tol=1e-6):
     tolerance = _number(tol, reason)
     if tolerance < 0:
         raise ValueError("Tolerance must be nonnegative")
-    entries = rows.to_dict("records") if hasattr(rows, "columns") else rows
+    if hasattr(rows, "columns"):
+        totals = _numeric_ledger(rows, tolerance)
+        if totals is not None:
+            return totals
+        rows = rows.to_dict("records")
+    entries = rows
     components = {name: [] for name in (*INFLOWS, *OUTFLOWS, "wealth_delta")}
     last_wealth = None
     for i, row in enumerate(entries):

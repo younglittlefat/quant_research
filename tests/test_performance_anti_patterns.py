@@ -142,3 +142,111 @@ def test_c1_shortlist_keeps_worst_return_and_drawdown_from_49_events():
     assert selected[1]["leave_one_out_max_drawdown"] == expected[worst_drawdown]["max_drawdown"]
     assert select_critical_loeo_events(census, top_k=1) == selected[:1]
     assert select_critical_loeo_events(census, top_k=0) == []
+
+def test_cached_benchmark_refs_are_read_once_and_mutation_is_private(tmp_path):
+    from quant_research.adapters.readback import FrozenReadback, prefetch_refs
+    import pandas as pd
+    from hashlib import sha256
+    from threading import Lock
+
+    table = tmp_path / "nav.parquet"
+    pd.DataFrame({"date": [1, 2], "nav": [10, 11]}).to_parquet(table)
+    ref = {"sha256": sha256(table.read_bytes()).hexdigest(), "path": str(table)}
+    count = 0
+    lock = Lock()
+
+    def resolve(ref):
+        nonlocal count
+        with lock:
+            count += 1
+        return ref["path"]
+
+    reader = FrozenReadback(resolve)
+    futures = prefetch_refs(reader.table, [ref] * 139, max_workers=12)
+    assert futures[ref["sha256"]].result().num_rows == 2
+    first = reader.market_panel(ref, date_column="date", start=1, end=1)
+    first.loc[0, "nav"] = 0
+    assert reader.market_panel(ref, date_column="date", start=1, end=1).nav.tolist() == [10]
+    assert count == 1
+
+
+def test_batch_c3_shares_draws_and_reproduces_scalar_results(monkeypatch):
+    from quant_research.core import lookahead_diagnostics as d
+    import pandas as pd
+
+    rng = np.random.default_rng(42)
+    base = pd.Series(rng.normal(0, .01, 101))
+    values = {i: base + rng.normal(0, .001, len(base)) for i in range(12)}
+    expected = {i: d.c3_margin_and_stress(x, base, resamples=65) for i, x in values.items()}
+    calls = []
+    original = d._bootstrap_indices
+
+    def counted(*args):
+        calls.append(args)
+        yield from original(*args)
+
+    monkeypatch.setattr(d, "_bootstrap_indices", counted)
+    assert d.c3_margin_and_stress_batch(values, base, resamples=65) == expected
+    assert len(calls) == 1
+
+def test_verified_pack_reuses_one_index_and_rechecks_modified_local_copy(tmp_path, monkeypatch):
+    from hashlib import sha256
+    import sqlite3
+    from quant_research.adapters import cas_pack
+    raw = b"shared NAV object"
+    digest = sha256(raw).hexdigest()
+    packs = tmp_path / "quant_research/objects/packs"
+    packs.mkdir(parents=True)
+    (packs / "pack.tar").write_bytes(raw)
+    index = packs / "index.sqlite"
+    conn = sqlite3.connect(index)
+    conn.execute("CREATE TABLE pack_object (sha256 TEXT, pack_name TEXT, data_offset INTEGER, byte_size INTEGER)")
+    conn.execute("INSERT INTO pack_object VALUES (?, 'pack.tar', 0, ?)", (digest, len(raw)))
+    conn.commit()
+    conn.close()
+    monkeypatch.setenv("QR_PACK_CACHE_DIR", str(tmp_path / "local"))
+    connect = Mock(wraps=sqlite3.connect)
+    monkeypatch.setattr(cas_pack.sqlite3, "connect", connect)
+    try:
+        cached = cas_pack.resolve_packed_object(tmp_path, digest)
+        assert cas_pack.resolve_packed_object(tmp_path, digest) == cached
+        assert cas_pack.cached_packed_path(tmp_path / "different-store", digest) is None
+        cached.write_bytes(b"corrupt")
+        assert cas_pack.cached_packed_path(tmp_path, digest) is None
+        assert cas_pack.resolve_packed_object(tmp_path, digest).read_bytes() == raw
+        assert connect.call_count == 1
+    finally:
+        cas_pack._indexes.pop(index)[1].close()
+
+def test_c3_batch_is_faster_than_replaying_each_draw_stream():
+    from time import perf_counter
+    from quant_research.core.lookahead_diagnostics import c3_margin_and_stress, c3_margin_and_stress_batch
+
+    rng = np.random.default_rng(81)
+    base = rng.normal(0, .005, 1200)
+    candidates = {key: base + rng.normal(0, .001, len(base)) for key in range(64)}
+    started = perf_counter()
+    expected = {key: c3_margin_and_stress(cand, base, resamples=400) for key, cand in candidates.items()}
+    scalar_seconds = perf_counter() - started
+    started = perf_counter()
+    result = c3_margin_and_stress_batch(candidates, base, resamples=400)
+    batch_seconds = perf_counter() - started
+    assert result == expected
+    assert batch_seconds < scalar_seconds
+
+
+def test_cached_json_returns_private_values_and_respects_each_read_limit(tmp_path):
+    from hashlib import sha256
+    from quant_research.adapters.readback import FrozenReadback
+
+    raw = b'{"nested":[1,2]}'
+    path = tmp_path / "frozen.json"
+    path.write_bytes(raw)
+    resolve = Mock(return_value=path)
+    reader = FrozenReadback(resolve)
+    ref = {"sha256": sha256(raw).hexdigest()}
+    reader.json(ref)["nested"].append(3)
+    assert reader.json(ref) == {"nested": [1, 2]}
+    with pytest.raises(ValueError, match="bounded"):
+        reader.json(ref, max_bytes=len(raw)-1)
+    assert resolve.call_count == 1

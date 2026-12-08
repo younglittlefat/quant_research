@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
 import time
 
@@ -69,10 +70,20 @@ def _decode(value):
     return json.loads(value) if isinstance(value, (str, bytes)) else value
 
 
+_OLD_ARCHIVE_ROOT = Path('//FNOS/backtesting_archive')
+_MOVED_ARCHIVE_ROOT = Path('//FNOS/quant/backtesting_archive')
+
+
 class ObservatoryData:
-    def __init__(self, store=None, *, replacement_release_root=None):
-        self.store = store or CentralStore()
+    def __init__(self, store=None, *, replacement_release_root=None, cache_frozen_reads=False):
+        if store is None:
+            archive = Path(os.environ.get('BT_ARCHIVE_ROOT', ''))
+            store = CentralStore(archive_root=_MOVED_ARCHIVE_ROOT if archive == _OLD_ARCHIVE_ROOT else None)
+        self.store = store
         self.replacement_release_root = replacement_release_root
+        from quant_research.adapters.readback import FrozenReadback
+        self.readback = (FrozenReadback(self.resolve_ref, original_path=self.original_path)
+                         if cache_frozen_reads else None)
         self._result_cache = {}
         self._scope_cache = {}
         self.query_cost = {'queries': 0, 'rows': 0, 'seconds': 0., 'projected_bytes': 0}
@@ -108,11 +119,19 @@ class ObservatoryData:
                 "ON e.stream_key=h.stream_key AND e.seq=h.seq ORDER BY e.stream_key", streams)
         return digest({'heads': heads, 'events': events})
 
+    def original_path(self, ref):
+        path = Path(ref.get('path') or '__missing_reference__')
+        if path.is_relative_to(_OLD_ARCHIVE_ROOT) and self.store.archive_root == _MOVED_ARCHIVE_ROOT:
+            moved = self.store.archive_root / path.relative_to(_OLD_ARCHIVE_ROOT)
+            if moved.is_file():
+                return moved
+        return path
+
     def resolve_ref(self, ref):
         """Prefer exact original bytes, recover obsolete paths by their SHA only."""
         if not isinstance(ref, dict) or len(ref.get('sha256', '')) != 64:
             raise ValueError('reference has no SHA256 identity')
-        path = Path(ref.get('path') or '__missing_reference__')
+        path = self.original_path(ref)
         if path.is_file():
             h = hashlib.sha256()
             with path.open('rb') as stream:
@@ -123,6 +142,8 @@ class ObservatoryData:
         return self.store.resolve(ref['sha256'])
 
     def _json(self, ref, *, max_bytes=32 * 1024 * 1024):
+        if self.readback is not None:
+            return self.readback.json(ref, max_bytes)
         path = self.resolve_ref(ref)
         if path.stat().st_size > max_bytes:
             raise ValueError('reference exceeds bounded JSON detail size')

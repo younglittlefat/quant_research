@@ -312,9 +312,12 @@ class CentralStore:
 
     def object_path(self, digest):
         loose = self._loose_object_path(digest)
+        from .cas_pack import cached_packed_path, resolve_packed_object
+        cached = cached_packed_path(self.archive_root, digest)
+        if cached is not None:
+            return cached
         if loose.is_file():
             return loose
-        from .cas_pack import resolve_packed_object
         packed = resolve_packed_object(self.archive_root, digest)
         return packed if packed is not None else loose
 
@@ -474,7 +477,11 @@ class CentralStore:
             row = c.fetchone()
         check(row is not None, 'object is not registered')
         path = self.object_path(digest)
-        check(path.is_file() and path.stat().st_size == row[0] and file_hash(path) == digest, 'registered archive object missing or changed')
+        from .cas_pack import verified_cache_identity
+        identity = verified_cache_identity(path, digest)
+        check((identity['bytes'] == row[0] if identity else
+               path.is_file() and path.stat().st_size == row[0] and file_hash(path) == digest),
+              'registered archive object missing or changed')
         return path
 
     def catalog_query(self, cursor, sql, values):
@@ -503,28 +510,26 @@ class CentralStore:
         def verify_object(digest):
             check(digest in rows, 'object is not registered')
             path = self.object_path(digest)
+            from .cas_pack import verified_cache_identity
+            cached = verified_cache_identity(path, digest)
             if expected_sizes is None:
-                check(path.is_file() and path.stat().st_size == rows[digest][0] and file_hash(path) == digest,
+                check((cached['bytes'] == rows[digest][0] if cached else path.is_file() and path.stat().st_size == rows[digest][0] and file_hash(path) == digest),
                       'registered archive object missing or changed')
             else:
                 size = expected_sizes[digest]
                 check(rows[digest][0] == size, 'registered archive object size differs from attestation')
                 try:
-                    observed = artifact_file_identity(path)
+                    observed = cached or artifact_file_identity(path)
                 except (FileNotFoundError, IsADirectoryError):
                     observed = None
                 check(observed == {'sha256': digest, 'bytes': size}, 'registered archive object missing or changed')
             return digest, path
 
-        if io_workers is not None:
-            with ThreadPoolExecutor(max_workers=io_workers, thread_name_prefix='qr-artifact-readback') as pool:
-                return dict(pool.map(verify_object, digests))
-        if len(digests) < 32:
+        if io_workers is None and len(digests) < 32:
             return dict(map(verify_object, digests))
-        # The catalog lookup stays on the caller. Workers only read immutable
-        # files, and the caller observes errors in the original digest order.
-        from .storage import _parallel
-        return dict(_parallel(verify_object, digests))
+        # Large readbacks share the same four-worker NAS limit as attestation bundles.
+        with ThreadPoolExecutor(max_workers=io_workers or 4, thread_name_prefix='qr-artifact-readback') as pool:
+            return dict(pool.map(verify_object, digests))
 
     def source_versions(self, source):
         key=hashlib.sha256(source.encode('utf-8')).hexdigest()
@@ -812,3 +817,21 @@ def resolve_evidence(ref, workspace, *, archive_resolver=None):
     check(os.environ.get('QR_STORAGE_BACKEND') != 'offline','offline evidence is missing')
     resolve = _evidence_read_store().resolve if archive_resolver is None else archive_resolver
     return resolve(ref['sha256'])
+
+
+def installed_publications(lane, freeze_ts):
+    from ..core.visibility import prior_results_visible
+    root = Path(os.environ['LOCALAPPDATA']) / 'QuantResearch/BacktestEngineering'
+    visible, prefixes = {}, set()
+    for pointer in sorted(root.glob('active-release*.txt')):
+        release = Path(pointer.read_text(encoding='utf-8-sig').strip())
+        settings = json.loads((release / 'installation.json').read_bytes())
+        prefix = settings['store_prefix']
+        if prefix in prefixes:
+            continue
+        prefixes.add(prefix)
+        jobs = CentralStore(prefix=prefix, archive_root=settings['archive_root'])
+        for row in prior_results_visible(jobs, lane=lane, freeze_ts=freeze_ts):
+            visible[row['run_id']] = row
+    check(prefixes, 'no installed publication stores')
+    return sorted(visible.values(), key=lambda row: (row['published_at'], row['run_id']))

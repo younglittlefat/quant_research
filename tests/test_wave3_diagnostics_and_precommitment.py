@@ -251,3 +251,51 @@ def test_stress_and_shortlist_pair_binding_window_badges_and_full_nomination(tmp
     assert pair["diagnostics_2020"]["flags"]["C3"]["bootstrap_se"] == full["flags"]["C3"]["bootstrap_se"]
     assert not nomination_evidence(signed, candidate_role="other", control_role="base:candidate")
     json.dumps(full, allow_nan=False)
+
+def test_round_review_flags_and_qualifies_same_calendar_accounts():
+    from quant_research.core.lookahead_diagnostics import run_round_lookahead_diagnostics
+    rng = np.random.default_rng(17)
+    days = pd.bdate_range("2020-01-02", periods=180)
+    base = pd.Series(rng.normal(0, .004, len(days)), index=days)
+    candidate = base*.8 + .001
+    values = dict(clean=candidate, noise=base, inverted=candidate, concentrated=candidate)
+    controls = dict(cost_2x=dict(candidate=metrics(candidate), control=metrics(base)),
+                    delay_1d=dict(candidate=metrics(candidate), control=metrics(base)))
+    inputs = dict(C1=dict(triggers=base.lt(0)), C2=dict(instrument_pnl=dict.fromkeys("ABCD", 1),
+                  year_pnl=dict.fromkeys(range(2020, 2024), 1)), C4=dict(controls={"cash": metrics(base)}),
+                  C6=dict(lineage=[]), C7=dict(records=[]),
+                  C8=dict(parent_returns=base, avg_exp_cand=.8, avg_exp_parent=1),
+                  C9=dict(rows=[dict(trade_date=date, prior_wealth=100, ending_wealth=100, price_pnl=0) for date in days]),
+                  C10=dict(adjudications=[], role_books=[]))
+    records = {name: dict(inputs=inputs, formation_authenticated=True, hard_lookahead_contaminated=False,
+                          stress_checks=controls) for name in values}
+    records["concentrated"]["inputs"] = {**inputs, "C2": dict(instrument_pnl={"A": 20}, year_pnl={2020: 20})}
+    records["inverted"]["stress_checks"] = {**controls, "delay_1d": dict(candidate=metrics(base), control=metrics(candidate))}
+    # Include a nonconstant independent excess series for the noise candidate.
+    values["noise"] = base - .0001 + rng.normal(0, .00001, len(base))
+    results = run_round_lookahead_diagnostics(values, base, evidence_by_candidate=records,
+        trial_returns=pd.DataFrame(values), start="2020-01-02", end=str(days[-1].date()), sessions=len(days))
+    assert results["clean"]["decision"]["qualified"]
+    assert "within_noise_margin" in results["noise"]["decision"]["reasons"]
+    assert "delay_1d_inverted" in results["inverted"]["decision"]["reasons"]
+    assert results["concentrated"]["diagnostics_2020"]["flags"]["C2"]["high_concentration"]
+    records["clean"]["inputs"] = {**inputs, "C9": dict(rows=inputs["C9"]["rows"][:1])}
+    flagged = run_round_lookahead_diagnostics({"clean": candidate}, base,
+        evidence_by_candidate={"clean": records["clean"]}, start="2020-01-02",
+        end=str(days[-1].date()), sessions=len(days))["clean"]
+    assert not flagged["decision"]["qualified"] and flagged["diagnostics_2020"]["flags"]["C9"]["status"] == "unverified"
+
+def test_columnar_wealth_uses_exact_sums_and_preserves_row_failure_details():
+    from quant_research.core.wealth import decompose_wealth_identity
+    rows = [dict(prior_wealth=20., ending_wealth=21., price_pnl=1e16,
+                 direct_stock_dividend=1., fees=1e16),
+            dict(prior_wealth=21., ending_wealth=25., price_pnl=3.,
+                 direct_stock_dividend=2., fees=1.)]
+    assert decompose_wealth_identity(pd.DataFrame(rows)) == decompose_wealth_identity(rows)
+    for field, value in (("fees", -1.), ("prior_wealth", 22.), ("price_pnl", np.nan)):
+        invalid = [rows[0], {**rows[1], field: value}]
+        with pytest.raises(EvidenceError) as scalar:
+            decompose_wealth_identity(invalid)
+        with pytest.raises(EvidenceError) as columnar:
+            decompose_wealth_identity(pd.DataFrame(invalid))
+        assert str(columnar.value) == str(scalar.value)

@@ -183,8 +183,14 @@ def test_native_plan_binds_exact_base_and_scenarios():
                                  **{f'ALT-{i:02d}': f'candidate_{i:02d}' for i in range(2, 7)}},
                   'roles': {'candidate': {'mechanism': 'turnover_surprise'}}}
     service = {'trial_id': 'suite', 'definition_sha256': 'b' * 64, 'build_sha256': 'c' * 64}
+    definition.update(freeze_ts='2026-12-08T00:00:00+00:00', prior_results_visible=[])
     plan = publisher._campaign_plan(task, state, m, definition, experiment('ALT-01'), 'candidate',
                                     ['turnover_unweighted'], account, base, {'code': 'd' * 64}, service)
+    assert publisher.frozen_visibility(plan) == dict(freeze_ts=definition['freeze_ts'], prior_results_visible=[])
+    row = dict(plan=plan, item_id="ALT-01", spec={"comparison_id": "one"},
+               workload={"native_accounts": {}, "base_equivalences": {}})
+    projected = publisher._projected_result(row, {"manifest": {"evaluation": {}}}, {})
+    assert publisher.frozen_visibility(projected) == publisher.frozen_visibility(plan)
     assert len(plan['account_jobs']) == 21
     assert plan['delivery_contract']['base_provider'] == m['benchmarks']['Base20']
     assert plan['delivery_contract']['implementation_checks'] is True
@@ -1067,3 +1073,41 @@ def test_second_drawdown_requires_two_separate_cycles():
         result = publisher._second_continuous_drawdown_episode(pd.Series(values, index=dates))
         assert result == {'status': 'unavailable',
                           'reason': 'fewer_than_two_distinct_drawdown_episodes'}
+
+def test_trend_freeze_and_publication_use_the_same_strict_visibility_cutoff(tmp_path, monkeypatch):
+    from ops.backtest_service import declare_trend_study as study
+    from quant_research.core.visibility import prior_results_visible
+
+    previous = tmp_path / "previous"
+    previous.mkdir()
+    old = dict(roles=dict.fromkeys(publisher.COMMON_ROLES, {}), experiment={},
+               freeze_ts="2000-01-01", prior_results_visible=[{"run_id": "other round"}])
+    (previous / "definition-v1.json").write_text(json.dumps(old), encoding="utf-8")
+    (previous / "owner-scope.json").write_text('{"fixed_period_plan_ref":{},"cutoff":"2026-12-01"}')
+    (previous / "period-plan-fixed.json").write_text("{}")
+    task = dict(run_id="visibility-study", round_number=89, lane="trend_following")
+    specs = [dict(title=str(i), mechanism=str(i), formula="f", hypothesis="h", falsifier="x",
+                  historical_delta="d", classification="new", controls=[]) for i in range(5)]
+    protocol = dict(task_id=task["run_id"], round_number=89, title="visibility", capital="", clock="",
+                    constraints="", history="", criteria={"routes": []}, control_labels={}, control_mechanisms={},
+                    owner_instructions="", candidates=specs)
+    protocol_file = tmp_path / "protocol.json"
+    protocol_file.write_text(json.dumps(protocol), encoding="utf-8")
+    cutoffs = []
+
+    def publications(lane, ts):
+        cutoffs.append(ts)
+        cutoff = pd.Timestamp(ts)
+        rows = [dict(lane=lane, run_id=str(i), signed=True, published_at=cutoff + pd.Timedelta(i, "s"))
+                for i in (-1, 0, 1)]
+        return prior_results_visible(rows, lane=lane, freeze_ts=ts)
+
+    monkeypatch.setattr(study, "installed_publications", publications)
+    monkeypatch.setattr(study, "_archive_files", lambda store, paths: None)
+    for _ in range(2):
+        study.declare(SimpleNamespace(store=None), task, tmp_path / "round", previous, protocol_file)
+    definition = json.loads((tmp_path / "round/definition-v1.json").read_bytes())
+    assert cutoffs == [definition["frozen_at"]] == [definition["freeze_ts"]]
+    frozen = publisher.frozen_visibility(definition)
+    assert [r["run_id"] for r in frozen["prior_results_visible"]] == ["-1"]
+    assert publisher.frozen_visibility({}) == {}

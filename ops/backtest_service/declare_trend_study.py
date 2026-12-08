@@ -4,6 +4,7 @@ from collections import Counter
 from copy import deepcopy
 from datetime import datetime, timezone
 
+from quant_research.adapters.central import installed_publications
 from quant_research.adapters.storage import RunStore, read_json
 from quant_research.continuity import session
 from quant_research.continuity.central_ledger import MySQLResearchLedger
@@ -28,6 +29,12 @@ def _stop_rule(criteria):
                 '四项均按未舍入值判定。首个命中轮完成账表核验、经济复盘、中央交付和归档回读后停止。')
     return ('固定对手为 TS82-05。连续净年化和七年度交易日加权净年化均至少30%，'
             '连续最大回撤至少浅5个百分点且夏普至少高0.10。')
+
+
+def declared_visibility(lane, frozen, existing):
+    if existing is None:
+        return dict(freeze_ts=frozen, prior_results_visible=installed_publications(lane, frozen))
+    return {k: existing[k] for k in ('freeze_ts', 'prior_results_visible') if k in existing}
 
 
 def declare(ledger, task, folder, previous, protocol_file):
@@ -61,7 +68,10 @@ def declare(ledger, task, folder, previous, protocol_file):
     _retain_exact(protocol_file.parent / 'plan.md', data)
     counts = Counter(name for peers in controls.values() for name in peers)
     path = folder / 'definition-v1.json'
-    frozen = read_json(path)['frozen_at'] if path.exists() else datetime.now(timezone.utc).isoformat()
+    existing = read_json(path) if path.exists() else None
+    frozen = existing['frozen_at'] if existing is not None else datetime.now(timezone.utc).isoformat()
+    for field in ('freeze_ts', 'prior_results_visible'):
+        old.pop(field, None)
     definition = dict(old, task_id=task['run_id'], round_number=number, frozen_at=frozen,
                       candidate_id=f'TS{number}-batch', candidates=candidates, controls=controls,
                       roles=roles, experiment=experiments['candidate'], experiments=experiments,
@@ -71,6 +81,7 @@ def declare(ledger, task, folder, previous, protocol_file):
                       historical_exposure=protocol['history'], research_plan_ref=reference(folder/'research-plan.md'),
                       frozen_protocol_ref=reference(folder/'protocol-v1.json'), interpretation_ref=reference(folder/'protocol-v1.json'),
                       history_parent_definition_ref=reference(previous/'definition-v1.json'))
+    definition.update(declared_visibility(task['lane'], frozen, existing))
     suite_roles(definition, definition['candidate_id'])
     if _is_absolute_offensive(definition['criteria']):
         validate_absolute_offensive_opponent(definition)

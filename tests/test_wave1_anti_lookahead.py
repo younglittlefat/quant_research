@@ -222,7 +222,7 @@ def test_shortlist_retains_legacy_wins_pending_evidence_and_requires_matching_di
     kwargs['diagnostics_2020']['end'] = '2026-10-31'
     rows.append(form('short', kwargs))
     monkeypatch.setattr(cli, 'live_strategies', lambda: {'deployed':'trend'})
-    monkeypatch.setattr(cli, 'ObservatoryData', lambda: SimpleNamespace(store=None,
+    monkeypatch.setattr(cli, 'ObservatoryData', lambda **kwargs: SimpleNamespace(store=None,
         build_snapshot=lambda: dict(source=dict(errors=[]), source_revision='revision')))
     monkeypatch.setattr(cli, 'registered_books', lambda *args: rows)
     monkeypatch.setattr(cli, 'SignedBooks', lambda reader: None)
