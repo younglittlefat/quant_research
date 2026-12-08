@@ -73,7 +73,7 @@ $env:PYTHONPATH = (Resolve-Path src).Path
 & D:/miniconda3/envs/backtesting/python.exe -s -B -m ops.backtest_service.review_order_cashflows $release $runId $trialId $definitionSha
 ```
 
-四条线后续工程回测应使用 `cargo build --release --locked` 生成的 `target/release/qr-backtest.exe`。从仓库根设置 `$env:PYTHONPATH = "$(Resolve-Path src);$(Resolve-Path .)"`。隔离工程安装 `rust-complete-research-88f2c2f8cd8a` 提供公共订单输入复用，每次独立审核重新打开冻结输入。研究端按前文设置 `QR_BACKTEST_RELEASE_NAME` 和提交构建摘要。部署新的独立工程安装时同步安装本仓库的提交客户端，连续户的提交准入允许等待 600 秒。
+四条线后续工程回测应使用[仓库构建入口](../../rust/backtest-service/README.md#构建和检查)生成的 `target/release/qr-backtest.exe`。从仓库根设置 `$env:PYTHONPATH = "$(Resolve-Path src);$(Resolve-Path .)"`。隔离工程安装 `rust-complete-research-88f2c2f8cd8a` 提供公共订单输入复用，每次独立审核重新打开冻结输入。研究端按前文设置 `QR_BACKTEST_RELEASE_NAME` 和提交构建摘要。部署新的独立工程安装时同步安装本仓库的提交客户端，连续户的提交准入允许等待 600 秒。
 
 四线验收脚本可在相同条件下重跑已冻结的工程样本。参数 `case` 取 `trend`、`fire`、`aer` 或 `dividend`。传 `--run RUN` 可只读已签结果。传 `--fresh-output 新目录` 时，先为目标安装启动正常服务及单个 worker，脚本用操作员入口冻结，普通客户端排队，验签后对照原签完整账户矩阵。AER 冻结样例由脚本自动使用原哈希种子和数值线程环境。趋势样例使用 `PYTHONHASHSEED=0`。工程目录和工程前缀以安装登记为准。[可执行验收](../../tests/engineering/four_lane_order_regression.py)
 

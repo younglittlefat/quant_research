@@ -1,0 +1,88 @@
+param([switch]$Staged, [switch]$Full, [string[]]$Paths)
+$ErrorActionPreference = 'Stop'
+$root = Split-Path -Parent $PSScriptRoot
+$python = 'D:/miniconda3/envs/backtesting/python.exe'
+$cargo = Join-Path $root 'ops/backtest_service/cargo.cmd'
+$clock = [Diagnostics.Stopwatch]::StartNew()
+$stages = @()
+
+function Invoke-Stage($name, $command, $arguments) {
+    Write-Host "[gate] $name"
+    $start = $clock.Elapsed
+    & $command @arguments
+    if ($LASTEXITCODE -ne 0) { throw "$name failed (exit $LASTEXITCODE)" }
+    Write-Host ('[gate] {0} passed in {1:F2}s' -f $name, ($clock.Elapsed - $start).TotalSeconds)
+}
+
+Push-Location -LiteralPath $root
+$oldPythonPath = $env:PYTHONPATH
+$oldEncoding = [Console]::OutputEncoding
+try {
+    $env:PYTHONPATH = 'src;.'
+    [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+    $changed = @($Paths | Where-Object { $_ })
+    if (!$Paths -or $Full) {
+        $diff = @('diff', '--name-only', '--diff-filter=ACMR', '-z')
+        if ($Staged) { $diff += '--cached' } else { $diff += 'HEAD' }
+        $names = & git @diff
+        if ($LASTEXITCODE -ne 0) { throw 'git diff failed' }
+        $changed += @($names -split '\x00' | Where-Object { $_ })
+        if (!$Staged) {
+            $names = & git ls-files --others --exclude-standard -z
+            if ($LASTEXITCODE -ne 0) { throw 'git ls-files failed' }
+            $changed += @($names -split '\x00' | Where-Object { $_ })
+        }
+    }
+    $changed = @($changed | ForEach-Object {
+        $path = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($_)
+        if ($path.StartsWith("$root\", [StringComparison]::OrdinalIgnoreCase)) {
+            $path = $path.Substring($root.Length + 1)
+        }
+        $path.Replace('\','/')
+    } | Sort-Object -Unique)
+    $docs = @($changed -like '*.md')
+    if ($Full) {
+        $docs += 'AGENTS.md', 'docs/README.md', 'docs/research-framework/anti-lookahead-governance-requirements.md',
+                 'docs/research-framework/live-strategy-nomination.md', 'tests/engineering/README.md'
+    }
+    if ($docs.Count) {
+        $stages += 'docs'
+        $docArgs = @('ops/verify_docs.py')
+        if ($Staged) { $docArgs += '--staged' }
+        Invoke-Stage 'docs' $python ($docArgs + '--' + @($docs | Sort-Object -Unique))
+    }
+    $code = @($changed -match '^(src|ops|tests)/.*\.(py|json)$')
+    if ($Full -or ($code -like 'src/quant_research/*')) {
+        $stages += 'inventory'
+        Invoke-Stage 'inventory' $python @('-c', 'from quant_research.continuity.financial_identity import financial_runtime; financial_runtime()')
+    }
+    if ($Full -or $code.Count -or ($changed -match '^(ops/verify_gate.ps1|ops/githooks/pre-commit)$')) {
+        $stages += 'python'
+        $suite = @(
+            'tests/test_anti_lookahead_conformance.py', 'tests/test_wave1_anti_lookahead.py',
+            'tests/test_wave2_execution_and_wealth.py', 'tests/test_wave3_diagnostics_and_precommitment.py',
+            'tests/test_performance_anti_patterns.py', 'tests/test_spiral_errata_shield.py', 'tests/test_verify_gate.py'
+        )
+        if ($Full) { $suite += 'tests/test_four_lane_order_regression.py', 'tests/test_submit_orders_client.py' }
+        $suite += @($code -match '^tests/test_[^/]+\.py$')
+        Invoke-Stage 'python' $python (@('-m', 'pytest', '-q') + @($suite | Sort-Object -Unique))
+    }
+    if ($Full -or ($changed -notlike '*.md' -like 'rust/backtest-service/*')) {
+        $stages += 'rust'
+        $cargoArgs = @('test', '--offline', '--locked', '--manifest-path', 'rust/backtest-service/Cargo.toml')
+        if (!$Full) {
+            $cargoArgs += '--bin', 'qr-backtest', '--', 'resource_governor', 'u5_pre_open', 'u14_manual', 'parallel_order_replay_and_audit'
+        }
+        Invoke-Stage 'rust' $cargo $cargoArgs
+    }
+    if (!$stages.Count) { $stages += 'no matching paths' }
+    Write-Host ('[gate] PASS ({0}) {1:F2}s' -f ($stages -join ', '), $clock.Elapsed.TotalSeconds)
+} catch {
+    [Console]::Error.WriteLine(('[gate] FAIL ({0}) {1:F2}s: {2}' -f ($stages -join ', '), $clock.Elapsed.TotalSeconds, $_))
+    exit 1
+} finally {
+    [Console]::OutputEncoding = $oldEncoding
+    $env:PYTHONPATH = $oldPythonPath
+    Pop-Location
+}
+exit 0

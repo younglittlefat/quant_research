@@ -1,5 +1,7 @@
 # 工程脚本使用范围
 
+在仓库根运行 `git config core.hooksPath ops/githooks` 启用提交钩子。`ops/verify_gate.ps1` 默认按改动路径检查，提交时使用 `-Staged`；单独修改 Markdown 只检查文档编码和本地链接。Rust 服务构建和发布前运行 `ops/verify_gate.ps1 -Full`，覆盖核心文档、金融模块清单、Python 回归和离线 Rust 测试。
+
 ## 四条研究线的 Rust 通用订单回归
 
 默认入口的全新执行同时断言安装无需签名密钥、新回执使用 `qr-backtest-result-v2`。固定样例覆盖 113 户和 929 张账表。归档、离线回执替换和历史读回用例见[本版验收](../../reports/rust-backtest-migration-20261205/keyless-receipts.md)。

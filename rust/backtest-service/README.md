@@ -52,11 +52,11 @@ Windows 从仓库根运行 `ops\backtest_service\cargo.cmd build --release --loc
 ## 构建和检查
 
 ```powershell
-Push-Location rust/backtest-service
-cargo test --locked --test trend_signal_formation_native
-cargo build --release --locked
-Pop-Location
+ops\backtest_service\cargo.cmd test --offline --locked --manifest-path rust/backtest-service/Cargo.toml --test trend_signal_formation_native
+ops\backtest_service\cargo.cmd build --release --offline --locked --manifest-path rust/backtest-service/Cargo.toml
 ```
+
+从仓库根执行以上命令。构建入口与 Rust 安装启用入口会先运行 `ops/verify_gate.ps1 -Full`，通过后才开始构建或启用安装。
 
 Rust 可执行文件自身使用 `MYSQL_HOST`、`MYSQL_PORT`、`MYSQL_USER`、`MYSQL_PASSWORD` 和 `MYSQL_DATABASE`。沿用环境提供的授权。配置中的 `tokens` 字段存 SHA-256 摘要。工程服务仅接受 `engineering` 环境和 `qr_bt_eng_` 表命名空间。
 

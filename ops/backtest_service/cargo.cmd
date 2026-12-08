@@ -1,5 +1,12 @@
 @echo off
 setlocal
+if /i "%~1"=="build" (
+    for %%A in (%*) do if /i "%%~A"=="--help" goto cargo
+    for %%A in (%*) do if /i "%%~A"=="-h" goto cargo
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0..\verify_gate.ps1" -Full
+    if errorlevel 1 exit /b 1
+)
+:cargo
 set "pinned=%LOCALAPPDATA%\QuantResearch\Toolchains\rust-1.100.1-msvc"
 if exist "%pinned%\toolchain\bin\cargo.exe" (
     set "PATH=%pinned%\toolchain\bin;%PATH%"

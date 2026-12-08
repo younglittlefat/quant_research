@@ -44,6 +44,8 @@ FIRE 用已支付分红选股时，按[公共信号组件](docs/research-framewo
 
 ## 工程与执行
 
+- 代码与文档提交须通过 `ops/verify_gate.ps1`，由 `ops/githooks/pre-commit` 自动执行；使用 `--no-verify` 须经用户明确批准。Rust 服务构建和发布须通过 `ops/verify_gate.ps1 -Full`。
+
 - 四线 Rust 订单服务的检查应能指出它拦住的具体错账或错发。同一次操作复用不可变计划和摘要，计算及独立审核核对实际消费的字节，发布前核对最终归档。重复扫描用固定输入的读数和账表回归验证。[修复与验收](docs/research-framework/rust-order-service-simplification.md)
 
 - **四线 Rust 回测不配置签名公钥、私钥或测试密钥。** 同机 worker 曾两次启动自身、重复计算程序摘要，再把审核结果签给自己。日常验收用默认命令提交，独立读取实际账表，按已完成作业和归档摘要核对。新增检查前，写出删掉它会产生哪笔错账或错发，再用失败样例验证。[修复及回归](docs/research-framework/rust-order-service-simplification.md)

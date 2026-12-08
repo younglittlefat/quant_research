@@ -56,6 +56,8 @@ function Confirm-ServiceOnline([string]$Directory) {
     throw "Engineering service did not become available at $url"
 }
 if ($configuration.rust_engineering_root_identity) {
+    & (Join-Path $PSScriptRoot '../verify_gate.ps1') -Full
+    if ($LASTEXITCODE -ne 0) { throw 'Rust release verification failed' }
     & (Join-Path $new 'qr-backtest.exe') initialize (Join-Path $new 'config.json')
 } else {
     & $python -s -B (Join-Path $new 'host.py') $new initialize

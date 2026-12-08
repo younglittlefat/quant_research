@@ -168,6 +168,7 @@
     "__init__.py",
     "adapters/__init__.py",
     "adapters/cas_io.py",
+    "adapters/cas_pack.py",
     "adapters/central_learning.py",
     "adapters/learning.py",
     "adapters/placement.py",
