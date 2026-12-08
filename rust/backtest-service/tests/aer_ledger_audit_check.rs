@@ -595,3 +595,30 @@ fn audit_frozen_aer_ledger() {
     }
     println!("{}",wire::canonical(&proof).unwrap());
 }
+
+#[test]
+fn etf_pre_open_audit_rejects_open_sized_quantity_and_honors_halts() {
+    let quote = json!({"open":10.5,"close":11.2,"pre_close":10.0,"volume":0.0});
+    let mut input: etf_account::Input = serde_json::from_value(json!({
+        "opening_clock":"pre_open_v2","sessions":["2024-01-02","2024-01-03","2024-01-04"],
+        "codes":["A","B"],"quotes":[[quote,quote],[quote,quote],[quote,quote]],
+        "targets":[[1.0,0.0],[0.0,1.0],[0.0,1.0]],"target_event_dates":["2024-01-02","2024-01-03"],
+        "dividends":[],"cost_bps":5,"execution_lag":1,"initial_cash":10000.0,"item_id":"clock"
+    })).unwrap();
+    input.quotes[2][1].open = Some(9.5);
+    let result = serde_json::to_value(etf_account::replay(&input).unwrap()).unwrap();
+    assert!(audit_split_book(&input,None,&result).is_ok());
+    assert_eq!(result["order_ledger"][0]["requested_shares"],1000);
+    assert_eq!(result["order_ledger"][2]["requested_shares"],900);
+    let mut tampered = result;
+    tampered["order_ledger"][2]["requested_shares"] = json!(1100);
+    assert!(audit_split_book(&input,None,&tampered).is_err());
+    let mut raw = serde_json::to_value(input).unwrap();
+    let mark = json!({"eligible":true,"valuation_open":10.5,"valuation_close":11.2});
+    raw["session"] = json!({"clock":"scheduled_0930","marks":[[mark,mark],[mark,mark],[mark,mark]]});
+    raw["session"]["marks"][2][1]["eligible"] = json!(false);
+    let halted: etf_account::Input = serde_json::from_value(raw).unwrap();
+    let book = serde_json::to_value(etf_account::replay(&halted).unwrap()).unwrap();
+    assert_eq!(book["order_ledger"].as_array().unwrap().len(),2);
+    assert!(audit_split_book(&halted,None,&book).is_ok());
+}

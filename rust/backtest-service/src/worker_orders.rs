@@ -477,7 +477,7 @@ fn for_each_account(&self, plan: &Value, mut visit: impl FnMut(Account, &Value) 
             }
         }
         if let OrderInput::Etf(input, true) = input.as_ref() {
-            let scenario = crate::aer_evaluation::formed_scenario(input.cost_bps, input.execution_lag)
+            let scenario = crate::aer_evaluation::formed_scenario(input.cost_bps, input.execution_lag, input.opening_clock.legacy())
                 .ok_or_else(invalid)?;
             if formation.as_ref().is_none_or(|proof| proof["schema"] != "qr-order-aer-formation-v1")
                 || tuple[2] != scenario {

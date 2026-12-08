@@ -1,13 +1,16 @@
-# 四条实盘策略的修订账本 · 2026-12-08
+# 五条实盘策略的修订账本 · 2026-12-08
 
-银行两股与 FIRE 有可读回的 Rust 账户。两条 ETF 已重建清洗后的每日目标，指定构建的开盘成交条件阻断了 12 个账户格。下列建议沿用工程审计口径，实盘切换仍需用户点名。
+五条实盘策略现有可回读的修订证据。ETF 新增 12 个修订账户、6 个历史复现账户和 2 个同成本归因对照。实盘切换仍需用户点名。
 
 | 策略 | 旧收益 | 修订收益 | 差额 pp | 旧最大回撤 | 修订最大回撤 | 差额 pp | 2× 成本收益 | 延迟一日收益 | 修订优势 / C3 SE（pp） | 建议 |
 |---|---|---|---|---|---|---|---|---|---|---|
 | 银行两股¹ | +131.3340% | +143.9282% | +12.5942 | -12.0120% | -11.9494% | +0.0626 | +143.7630% | +142.1338% | +36.4641 / +31.2908 | FIX |
-| ETF Top1 | +57.0007% | 未取得 | — | -15.2590% | — | — | — | — | 待核 | FIX |
-| AER228 | +88.8388% | 未取得 | — | -8.3600% | — | — | — | — | 待核 | FIX |
+| ETF Top1 | +57.0007% | +57.8355% | +0.8348 | -15.2590% | -15.2680% | -0.0090 | +38.1887% | +74.1310% | +0.8348 / +2.0524 | FIX |
+| AER228 | +88.8388% | +89.6575% | +0.8187 | -8.3600% | -7.2863% | +1.0738 | +80.6211% | +88.0982% | +31.8220 / +41.3399 | FIX |
 | FIRE I9A3 | +86.0899% | +86.4034% | +0.3135 | -6.0668% | -6.0160% | +0.0507 | +82.7806% | +88.0738% | +0.3135 / +0.3647 | KEEP_WITH_MONITORING |
+| T43 opening | +43.6233% | +43.6233% | 0 | -5.7413% | -5.7413% | 0 | 原约定仅滑点加倍 | +41.7613% | +40.1027 / +22.5680² | KEEP_WITH_MONITORING |
+
+² T43 开盘守卫 96 对账户的实际成交与收益相同，沿用核验运行 `d1f945d09ba8466fad5c6d914dc2e7cd`。T43 的 C3 对照为 family mix，AER228 的 C3 对照为同样修订的 Top1。EMN42 仅为影子，订单关闭。[原核验](../live-deployed-strategies-audit-20261208/README.md)
 
 ¹ 银行首行截至 2025-12-31。旧收益来自六股买入持有，收益差混合了选股、再平衡和执行差异。银行 C3 用同期六股月末再平衡对照。FIRE 的 C3 对照为同一信号的旧开盘时钟。回撤差为正表示修订回撤较浅。
 
@@ -41,7 +44,7 @@
 
 修订提款账在 81 个合同日期实际支付 286109.71110592 元，未支付 0.00 元。期末 NAV 为 1347804.07879408 元。提款格收益使用服务的资金流调整日收益。时钟修订的优势小于 C3 噪声，成本及延迟比较均通过。维持监控，融资余额首发时间和固定名册选择风险仍待证实。
 
-## ETF 目标变化与账户缺口
+## ETF 目标变化、修订账户与归因
 
 5 万元、同一 1,636 日窗口。原始输入为中央逐日前缀目标。清洗逐形成日截断价格与宏观源，将每条 20 日标签绑定到最后一个实际影子收益的可观察时刻，只用严格早于评分日和形成日且早于复制价格端点的已成熟标签。原年度训练规则、特征、阈值与模型保留。无指令时承接原持仓目标，首次指令前为空仓。黄金／国债覆盖层直接调用生产 target_from_panels 和冻结的 44 标的收益、可观察掩码。
 
@@ -52,9 +55,38 @@
 
 原始 Top1 的 14 个抽查日期直接重建误差为零；按原基准重建覆盖层全窗最大误差为 0.0。改变日按任一权重差大于 1e−10 计数，Top1 变更日为 2020-01-15、01-16、01-17 和 2023-02-03。AER228 仅前三日改变，2023-02-03 的覆盖层输出与原版相同。原审计 130 个年初评分中有 7 次穿越阈值，此数衡量的是评分探针。
 
-指定构建在 ETF 输入选择 pre_open_v2 时返回 `This opening clock applies to the stock cash engine`。ETF 显式订单可预先固定股数并声明严格双倍佣金、最低佣金与滑点，实际成交仍要求 quote.volume 为正。已有冻结输入提供的是全天量。原生 AER 形成入口的费用组为 5、20 bps，严格双倍需要 10 bps。会话标记可覆盖开盘和估值价，但不覆盖成交量。现有 MySQL 只有指数分钟线及 ETF IOPV；授权分钟接口单次样本可读，后续返回每小时 1 次限制，竞价接口拒绝授权。覆盖该窗口、可与冻结开盘原始价格核对的全量开盘成交证据尚缺。[客户端校验](../../ops/backtest_service/submit_orders.py) · [ETF 原生账与成交守卫](../../rust/backtest-service/src/etf_account.rs) · [形成账户费用格](../../rust/backtest-service/src/aer_evaluation.rs)
+新构建按冻结前收、可用现金和开盘前应收款确定请求股数，按原始开盘价撮合。冻结停牌估值行阻断成交，缺失开盘价同样无法成交。停牌持仓缺前收时，投影仅用此前收盘估值并按当日已生效拆分调整。收盘价用于日终估值。开盘排队深度、成交容量和信号源首发版本仍受原审计范围限制。
 
-旧 AER228 相对 Top1 领先 31.8380861 pp，C3 SE 为 41.6915449 pp。旧延迟格仍领先，两条旧成本格均为 4×。两条策略各自的“仅改时钟”和“清洗目标加改时钟”共 12 格缺合规账表。两种修复的收益归因、严格 2×、修订 C3、C8 及 A+C 判定均未取得，暂维持 FIX。
+普通费用为佣金 3 bp、滑点 2 bp，严格双倍为 6 bp、4 bp，最低佣金均为 5 元。旧 4× 格沿用总 20 bp 的合同（3 bp 佣金、17 bp 滑点）。两只额外旧时钟 10 bp 账户使成本压力的时钟归因保持同费用。冻结普通对照逐日核对 1,636 个 NAV，并核对旧三情景的累计收益与最大回撤。逐格误差见摘要。
+
+| 角色 | 场景 | 累计净收益 | 最大回撤 |
+|---|---|---:|---:|
+| aer228_archived_clock | cost | 0.6033046271999962 | -0.0946937905999995 |
+| aer228_archived_clock | delay | 0.8218136655999968 | -0.14002613822134446 |
+| aer228_archived_clock | normal | 0.8883877179999948 | -0.08360021376290527 |
+| aer228_archived_strict | cost | 0.7894881475999955 | -0.08654997412947751 |
+| aer228_clock_fixed_only | cost | 0.7831424844000017 | -0.08709932120108466 |
+| aer228_clock_fixed_only | delay | 0.8181806620000014 | -0.13897957754153567 |
+| aer228_clock_fixed_only | normal | 0.8848243346000055 | -0.08411700279519407 |
+| aer228_purged_and_clock_fixed | cost | 0.8062111120000031 | -0.07614517000000032 |
+| aer228_purged_and_clock_fixed | delay | 0.8809816056000042 | -0.1390411120314542 |
+| aer228_purged_and_clock_fixed | normal | 0.8965751937999973 | -0.07286262840000024 |
+| top1_archived_clock | cost | 0.05928149580000519 | -0.25528768923123246 |
+| top1_archived_clock | delay | 0.7048398947999972 | -0.17150616732879187 |
+| top1_archived_clock | normal | 0.5700068570000003 | -0.15259029769374544 |
+| top1_archived_strict | cost | 0.37498410120000236 | -0.18767237941063497 |
+| top1_clock_fixed_only | cost | 0.3725173636000094 | -0.18727149703995616 |
+| top1_clock_fixed_only | delay | 0.7057989440000081 | -0.17075527433673698 |
+| top1_clock_fixed_only | normal | 0.5709174250000082 | -0.15218509704360828 |
+| top1_purged_and_clock_fixed | cost | 0.3818873539999945 | -0.18749372090482752 |
+| top1_purged_and_clock_fixed | delay | 0.7413096692000043 | -0.17126876958637127 |
+| top1_purged_and_clock_fixed | normal | 0.5783548414000097 | -0.1526800180533896 |
+
+**清洗 Top1 / 原 Top1。** 普通账户的时钟修正改变累计收益 +0.091057 pp，继续清洗标签改变 +0.743742 pp。相对表列对照的 C3 优势 +0.8348 pp，区块自助 SE +2.0524 pp。严格双倍成本 passed，延迟 passed。C8 等敞口现金解释为 False。A+C 判定 False。
+
+**清洗 AER228 / 清洗 Top1。** 普通账户的时钟修正改变累计收益 -0.356338 pp，继续清洗标签改变 +1.175086 pp。相对表列对照的 C3 优势 +31.8220 pp，区块自助 SE +41.3399 pp。严格双倍成本 passed，延迟 passed。C8 等敞口现金解释为 False。A+C 判定 False。
+
+两项建议均为 FIX。Top1 的历史回测与线上评估应采用清洗标签及修订时钟。AER228 应沿同一修订基准继续评估，当前证据不支持实盘替换。
 
 ## C1–C10 与点名判定
 
@@ -63,7 +95,8 @@
 | 银行两股 / 六股（2025） | flagged | flagged | flagged | observed | unverified | unverified | unverified | observed | observed | unverified | false |
 | 银行两股 / 六股（2026） | flagged | flagged | flagged | observed | unverified | unverified | unverified | observed | observed | unverified | false |
 | FIRE 修订 / 旧时钟 | observed | observed | flagged | unverified | unverified | unverified | unverified | observed | observed | unverified | false |
-| AER228 / Top1 | 缺账 | 缺账 | 缺账 | 缺账 | 缺账 | 缺账 | 缺账 | 缺账 | 缺账 | 缺账 | 未计算 |
+| 清洗 Top1 / 原 Top1 | flagged | flagged | flagged | unverified | unverified | unverified | unverified | observed | observed | unverified | false |
+| 清洗 AER228 / 清洗 Top1 | observed | flagged | flagged | unverified | unverified | unverified | unverified | observed | observed | unverified | false |
 
 以上由 run_round_lookahead_diagnostics 读同日净收益计算。C3 共用 20 日区块、1,000 次重采样和种子 1964053。C1 衡量策略间目标差异，银行为贯穿全期的集中持股差异，FIRE 为零个信号差异。C2 是账本净损益集中度，C4 的银行对照仅为所列两个，C8 是母仓同敞口加现金，C9 用持仓、成交、公司行动、费用与权益重建。银行窗口缺 2020 起段，FIRE 的旧时钟只用于方法比较。原审计各策略十项标记、完整本轮标记、诊断原因和逐日统计见 [summary.json](summary.json)。
 
@@ -102,17 +135,25 @@
 
 ## 服务身份与证据
 
-环境为 engineering。两个采用的运行均由默认发布 four-lane-rust-6495ca816efc 完成，程序 SHA-256 为 `6495ca816efc389d5e018551fe4490db39f6128dd1c5fcfdc7ceb09456eb3ad9`。独立使用默认客户端 verify RUN TRIAL DEFINITION --tables 重读，另从 NAS 逐张核对实际文件摘要与字节。
+环境为 engineering。银行和 FIRE 两个采用的运行均由默认发布 four-lane-rust-6495ca816efc 完成，程序 SHA-256 为 `6495ca816efc389d5e018551fe4490db39f6128dd1c5fcfdc7ceb09456eb3ad9`。独立使用默认客户端 verify RUN TRIAL DEFINITION --tables 重读，另从 NAS 逐张核对实际文件摘要与字节。
 
 | 试验 | run_id | definition_sha256 | artifact.sha256 | 验证账户 / 账表 |
 |---|---|---|---|---|
 | live-repair-bank-20261208 | cf9a518a0ce74c3ab3e74c6b2886eaa3 | b0d7404c9635728a2d83051281431c7388f295d122ce4103136bf8b6c151f3fb | 58ef156e5b2f662935a0ad59d1c6ffafd205ecb875c2fbe6d99c44926588b7cf | PASS · 9 / 72 |
 | live-repair-i9a3-20261208-prevclose | 45bcc0063bc3431e8f1098a8676b2e70 | 40cbf697240c25a6ed42794a76d97cf4be1a587c2048d0dcdf0e6943ac19af9c | baf93c3dbf81b6af194907aa2cbc6ed1400adee4c8c0588d73199b8a78081ae8 | PASS · 8 / 208 |
 
+ETF 使用独立发布 `C:\Users\zijunliu\AppData\Local\QuantResearch\BacktestEngineering\releases\four-lane-rust-6ad9a9ded113`，build SHA-256 `6ad9a9ded1135665b76960c6ebd2ca841e8800b9b0c165a74c431e33c044e7c5`。试验 `live-repair-etf-complete-20261208`，run `8b531c8f0ce94f0892e53e4760a39588`，definition SHA-256 `2b0635a1d2917795c6cee43bf5648a4f170add25adc63d386b9ae406a444f564`，artifact SHA-256 `232c29d654c62afb2785011352187941a830ef9fe7b065e3ad7026947055ac66`。默认客户端 `verify --tables` 通过 20 个账户、420 张账表。旧 FIRE 收据经相同默认客户端复核通过。ETF 采用冻结目标和原生订单形成，通用 v1 准入的信号认证字段为 false。
+
 FIRE 第一次作业 `32f73d2ff7924adcbeaa6b5ef2f6f501` 因评估角色名称未匹配而未发布。第二次 `fa1fd07388884a95a3b2f29cc9bc77e0` 通过账表验证，但原行情部分前收为空，压低可成交量；其结果封存为排查证据。采用批次从同一冻结源的实际上一日收盘恢复所缺前收。逐次服务身份、作业、回执和采用界限随证据包归档。
 
 全量工程门禁通过（文档、金融运行时清单、Python 和 Rust 测试）。证据包收录原始门禁日志。
 
-## 归档读回
+## 先前银行与 FIRE 归档读回
 
 NAS ZIP SHA-256 为 `4cd6059d97ba1f292d6b9aad0f01656f9986b44f6b8fa17d670b8ce15b4ec877`（5,330,845 字节，133 个成员）。逐文件比对 ZIP 后，从 MySQL `qr_head` 和 `qr_record` 读回 `operational_review`，键为 `live-repaired-ledgers-20261208/bundle/4cd6059d97ba1f292d6b9aad0f01656f9986b44f6b8fa17d670b8ce15b4ec877`，版本为 `a0d23751b2a81352896a962d96dd35bdc834b1b18dbcb36c2a0171dc365b55e6`。ZIP 保存附加本段外部回执前的报告与摘要。
+
+## ETF 成交复核与归档
+
+逐笔核对 8,293 笔成交的原始开盘价、含最低票费的佣金和滑点，最大费用误差 2.85×10⁻¹⁴ 元以内。各笔成交额最多占信号日可见 20 日平均成交额的 0.211230%。全量门禁通过，Python 129 项、Rust 502 项通过，Rust 92 项标记 ignored。
+
+NAS ZIP SHA-256 `220e85f3aa7ac5e2698e6dc52a9dcb30f955165887465a67a95ad321e8f073f9`（41,324,730 字节、189 个成员）。逐成员回读一致。MySQL `operational_review` 键 `live-repaired-ledgers-20261208/etf-complete/220e85f3aa7ac5e2698e6dc52a9dcb30f955165887465a67a95ad321e8f073f9`，修订 `dcd7474f84ebd9afa3a0219d4faf2a6f7d7a830801c845774f91196c1798f004`，已核对 head 和 record。包内报告与摘要保存至附加本回执前。

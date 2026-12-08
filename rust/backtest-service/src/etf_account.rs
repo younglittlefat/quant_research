@@ -21,9 +21,23 @@ pub(crate) fn invalid(message: impl Into<String>) -> ReplayError {
     ReplayError(message.into())
 }
 
+#[derive(Clone, Copy, Default, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum OpeningClock {
+    #[default]
+    LegacyV1,
+    PreOpenV2,
+}
+
+impl OpeningClock {
+    pub fn legacy(&self) -> bool { *self == Self::LegacyV1 }
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Input {
+    #[serde(default, skip_serializing_if = "OpeningClock::legacy")]
+    pub opening_clock: OpeningClock,
     pub sessions: Vec<String>,
     pub codes: Vec<String>,
     /// Target and quote cells use the declared session and symbol order.
@@ -59,6 +73,10 @@ pub struct Quote {
     pub close: Option<f64>,
     pub pre_close: Option<f64>,
     pub volume: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub high: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub low: Option<f64>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -358,9 +376,9 @@ impl Input {
         if let Some(session) = &self.session {
             let mark = session.marks[day][code];
             eligible = mark.eligible;
-            quote.open = mark.valuation_open;
+            if self.opening_clock.legacy() { quote.open = mark.valuation_open; }
             quote.close = mark.valuation_close;
-            if !eligible && quote.pre_close.is_none() {
+            if self.opening_clock.legacy() && !eligible && quote.pre_close.is_none() {
                 quote.pre_close = mark.valuation_open;
             }
         }
@@ -372,6 +390,9 @@ impl Input {
     }
 
     fn validate_axes(&self, explicit: bool) -> Result<Vec<bool>> {
+        if !self.opening_clock.legacy() && self.has_formation() && self.execution_lag == 0 {
+            return Err(invalid("Pre-open ETF targets require a prior formation session"));
+        }
         let n_days = self.sessions.len();
         let n_codes = self.codes.len();
         if !positive(self.initial_cash) || self.execution_lag > 2 {
@@ -763,7 +784,9 @@ impl Fees {
         if !(0.0..=total_rate).contains(&brokerage_rate) || !minimum.is_finite() || minimum < 0.0 {
             return Err(invalid("ETF order brokerage must be nonnegative and no greater than total cost_bps, and minimum fee must be finite and nonnegative"));
         }
-        let slippage_bps = if brokerage_rate == 0.0003 {
+        let slippage_bps = if input.cost_bps == 10 && brokerage_rate == 0.0006 && !input.opening_clock.legacy() {
+            4.0
+        } else if brokerage_rate == 0.0003 {
             f64::from(input.cost_bps - 3)
         } else {
             (total_rate - brokerage_rate) * 10_000.0
@@ -984,10 +1007,16 @@ fn replay_account<'a>(
 ) -> Result<Book<'a>> {
     let explicit = scheduled.is_some() || opening_orders.is_some();
     let (timeline, entitlements) = prepare_events(input)?;
+    let target_account = !explicit || formed_orders;
+    let new_cost_case = target_account && input.cost_bps == 10 && input.execution_policy.as_ref()
+        .is_some_and(|p| p.commission_rate == 0.0006 && p.min_fee == 5.0);
     let (window_id, mut cost_contract) = match input.cost_bps {
         5 => (
             "full_cost5",
             "3bps brokerage/minimum CNY5 plus 2bps or 17bps slippage; cash interest zero",
+        ),
+        10 if !input.opening_clock.legacy() => (
+            "full_cost10", "6bps brokerage/minimum CNY5 plus 4bps slippage; cash interest zero",
         ),
         8 => (
             "full_cost8",
@@ -1001,6 +1030,7 @@ fn replay_account<'a>(
             "full_cost20",
             "3bps brokerage/minimum CNY5 plus 2bps or 17bps slippage; cash interest zero",
         ),
+        _ if new_cost_case => ("declared_cost", "6bps brokerage/minimum CNY5 plus 4bps slippage; cash interest zero"),
         _ if explicit => (
             "declared_cost",
             "3bps brokerage/minimum CNY5 plus declared residual basis points; cash interest zero",
@@ -1011,7 +1041,11 @@ fn replay_account<'a>(
             ))
         }
     };
-    let fees = Fees::new(input, explicit && !formed_orders)?;
+    let fees = Fees::new(input, !input.opening_clock.legacy() || new_cost_case || explicit && !formed_orders)?;
+    if !input.opening_clock.legacy() && input.cost_bps == 10
+        && (fees.brokerage_rate != 0.0006 || fees.minimum != 5.0) {
+        return Err(invalid("ETF 10bps stress requires 6bps brokerage and a CNY5 minimum"));
+    }
     if explicit && !formed_orders && (fees.brokerage_rate != 0.0003 || fees.minimum != 5.0) {
         cost_contract = "declared brokerage with minimum fee, plus the residual of total cost_bps as slippage; cash interest zero";
     }
@@ -1124,16 +1158,16 @@ fn replay_account<'a>(
         let mut marked_open = 0.0;
         for (code, shares) in &positions.0 {
             let (quote, _) = input.quote(day_index, *code);
-            if ![quote.open, quote.close, quote.pre_close]
-                .iter()
-                .all(|value| value.is_some_and(positive))
+            let sizing_mark = if input.opening_clock.legacy() { quote.open } else { quote.pre_close };
+            if !sizing_mark.is_some_and(positive) || (input.opening_clock.legacy()
+                && !(quote.close.is_some_and(positive) && quote.pre_close.is_some_and(positive)))
             {
                 return Err(invalid(format!(
                     "Missing ETF held quote: {day}/{}",
                     input.codes[*code]
                 )));
             }
-            marked_open += *shares as f64 * quote.open.unwrap();
+            marked_open += *shares as f64 * sizing_mark.unwrap();
         }
         let open_nav = cash + receivable + marked_open;
         if !positive(open_nav) {
@@ -1175,8 +1209,11 @@ fn replay_account<'a>(
                 if weight <= 1e-12 {
                     continue;
                 }
-                let (quote, _) = input.quote(day_index, code);
-                desired[code] = if let Some(open) = quote.open.filter(|value| positive(*value)) {
+                let (quote, eligible) = input.quote(day_index, code);
+                let sizing_price = if input.opening_clock.legacy() { quote.open } else {
+                    quote.pre_close.filter(|_| eligible)
+                };
+                desired[code] = if let Some(open) = sizing_price.filter(|value| positive(*value)) {
                     board_lot_quantity(open_nav * weight / open / 100.0)?
                 } else {
                     count(
@@ -1196,6 +1233,7 @@ fn replay_account<'a>(
             });
             for (side, codes) in [(Side::Sell, sells), (Side::Buy, buys)] {
                 for code in codes {
+                    if !input.opening_clock.legacy() && !input.quote(day_index, code).1 { continue; }
                     let gap = desired[code] - positions.get(code);
                     let request = if side == Side::Sell {
                         gap.min(0)
@@ -1221,7 +1259,11 @@ fn replay_account<'a>(
             let (quote, eligible) = input.quote(day_index, code);
             let (quantity, reason) = if !eligible {
                 (0, "execution_clock_block")
-            } else if !quote.tradable(eligible) {
+            } else if !input.opening_clock.legacy() && !quote.open.is_some_and(positive) {
+                (0, "missing_open")
+            } else if !input.opening_clock.legacy() && !quote.pre_close.is_some_and(positive) {
+                (0, "missing_pre_close")
+            } else if input.opening_clock.legacy() && !quote.tradable(eligible) {
                 (0, "missing_open_or_zero_volume")
             } else if side == Side::Sell && quote.ratio() <= 0.901 {
                 (0, "limit_down_proxy_block")
@@ -1240,7 +1282,7 @@ fn replay_account<'a>(
                     (0, "t_plus_one_block")
                 } else if let Some(reason) = history.deferral(
                     &book.execution_policy, day_index, code, side, request,
-                    side == Side::Sell && request == -shares, price,
+                    side == Side::Sell && request == -shares, if input.opening_clock.legacy() { price } else { quote.pre_close.unwrap() },
                 ) {
                     (0, reason)
                 } else {

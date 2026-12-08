@@ -129,7 +129,7 @@ pub(crate) fn account_from_snapshot(root: &Path, snapshot_identity: &str, dates:
         let Some(&i) = day_index.get(&date(&row)?) else { continue; };
         if !quote_keys.insert((i,j)) { return Err("aer_market_duplicate_quote"); }
         quotes[i][j] = Quote { open:numeric(&row,"open")?, close:numeric(&row,"close")?,
-            pre_close:numeric(&row,"pre_close")?, volume:numeric(&row,"volume")? };
+            pre_close:numeric(&row,"pre_close")?, volume:numeric(&row,"volume")?, ..Quote::default() };
     }
     // Markets containing codes only in the extra ETF source need another adapter.
     if seen_codes.len() != codes.len() { return Err("aer_market_extra_carrier_unsupported"); }
@@ -179,7 +179,7 @@ pub(crate) fn account_from_snapshot(root: &Path, snapshot_identity: &str, dates:
         basis.insert(id.clone(),serde_json::from_value(value).map_err(|_| "aer_market_contract")?);
     }
     if targets.iter().any(|row| row.len()!=codes.len()) { return Err("aer_market_contract"); }
-    Ok(Input { sessions:sessions.clone(), codes:codes.to_vec(), targets, quotes,
+    Ok(Input { opening_clock:Default::default(), sessions:sessions.clone(), codes:codes.to_vec(), targets, quotes,
         target_event_dates:decisions.unwrap_or(sessions), dividends, split_events:splits, dividend_share_actions:basis,
         cost_bps, item_id:account_id.to_owned(), initial_cash:50_000.0, execution_lag,
         allow_decimal_share_actions:true, execution_policy:None,

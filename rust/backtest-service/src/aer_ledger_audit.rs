@@ -31,6 +31,8 @@ fn integer(row: &Value, key: &str) -> Result<i64> {
 fn identity(row: &Value, input: &Input, explicit: bool) -> Result<()> {
     let window = match input.cost_bps {
         5 => "full_cost5", 8 => "full_cost8", 13 => "full_cost13", 20 => "full_cost20",
+        10 if !input.opening_clock.legacy() => "full_cost10",
+        10 if input.execution_policy.as_ref().is_some_and(|p| p.commission_rate == 0.0006 && p.min_fee == 5.0) => "declared_cost",
         0..=9_999 if explicit => "declared_cost",
         _ => return Err("aer_audit_execution"),
     };
@@ -203,7 +205,7 @@ impl AuditFees {
         if brokerage < 0.0 || !available.is_finite() || available < 0.0 || !minimum.is_finite() || minimum < 0.0 {
             return Err("aer_audit_fee_contract");
         }
-        let slippage_bps = if brokerage == 0.0003 { total_bps - 3.0 } else { available * 10_000.0 };
+        let slippage_bps = if !input.opening_clock.legacy() && total_bps == 10.0 && brokerage == 0.0006 { 4.0 } else if brokerage == 0.0003 { total_bps - 3.0 } else { available * 10_000.0 };
         Ok(Self { brokerage, minimum, slippage_bps })
     }
 
@@ -276,18 +278,22 @@ impl DeclaredOrdersAudit {
             let raw = *input.quotes.get(day).and_then(|row| row.get(code)).ok_or("aer_audit_session")?;
             let mark = input.session.as_ref().map(|session| session.marks.get(day)
                 .and_then(|row| row.get(code)).copied().ok_or("aer_audit_session")).transpose()?;
-            let open = mark.map_or(raw.open, |mark| mark.valuation_open).filter(|price| price.is_finite());
+            let open = (if input.opening_clock.legacy() { mark.map_or(raw.open, |mark| mark.valuation_open) } else { raw.open }).filter(|price| price.is_finite());
             let eligible = mark.is_none_or(|mark| mark.eligible);
             let quantity = request.quantity;
             let buy = quantity > 0;
             let settled = available.get(&code).copied().unwrap_or(0);
             let (filled, reason) = if !eligible {
                 (0, "execution_clock_block")
+            } else if !input.opening_clock.legacy() && !open.is_some_and(|p| p > 0.0) {
+                (0, "missing_open")
+            } else if !input.opening_clock.legacy() && !raw.pre_close.is_some_and(|p| p.is_finite() && p > 0.0) {
+                (0, "missing_pre_close")
             } else if let Some(price) = open.filter(|price| *price > 0.0)
-                .filter(|_| raw.volume.is_some_and(|volume| volume.is_finite() && volume > 0.0)) {
+                .filter(|_| !input.opening_clock.legacy() || raw.volume.is_some_and(|volume| volume.is_finite() && volume > 0.0)) {
                 let ratio = raw.pre_close.filter(|value| value.is_finite() && *value > 0.0)
                     .map(|value| price / value);
-                let notional = quantity.unsigned_abs() as f64 * price;
+                let notional = quantity.unsigned_abs() as f64 * if input.opening_clock.legacy() { price } else { raw.pre_close.unwrap() };
                 let sale_reason = if quantity == -before { "target_out" } else { "rebalance" };
                 let forced_exit = !buy && self.policy.forced_exit_reason_tokens.iter()
                     .any(|token| sale_reason.contains(token));
@@ -382,7 +388,12 @@ pub(super) fn audit_order_rows(input: &Input, declared: &[OrderRequest<'_>], dai
 fn audit_book(input: &Input, declared: Option<&[OrderRequest<'_>]>, formed: bool, daily: &[Value], orders: &[Value],
     holdings: &[Value], actions: &[Value], entitlements: &[Value]) -> Result<Value> {
     let explicit = declared.is_some();
-    let execution_costs = AuditFees::new(input, explicit && !formed)?;
+    let strict = input.cost_bps == 10 && input.execution_policy.as_ref()
+        .is_some_and(|p| p.commission_rate == 0.0006 && p.min_fee == 5.0);
+    if input.cost_bps == 10 && (!input.opening_clock.legacy() || formed || !explicit) && !strict {
+        return Err("aer_audit_execution");
+    }
+    let execution_costs = AuditFees::new(input, strict || !input.opening_clock.legacy() || explicit && !formed)?;
     let dates = input.sessions.iter().enumerate().map(|(i,d)| (d.as_str(),i)).collect::<BTreeMap<_,_>>();
     let codes = input.codes.iter().enumerate().map(|(i,c)| (c.as_str(),i)).collect::<BTreeMap<_,_>>();
     if daily.len()!=input.sessions.len() || dates.len()!=input.sessions.len() || codes.len()!=input.codes.len() {
@@ -467,9 +478,10 @@ fn audit_book(input: &Input, declared: Option<&[OrderRequest<'_>]>, formed: bool
         let mark = mark(i,j)?;
         if !mark.eligible { return Err("aer_audit_execution"); }
         let price = number(row,"execution_price")?;
-        checks.close(price,mark.valuation_open.ok_or("aer_audit_session")?,1e-6)?;
+        let actual_open = if input.opening_clock.legacy() { mark.valuation_open } else { input.quotes[i][j].open };
+        checks.close(price,actual_open.ok_or("aer_audit_session")?,1e-6)?;
         let raw = input.quotes.get(i).and_then(|row|row.get(j)).ok_or("aer_audit_session")?;
-        if !raw.volume.is_some_and(|v|v.is_finite() && v > 0.0) || price <= 0.0 {
+        if input.opening_clock.legacy() && !raw.volume.is_some_and(|v|v.is_finite() && v > 0.0) || price <= 0.0 {
             return Err("aer_audit_execution");
         }
         let notional = quantity.unsigned_abs() as f64 * price;
@@ -647,7 +659,8 @@ fn audit_book(input: &Input, declared: Option<&[OrderRequest<'_>]>, formed: bool
         for (&j, &shares) in &previous {
             let shares = shares.checked_add(*split_deltas.get(&(i,j)).unwrap_or(&0)).ok_or("aer_audit_positions")?;
             if shares > 0 {
-                open_nav += shares as f64 * mark(i,j)?.valuation_open.ok_or("aer_audit_session")?;
+                let price = if input.opening_clock.legacy() { mark(i,j)?.valuation_open } else { input.quotes[i][j].pre_close };
+                open_nav += shares as f64 * price.ok_or("aer_audit_session")?;
             }
         }
         if open_nav <= 0.0 { return Err("aer_audit_financial_mismatch"); }
@@ -690,7 +703,9 @@ fn audit_book(input: &Input, declared: Option<&[OrderRequest<'_>]>, formed: bool
             if opening.checked_add(fill) != Some(after) { return Err("aer_audit_positions"); }
             if let Some(day) = formation.filter(|_| !explicit || formed) {
                 let weight = *input.targets.get(day).and_then(|row| row.get(j)).ok_or("aer_audit_source")?;
-                let desired = if weight <= 1e-12 { 0 } else if let Some(price) = mark(i,j)?.valuation_open.filter(|v| v.is_finite() && *v > 0.0) {
+                let execution = mark(i,j)?;
+                let price = if input.opening_clock.legacy() { execution.valuation_open } else { input.quotes[i][j].pre_close };
+                let desired = if !input.opening_clock.legacy() && !execution.eligible { opening } else if weight <= 1e-12 { 0 } else if let Some(price) = price.filter(|v| v.is_finite() && *v > 0.0) {
                     // Order sizing uses the published opening NAV. Its independent
                     // reconciliation above has already bounded its rounding error.
                     let lots = (number(row,"open_nav_cny")? * weight / price / 100.0).floor();

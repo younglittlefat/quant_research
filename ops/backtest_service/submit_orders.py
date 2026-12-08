@@ -125,8 +125,8 @@ def plan_request(spec, spec_path):
             content = parse_json(raw)
             clock_added = False
             if clock:
-                if content.get("schema") not in (None, "qr-stock-formed-orders-v1"):
-                    raise ValueError("This opening clock applies to the stock cash engine")
+                if content.get("schema") not in (None, "qr-stock-formed-orders-v1", "qr-etf-orders-v1", "qr-etf-formed-orders-v1"):
+                    raise ValueError("Unsupported account schema for opening clock")
                 body = content.get("account", content)
                 if body.get("opening_clock", clock) != clock:
                     raise ValueError("Opening clock differs from the account")

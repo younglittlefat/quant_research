@@ -130,3 +130,36 @@ fn matches_frozen_python_ledgers() {
         exact(&run(case), &expected, &name);
     }
 }
+
+#[test]
+fn u5_pre_open_etf_quantities_and_fills_ignore_session_outcomes() {
+    let mut raw = input();
+    let original = run(raw.clone());
+    raw["opening_clock"] = json!("legacy_v1");
+    assert_eq!(serde_json::to_vec(&original).unwrap(), serde_json::to_vec(&run(raw.clone())).unwrap());
+    raw["opening_clock"] = json!("pre_open_v2");
+    raw["quotes"][1][0]["open"] = json!(10.5);
+    let orders = run(raw.clone())["order_ledger"].clone();
+    assert_eq!(orders[0]["requested_shares"], 1000);
+    assert_eq!(orders[0]["filled_shares"], 900);
+    for volume in [0.0, 1e9] {
+        raw["quotes"][1][0] = json!({"open":10.5,"pre_close":10.0,"volume":volume,"close":13.0,"high":25.0,"low":0.01});
+        assert_eq!(run(raw.clone())["order_ledger"], orders);
+    }
+    for absent in [Value::Null, json!(0.0), json!(-1.0)] {
+        let mut no_basis = raw.clone();
+        no_basis["quotes"][1][0]["pre_close"] = absent.clone();
+        assert!(run(no_basis)["order_ledger"].as_array().unwrap().is_empty());
+        let mut no_fill = raw.clone();
+        no_fill["quotes"][1][0]["open"] = absent;
+        assert_eq!(run(no_fill)["order_ledger"][0]["reason"], "missing_open");
+    }
+    raw["cost_bps"] = json!(10);
+    raw["execution_policy"] = json!({"commission_rate":0.0006,"min_fee":5.0});
+    let stressed = run(raw.clone());
+    assert!((stressed["order_ledger"][0]["commission_cny"].as_f64().unwrap() - 9.45).abs() < 1e-10);
+    raw["execution_policy"]["commission_rate"] = json!(0.0003);
+    assert!(replay(&serde_json::from_value(raw.clone()).unwrap()).is_err());
+    raw["opening_clock"] = json!("unknown");
+    assert!(serde_json::from_value::<Input>(raw).is_err());
+}

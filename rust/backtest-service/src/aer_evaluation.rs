@@ -121,9 +121,9 @@ pub(crate) fn signed_ready_dates(raw:&[u8])->Result<BTreeSet<String>> {
 }
 
 /// Match a funded account to the AER reconstruction contract's frozen cost and execution clock.
-pub(crate) fn formed_scenario(cost_bps: u16, execution_lag: usize) -> Option<&'static str> {
+pub(crate) fn formed_scenario(cost_bps: u16, execution_lag: usize, legacy: bool) -> Option<&'static str> {
     Some(match (cost_bps, execution_lag) {
-        (5, 1) => "normal", (20, 1) => "cost", (5, 2) => "delay", _ => return None,
+        (5, 1) => "normal", (20, 1) if legacy => "cost", (10, 1) => "cost", (5, 2) => "delay", _ => return None,
     })
 }
 

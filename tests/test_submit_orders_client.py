@@ -141,3 +141,22 @@ def test_long_admitted_preflight_uses_original_key_for_normal_and_combined_submi
     transmitted = calls[1][1]['accounts'][0]
     if 'orders_ref' in order_payload:
         assert transmitted['orders_ref'] == order_payload['orders_ref'] and 'orders' not in transmitted
+
+
+@pytest.mark.parametrize("schema", ["qr-etf-orders-v1", "qr-etf-formed-orders-v1"])
+def test_etf_opening_clock_is_bound_to_frozen_input(tmp_path, schema):
+    module = client()
+    path = tmp_path / "market.json"
+    path.write_text(json.dumps({"schema": schema, "account": {}}))
+    spec = dict(trial_id="etf", task_id="clock", lane="adaptive_etf_rotation",
+                accounts=[dict(role="base", cohort="continuous", scenario="normal",
+                               input_file=path.name, orders=[])])
+    def frozen(**options):
+        return module.plan_request({**spec, **options}, path)["inputs"]["input0"]["account"]
+    assert frozen() == frozen(opening_clock="legacy_v1") == {}
+    assert frozen(opening_clock="pre_open_v2") == {"opening_clock": "pre_open_v2"}
+    with pytest.raises(ValueError, match="Unknown opening clock"):
+        frozen(opening_clock="next")
+    path.write_text(json.dumps({"schema": schema, "account": {"opening_clock": "legacy_v1"}}))
+    with pytest.raises(ValueError, match="differs"):
+        frozen(opening_clock="pre_open_v2")
