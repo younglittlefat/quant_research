@@ -39,6 +39,22 @@ def daily(receipt, role, scenario):
     return pd.Series(equity.daily_return.values,index=pd.to_datetime(equity.trade_date))
 
 
+def first_comparison(root, spec, cohort, grid, receipt):
+    from .admit_research_orders import immutable
+    role, peer = spec['candidate_ids'][0], spec['direct_controls'][0]
+    evidence = {}
+    for name in (role, peer):
+        row = account(receipt,name)
+        fills, pos, ledger = (book(row,k) for k in ('fills','positions','daily_account'))
+        filled = fills.loc[fills.fill_quantity.ne(0)]
+        position_value = pos.groupby('trade_date').market_value.sum().reindex(ledger.trade_date,fill_value=0)
+        np.testing.assert_allclose(position_value,ledger.market_value,atol=1e-6,rtol=0)
+        evidence[name] = dict(target_changes=len(grid[name]),orders=len(fills),fills=len(filled),
+            held=sorted(pos.loc[pos.position_after.gt(0),'ts_code'].unique()),net=float(ledger.reported_nav.iloc[-1]-100000),
+            first_fills=filled[['trade_date','formation_date','side','ts_code','fill_quantity']].head(8).astype(str).to_dict('records'))
+    immutable(root/'first-comparison.json',dict(run_id=receipt['run_id'],cohort=cohort,arms=evidence))
+
+
 def interval_attribution(receipt, grid, role, peer, step):
     """Assign marked daily PnL to grid intervals, beginning on the following session."""
     accounts = [account(receipt, name) for name in (role,peer)]
@@ -207,6 +223,37 @@ def secular_details(spec, cohort, dates, grids, price, eligible, factor, receipt
                 row['leader_price'] = window[winner].iloc[-1]
                 row['leader_sma'] = fsum(window[winner].tail(rule['parameters']['w']))/rule['parameters']['w']
                 row['veto'] = not active
+            elif mechanism == 'daily_channel_exit' and old:
+                s, = old
+                w = rule['parameters']['w']
+                channel = window[s].tail(w+1)
+                if not eligible.at[day,s]:
+                    reason = 'left_pool'
+                elif not (channel.gt(0) & np.isfinite(channel)).all():
+                    reason = 'missing'
+                elif channel.iloc[-1] < channel.iloc[:-1].min():
+                    reason = 'break'
+                else:
+                    reason = 'hold'
+                row['channel_event'] = reason
+            elif mechanism == 'positive_blocks' and other:
+                s, = other
+                h = rule['parameters']['h']
+                marks = window[s].tail(3*h+1).iloc[::h]
+                row['control_blocks'] = np.log(marks/marks.shift()).iloc[1:].tolist()
+            elif mechanism == 'quadratic_leader':
+                from quant_research_signals.dynamic_etf_event_regime import curvature
+                row['selected_curvature'] = curvature(window.tail(rule['parameters']['w']+1)[list(active)]).to_dict()
+            elif mechanism == 'gain_share_leader':
+                from quant_research_signals.dynamic_etf_event_regime import gain_share
+                scores = gain_share(window.tail(rule['parameters']['w']+1).loc[:,eligible.loc[day]])
+                row['full_score_count'] = int(scores.eq(1).sum())
+                row['chosen_share'] = scores[list(active)].to_dict()
+            elif mechanism == 'decorrelated_pair':
+                row['single_seat'] = len(active)==1
+                if len(active)==2:
+                    pair = window[list(active)].tail(21)
+                    row['selected_correlation'] = float(np.log(pair/pair.shift()).iloc[1:].corr().iloc[0,1])
             rows.append(row)
     return rows
 
@@ -335,6 +382,18 @@ def write_report(root, spec):
         return results[cohort][role+'/'+sc]
     report = Path('reports')/root.name
     report.mkdir(parents=True,exist_ok=True)
+    if spec.get('full_prefix_count'):
+        from pyarrow.parquet import ParquetFile
+        volume = []
+        for c,receipt in receipts.items():
+            for a in receipt['accounts']:
+                if a['role'] in ('Passive-Full-Equal-1','Passive-Top20-Liq-1'):
+                    tables = {t['name']:t for t in a['tables']}
+                    volume.append(dict(cohort=c,role=a['role'],scenario=a['scenario'],
+                        tables={n:dict(bytes=t['bytes'],rows=ParquetFile(t['path']).metadata.num_rows)
+                            for n,t in tables.items() if n in ('fills.parquet','decisions.parquet','positions.parquet','daily_account.parquet','daily_equity.parquet')}))
+        (report/'daily-passive-volume.json').write_text(json.dumps(volume,indent=1),encoding='utf8')
+        (report/'all-prefixes.json').write_bytes((root/'all-prefixes.json').read_bytes())
     scores,friction,flags,variants,attribution,yearly,comparisons,live,limits = [],[],[],[],[],[],[],[],[]
     contribution_rows = []
     incumbents = {}
@@ -363,7 +422,7 @@ def write_report(root, spec):
                          f['C1'].get('neighbor_mean'),f['C1'].get('service_loo_excess'),
                          json.dumps({**f['C1'].get('service_results',{}),**f['C2'].get('service_results',{})},ensure_ascii=False)])
         step = spec['signals'][role]['step']
-        for c in (spec['periods'] if 'inherited_controls' in spec else (cont,early)):
+        for c in (spec['periods'] if 'inherited_controls' in spec or spec.get('full_prefix_count') else (cont,early)):
             if spec['signals'][role]['mechanism'] in ('strong_entry_balance_hold','linear_path_leaders'):
                 contribution_rows.extend([c,*v] for v in divergence_contributions(receipts[c],role,peer,grids[c],step))
             rows = interval_attribution(receipts[c],grids[c],role,peer,step)
@@ -426,7 +485,7 @@ def write_report(root, spec):
         original = read(ancestor_root/'studies'/(c+'-grid.json'))
         dates = pd.DatetimeIndex(read(root/'studies'/(c+'-market.json'))['sessions'])
         details = formation_details(spec,c,dates,grids[c],price,eligible,receipts[c],original)
-        if spec.get('inherited_controls') and factor is not None:
+        if spec.get('full_prefix_count') or (spec.get('inherited_controls') and factor is not None):
             secular_rows.extend(secular_details(spec,c,dates,grids[c],price,eligible,factor,receipts[c],original))
         gate_rows.extend(details[0])
         path_rows.extend(details[1])

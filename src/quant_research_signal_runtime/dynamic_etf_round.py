@@ -8,6 +8,7 @@ from hashlib import sha256
 from importlib import import_module
 from math import isfinite, lcm
 from pathlib import Path
+from time import perf_counter
 
 import numpy as np
 import pandas as pd
@@ -86,8 +87,8 @@ def _formation(frames, i, rule, select, prior, control, *, truncated=False, fact
     # The prefix check uses dated labels and a physically truncated trailing window.
     def window(panel):
         if truncated:
-            return panel.loc[:mask.name, keep].tail(lookback+1)
-        return panel.iloc[i-lookback:i+1, keep.to_numpy()]
+            return panel.loc[:mask.name].tail(lookback+1).loc[:, keep]
+        return panel.iloc[i-lookback:i+1].iloc[:, keep.to_numpy()]
     extra = {}
     if rule.get('market_factor'):
         # Independently rebuild the sampled prefix from all symbols, before cropping columns.
@@ -105,7 +106,7 @@ def _formation(frames, i, rule, select, prior, control, *, truncated=False, fact
     return chosen
 
 
-def form_round(spec, panels, functions):
+def form_round(spec, panels, functions, timings=None):
     calendar = panels['price'].index
     symbols = panels['price'].columns
     if (not calendar.is_unique or not calendar.is_monotonic_increasing or not symbols.is_unique
@@ -128,6 +129,7 @@ def form_round(spec, panels, functions):
     factor, blind_factor, shifted_factor = (market_input(world, spec["signals"].values())
                                            for world in (panels, blind, shifted))
     output = {}
+    elapsed = dict(normal=0., u6=0., u7=0., sampled_prefix=0., passive=0.)
     for cohort, sessions in cohorts.items():
         targets = {}
         positions = calendar.get_indexer(sessions[:-1])
@@ -143,18 +145,28 @@ def form_round(spec, panels, functions):
                 grid = {}
                 prior = frozenset()
                 for i in eligible_positions:
+                    start = perf_counter()
                     chosen = _formation(panels, i, rule, functions[role], prior, direct, factor=factor)
+                    blind_start = perf_counter()
                     anonymous = _formation(blind, i, rule, functions[role],
                                            frozenset(names[s] for s in prior), direct, factor=blind_factor)
+                    shift_start = perf_counter()
                     translated = _formation(shifted, i, rule, functions[role], prior, direct, factor=shifted_factor)
+                    end = perf_counter()
+                    elapsed['normal'] += blind_start - start
+                    elapsed['u6'] += shift_start - blind_start
+                    elapsed['u7'] += end - shift_start
                     if anonymous != {names[s] for s in chosen} or translated != chosen:
                         raise ValueError(f'blind formation differs for {cohort}/{name}/{calendar[i]}')
                     if i in probes and _formation(panels,i,rule,functions[role],prior,direct,truncated=True) != chosen:
                         raise ValueError(f'prefix formation differs for {cohort}/{name}/{calendar[i]}')
+                    if i in probes:
+                        elapsed['sampled_prefix'] += perf_counter() - end
                     if not rule.get('changes_only', False) or chosen != prior:
                         grid[calendar[i].date().isoformat()] = dict.fromkeys(sorted(chosen), 1/len(chosen)) if chosen else {}
                     prior = chosen
                 targets[name] = grid
+        start = perf_counter()
         for base in spec['passives']:
             top = {'Passive-Top20-Liq':20, 'Passive-Full-Equal':None}[base]
             for step in spec['grids']:
@@ -162,6 +174,9 @@ def form_round(spec, panels, functions):
                     calendar[i].date().isoformat():passive_weights(panels['liquidity'].iloc[i], top=top)
                     for i in positions[::step]}
         output[cohort] = targets
+        elapsed['passive'] += perf_counter() - start
+    if timings is not None:
+        timings.update(elapsed)
     return output, {k:sorted(d.date().isoformat() for d in v) for k,v in sample.items()}
 
 

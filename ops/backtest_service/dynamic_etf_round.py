@@ -3,6 +3,7 @@ import argparse
 from argparse import Namespace
 from collections import defaultdict
 from pathlib import Path
+from time import perf_counter, time_ns
 import inspect
 import json
 from zipfile import ZipFile
@@ -29,6 +30,20 @@ from .service_client import ServiceClient
 
 def read(path):
     return json.loads(path.read_bytes())
+
+
+def measured(root, phase, call, *args, **kwargs):
+    """Append actual invocation intervals, including retries and failed attempts."""
+    start, wall = perf_counter(), time_ns()
+    success = False
+    try:
+        result = call(*args, **kwargs)
+        success = True
+        return result
+    finally:
+        entry = dict(phase=phase, started_ns=wall, seconds=perf_counter()-start, success=success)
+        with (root/'round-stages.jsonl').open('a',encoding='utf8') as stream:
+            stream.write(json.dumps(entry)+'\n')
 
 
 def form_study(client, root, study, trial):
@@ -400,11 +415,14 @@ def run(spec_file):
         cash = {(x['symbol'],x['ex_date']):(x['record_date'],x['pay_date'],x['div_cash'])
                 for x in read(inputs.resolve(market['cash']))}
         pay = {(x['symbol'],x['pay_date']):x for x in read(inputs.resolve(market['payments']))}
-        panels = trend_market(inputs.resolve(market['packet']),market['packet'],
+        panels = measured(root,'prepare_market',trend_market,inputs.resolve(market['packet']),market['packet'],
             read(inputs.resolve(market['splits']))['events'],cash,
             {(x['symbol'],x['ex_date']) for x in market['post_split_cash']},payment_terms=pay,
             prefix_dates=lambda calendar:sorted(set.union(*sample_calendar(spec,calendar).values())))
-        grids,samples = form_round(spec,panels,functions)
+        timings = {}
+        grids,samples = measured(root,'form_round',form_round,spec,panels,functions,timings)
+        with (root/'round-stages.jsonl').open('a',encoding='utf8') as stream:
+            stream.write(json.dumps(dict(formation_seconds=timings))+'\n')
         immutable(root/'prefixes.json',samples)
         candidates,controls = spec['candidate_ids'],spec['direct_controls']
         bases = [f'{base}-{step}' for base in spec['passives'] for step in spec['grids']]
@@ -419,6 +437,12 @@ def run(spec_file):
             markets[cohort] = inputs.save(cohort+'-market',dict(market,sessions=dates))
             studies[cohort] = inputs.study(spec,cohort,strategy,markets[cohort],grids[cohort],(candidates,bases,controls))
         inputs.save('studies',studies)
+        if spec.get('full_prefix_count'):
+            from .dynamic_round_report import audit_secular_prefixes
+            counts = measured(root,'full_physical_prefixes',audit_secular_prefixes,spec,root,panels,grids)
+            if sum(sum(arms.values()) for arms in counts.values()) != spec['full_prefix_count']:
+                raise ValueError('physical prefix count differs from frozen scope')
+            immutable(root/'all-prefixes.json',counts)
         index = session.reference(inputs.root/'studies.json')
         period = dict(spec['period_plan'], strategy_ids=candidates,
                       data_admission_refs=[session.reference(root/'protocol-freeze.json'),index])
@@ -430,14 +454,17 @@ def run(spec_file):
         measurements = {}
         from quant_research_signal_runtime.dynamic_etf_round import funded_pipeline
         def prepare_main(cohort):
-            return form_study(client,root/'service'/cohort,studies[cohort],spec['round_id']+'-'+cohort)
+            return measured(root,'prepare/'+cohort,form_study,client,root/'service'/cohort,studies[cohort],spec['round_id']+'-'+cohort)
         def submit_main(cohort, formed):
-            return submit_study(client,root/'service'/cohort,formed)
+            return measured(root,'submit/'+cohort,submit_study,client,root/'service'/cohort,formed)
         def verify_main(cohort, submitted):
             with ServiceClient(client.release) as reader:
-                return verify_study(reader,root/'service'/cohort,studies[cohort],spec['round_id']+'-'+cohort,submitted)
+                return measured(root,'wait_verify/'+cohort,verify_study,reader,root/'service'/cohort,studies[cohort],spec['round_id']+'-'+cohort,submitted)
         for cohort,receipt in funded_pipeline(studies,prepare_main,submit_main,verify_main):
-            measurements[cohort] = account_results(receipt)
+            if not measurements and spec.get('full_prefix_count'):
+                from .dynamic_round_report import first_comparison
+                first_comparison(root,spec,cohort,grids[cohort],receipt)
+            measurements[cohort] = measured(root,'read_books/'+cohort,account_results,receipt)
         cohort = 'continuous_2020'
         source = root/'service'/cohort
         symmetry = source_symmetry(source,markets[cohort],inputs)
@@ -458,7 +485,7 @@ def run(spec_file):
                 controls=peers[purpose],protocol_ref=declaration,parent_strategy_ref=strategy))
             study = inputs.study(spec,cohort,variant_strategy,markets[cohort],variant_grids,
                 (variants_list,[],[]),label=purpose,parent=parent)
-            receipt = funded(client,root/'supplements'/purpose,study,spec['round_id']+'-'+purpose)
+            receipt = measured(root,'supplement/'+purpose,funded,client,root/'supplements'/purpose,study,spec['round_id']+'-'+purpose)
             summary = account_results(receipt)
             for variant in variants_list:
                 role,peer = peers[purpose][variant]
@@ -478,7 +505,10 @@ def run(spec_file):
                         or loo and margin>0 and loo['net_excess']<margin/2):
                     c1['status'] = 'flagged'
         immutable(root/'diagnostics.json',grades)
-        collect(root,studies)
+        if spec.get('full_prefix_count'):
+            from .dynamic_round_report import write_report
+            measured(root,'write_report',write_report,root,spec)
+        measured(root,'central_collect',collect,root,studies)
         return review_and_deliver(root,ledger,spec,measurements,grades)
 
 
