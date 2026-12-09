@@ -20,8 +20,10 @@ def _stock_pair_row(line, role, controls):
     label = cells[1].strip()
     if line.startswith(f'| **{role} / {role}C** '):
         return controls == [role+'-control']
-    if '-' in role and label == f'**{role} / {role.rsplit("-", 1)[1]}C**':
-        return controls == [role+'C']
+    if '-' in role:
+        pair = f'{role} / {role.rsplit("-", 1)[1]}C'
+        if label in (f'**{pair}**', f'`{pair}`'):
+            return controls == [role+'C']
     return label == f'{role} / {role}C' and controls == [role+'C']
 
 
