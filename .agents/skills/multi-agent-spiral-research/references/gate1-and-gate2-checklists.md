@@ -28,7 +28,7 @@ Run these checks in **one parallel batch** (read full `proposal.md` + run one Py
 - [ ] **Non-zero cold-seat divergence**: Every candidate differs from its control AND from both W2 lower/upper endpoints on a substantial fraction of formations (zero silent aliases).
 - [ ] **100% static affordability**: Every selected seat across all primary/control AND W2 cohort-role cells passes the lane's lot-size / minimum-order static screen (for variable-seat regime rules, prefer integer seat-count scaling `k_active in 0..K` at fixed `1/K` per occupied seat rather than fractional down-weighting that breaks 1-lot affordability).
 - [ ] **Blind-span activity**: Every arm (especially regime/cash-scaling arms) shows documented non-degenerate activity on the blind-ledger span (e.g., `cash_start_2024` 42-session span).
-- [ ] **Pair label format**: Matches `formed_service_delivery.py` parser conventions (`` `TSxx-01 / 01C` `` or `` `TSxx-01 / TSxx-01C` ``).
+- [ ] **Programmatic pair-row parser check (R103 lesson)**: Import `quant_research.continuity.formed_service_delivery._stock_pair_row` and assert that every candidate pair `(role, [control])` matches at least one Markdown table row in `proposal.md` (`label` strictly `` `TSxx-01 / 01C` `` or `` `TSxx-01 / TSxx-01C` `` with **no trailing text** inside column 0). *(Caught trailing `, K=5 — ...` inside column 0 of R103 `proposal.md` before funding!)*
 
 ### 4. Governance Carry-Forward & Sign-Off
 - [ ] **Exact `C5` carry-forward (R101 lesson)**: Cross-check the `C5` lower bound in `proposal.md` against the **immediately preceding round's** `diagnostics.json` (not two rounds ago!). Correct any typo explicitly in Root's Gate-1 sign-off record.

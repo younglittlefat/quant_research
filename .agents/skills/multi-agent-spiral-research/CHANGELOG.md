@@ -4,6 +4,14 @@ All notable evolutions to the 1-Root + Multi-Agent Spiral Research methodology, 
 
 ---
 
+## [1.0.2] — 2026-12-09
+
+- **Programmatic `_stock_pair_row()` Gate-1 Parser Check (R103 Gate-1 Audit Lesson)**:
+  - OpenCode's R103 `proposal.md` placed trailing text (`, K=5 — ...`) inside column 0 of the 5-pair table (`| **`TS103-01 / TS103-01C`**, `K=5` — ... |`), which would fail `formed_service_delivery._stock_pair_row()` during Gate-2 delivery generation.
+  - Upgraded Gate-1 checklist item to require importing `_stock_pair_row` programmatically and asserting `True` for all 5 pairs against `proposal.md` before Gate-1 commit & handoff.
+
+---
+
 ## [1.0.1] — 2026-12-09
 
 - **R102 Live Proof of 6 GiB Floor + Tier A Under Full 15-Supplement Load (`research-719aa7013ca248c19aeab476eb9ef2aa`)**:
