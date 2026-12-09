@@ -89,6 +89,14 @@ class ObservatoryData:
         self._scope_cache = {}
         self.query_cost = {'queries': 0, 'rows': 0, 'seconds': 0., 'projected_bytes': 0}
 
+    def clear_transient_caches(self):
+        """Release transient in-memory JSON/Arrow caches after hydration completes."""
+        self._result_cache.clear()
+        self._scope_cache.clear()
+        if self.readback is not None and hasattr(self.readback, '_entries'):
+            with self.readback._lock:
+                self.readback._entries.clear()
+
     def _rows(self, cursor, sql, values=()):
         started = time.perf_counter()
         cursor.execute(sql, values)

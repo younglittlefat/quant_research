@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from copy import deepcopy
 from pathlib import Path
+import gc
 import logging
 import subprocess
 import threading
@@ -121,6 +122,20 @@ class DashboardService:
                 self.refresh()
         threading.Thread(target=periodic, daemon=True, name='observatory-refresh').start()
 
+    def _release_memory(self):
+        """Drop transient readback/result caches and return unused Arrow/Python memory."""
+        if hasattr(self.reader, 'clear_transient_caches'):
+            try:
+                self.reader.clear_transient_caches()
+            except Exception:
+                pass
+        gc.collect()
+        try:
+            import pyarrow as pa
+            pa.default_memory_pool().release_unused()
+        except Exception:
+            pass
+
     def close(self):
         self._stop.set()
         self._worker.shutdown(wait=False, cancel_futures=True)
@@ -219,6 +234,7 @@ class DashboardService:
             with self._lock:
                 self._error = '来源读取失败；保留最后成功快照，详情见服务日志。'
         finally:
+            self._release_memory()
             with self._lock:
                 self._pending.discard('refresh')
                 self._view_version += 1
@@ -252,7 +268,7 @@ class DashboardService:
             self.reader.hydrate_metrics(snapshot, lane=lane, cohort=cohort)
             # Phase 1 publish: expose strategy metrics immediately before slower market calendar projections
             with self._lock:
-                self._snapshot = deepcopy(snapshot)
+                self._snapshot = snapshot
                 self._scope_views.clear()
                 self._view_version += 1
             market_rows = [
@@ -260,7 +276,7 @@ class DashboardService:
                 if (lane is None or row['lane'] == lane) and row['cohort'] == cohort and row.get('metrics_available')
             ]
             if market_rows:
-                with ThreadPoolExecutor(max_workers=6, thread_name_prefix='obs-market') as pool:
+                with ThreadPoolExecutor(max_workers=4, thread_name_prefix='obs-market') as pool:
                     futures = [(row, pool.submit(self._market_projection, row)) for row in market_rows]
                     for row, fut in futures:
                         row['market_references'] = fut.result()
@@ -278,6 +294,7 @@ class DashboardService:
         except Exception:
             LOG.exception('Period projection failed: %s %s', lane, cohort)
         finally:
+            self._release_memory()
             with self._lock:
                 self._pending.discard(key)
 
@@ -310,7 +327,7 @@ class DashboardService:
             manifest = json.loads(Path(manifest_path).read_bytes().decode('utf-8-sig'))
             with self._lock:
                 self._reserves_manifests[le_sha] = manifest
-                while len(self._reserves_manifests) > 64:
+                while len(self._reserves_manifests) > 16:
                     self._reserves_manifests.popitem(last=False)
         files = manifest.get('files') or {}
         role = reserves_nav.get('role')
@@ -339,20 +356,22 @@ class DashboardService:
             if cached:
                 with self._lock:
                     self._market_cache[key] = cached
-                    while len(self._market_cache) > 2048:
+                    while len(self._market_cache) > 512:
                         self._market_cache.popitem(last=False)
                 return cached
         try:
             descriptor = self.reader._account_ref(row, account)
             if descriptor and descriptor.get('reserves_nav'):
                 path = self._resolve_reserves_nav(descriptor['reserves_nav'])
-                frame = pd.read_parquet(path)
-            elif self.reader.readback is not None and descriptor and descriptor.get('nav_ref'):
-                frame = self.reader.readback.table(descriptor['nav_ref']).to_pandas(use_threads=False)
             else:
                 path = self.reader.resolve_ref(descriptor['nav_ref'])
-                frame = pd.read_parquet(path)
+            # Read only date & daily_return columns; do NOT pin 750+ Arrow tables in FrozenReadback.
+            import pyarrow.parquet as pq
+            schema_names = set(pq.read_schema(path).names)
+            date_col = 'date' if 'date' in schema_names else 'trade_date'
+            frame = pd.read_parquet(path, columns=[date_col, 'daily_return'])
             days, _ = normalized_nav(frame)
+            del frame
             if not days or days[0] != row['start'] or days[-1] != row['end'] or len(days) != row['metrics']['sessions']:
                 raise ValueError('Market reference calendar does not match recorded metrics')
             result = self.benchmarks.for_dates(days)['items']
@@ -366,7 +385,7 @@ class DashboardService:
                 pass
         with self._lock:
             self._market_cache[key] = result
-            while len(self._market_cache) > 2048:
+            while len(self._market_cache) > 512:
                 self._market_cache.popitem(last=False)
         return result
 
@@ -550,7 +569,7 @@ class DashboardService:
             entry['note'] = entry['description'] + ' ' + entry.get('reason', METHOD) + ' ' + entry.get('valuation_note', '')
         with self._lock:
             self._detail_cache[key] = detail
-            while len(self._detail_cache) > 64:
+            while len(self._detail_cache) > 16:
                 self._detail_cache.popitem(last=False)
         return self._detail_status(detail)
 

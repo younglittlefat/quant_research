@@ -194,3 +194,20 @@ def test_dashboard_service_instant_cold_start_and_incremental_skip(tmp_path):
         assert len(hydrate_calls) == 3
     finally:
         svc2.close()
+
+
+def test_release_transient_caches_clears_readback_and_result_caches(tmp_path):
+    ref_a = _write_ref(tmp_path, 'a.json', {
+        'account_metrics': {'candidate': {'annual_return': 0.11, 'max_drawdown': -0.10, 'total_return': 0.80, 'sharpe': 1.1, 'sessions': 1000}},
+    })
+    repo = ObservatoryData(store=object(), cache_frozen_reads=True)
+    snap = {'comparisons': [_make_comparison('A', ref_a)],
+            'strategies': [], 'lanes': [], 'tasks': [], 'unmatched_deliveries': [], 'legacy': [], 'source': {}}
+    repo.hydrate_metrics(snap)
+    assert len(repo._result_cache) > 0
+    assert len(repo.readback._entries) > 0
+
+    repo.clear_transient_caches()
+    assert len(repo._result_cache) == 0
+    assert len(repo._scope_cache) == 0
+    assert len(repo.readback._entries) == 0
