@@ -1,11 +1,12 @@
 """Unit tests for observatory lookahead annotations, dividend deliveries, and R89+ formed reviews."""
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 from quant_research_observatory.app import create_app
 from quant_research_observatory.data import ObservatoryData, project_index
-from quant_research_observatory.lookahead import AER_AUDIT_PATH, aer_comparison_digest, annotate_snapshot, classify_strategy
+from quant_research_observatory.lookahead import AER_AUDIT_PATH, FIRE_AUDIT_PATH, comparison_digest, annotate_snapshot, classify_strategy
 from test_observatory_app import service
 from test_observatory_data import write_ref
 
@@ -13,22 +14,32 @@ from test_observatory_data import write_ref
 WORKSPACE = Path(__file__).resolve().parents[1]
 
 
-def test_aer_certificate_is_bound_to_current_owned_comparisons(tmp_path):
+@pytest.mark.parametrize(('lane', 'path'), [
+    ('adaptive_etf_rotation', AER_AUDIT_PATH), ('bank_fire_cashflow', FIRE_AUDIT_PATH),
+])
+def test_certificate_is_bound_to_current_owned_comparisons(tmp_path, lane, path):
     import json
 
-    strategy = dict(lane='adaptive_etf_rotation', id='a1', item_id='AER228-05', research_scope='quant_research')
+    strategy = dict(lane=lane, id='a1', item_id='AER228-05', research_scope='quant_research')
     normal = dict(comparison_id='normal', record_key='task', research_scope='quant_research',
                   result_ref={'sha256': 'a' * 64}, qualification={'formation_authenticated': True})
     blocked = dict(normal, comparison_id='blocked', status='blocked', result_ref={'sha256': 'b' * 64})
     unrelated = dict(normal, research_scope='historical_reference', result_ref={'sha256': 'c' * 64})
     certificate = dict(usable=None, status='audit_limited', badge='证据受限',
                        findings=[dict(label='选择偏差', reason='历史窗口已暴露')])
-    path = tmp_path / AER_AUDIT_PATH
+    path = tmp_path / path
     path.parent.mkdir(parents=True)
+    withdrawn = ['blocked'] if lane == 'bank_fire_cashflow' else []
     path.write_text(json.dumps({'strategies': {'a1': {
-        'comparison_digest': aer_comparison_digest([normal, blocked]), 'verdict': certificate}}}), encoding='utf-8')
+        'comparison_digest': comparison_digest([normal, blocked], withdrawn=withdrawn),
+        'withdrawn_comparisons': withdrawn, 'verdict': certificate}}}), encoding='utf-8')
     assert classify_strategy(strategy, [blocked, unrelated, normal], workspace=tmp_path) == certificate
     assert classify_strategy(strategy, [dict(blocked, status='failed'), normal], workspace=tmp_path) == certificate
+    if withdrawn:
+        # FIRE47 has a completed central delivery pointing to a blocked withdrawal notice.
+        assert classify_strategy(strategy, [normal, dict(blocked, status='completed')], workspace=tmp_path) == certificate
+        changed_notice = dict(blocked, result_ref={'sha256': 'e' * 64})
+        assert classify_strategy(strategy, [normal, changed_notice], workspace=tmp_path)['status'] == 'audit_pending'
     replaced = dict(normal, result_ref={'sha256': 'd' * 64})
     for comparisons in ([replaced, blocked], [normal], []):
         verdict = classify_strategy(strategy, comparisons, workspace=tmp_path)

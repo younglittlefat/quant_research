@@ -398,6 +398,7 @@ function sourceDetails(data) {
     ['来源版本', data?.source_revision || state.overview?.source_revision],
     ['来源说明', source.note || source.description],
     ['AER 逐策略审计', data?.lane?.id === 'adaptive_etf_rotation' ? 'reports/aer-bias-audit-20261209/certificates.json' : null],
+    ['FIRE 逐策略审计', data?.lane?.id === 'bank_fire_cashflow' ? 'reports/fire-bias-audit-20261210/certificates.json' : null],
   ];
   return `<details class="source-details"><summary>数据来源、统计口径与前视审计出处</summary>${rows.filter(([, value]) => value).map(([label, value]) => `<p>${label}：<code>${esc(value)}</code></p>`).join('')}<p>前视偏差判定严格基于仓库官方审计报告与勘误清单（<code>reports/spiral-full-reaudit-20261208/errata.json</code>、<code>reports/live-deployed-strategies-audit-20261208/errata.json</code>、<code>reports/lookahead-audit-20261207/README.md</code>）及签名回执限制字段，不修改任何历史账户或研究账本。</p><p>默认范围为有本工程任务流程与冻结比较登记证据的策略；不同 lane 的资金、窗口与研究合同可能不同，不生成跨 lane 收益排名。统计缺失显示「—」，不填零。</p>${state.scope === 'historical_reference' ? `<p>旧库运行登记（run，非策略数）：${overviewLanes().map(lane => `${esc(laneName(lane))} ${number(lane.legacy?.registered_runs)}`).join('；')}。</p>` : ''}</details>`;
 }
@@ -1106,8 +1107,9 @@ function comparisonRows(data) {
 
 function lookaheadBannerHTML(la) {
   if (!la || !la.badge) return '';
+  const findingStatus = { fail: '已确认偏差', limited: '证据受限', pass: '通过' };
   const findings = list(la.findings).map(f =>
-    `<p><strong>${esc(f.label)}</strong> · ${esc(f.reason)}</p>`
+    `<p><strong>${esc(f.label)}</strong>${findingStatus[f.status] ? ' · ' + findingStatus[f.status] : ''} · ${esc(f.reason)}</p>`
   ).join('');
   const example = la.example ? `<details class="source-details"><summary>复核订单所用的中央引用</summary>
     <p>比较编号 <code>${esc(la.example.comparison_id)}</code></p>

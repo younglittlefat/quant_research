@@ -4,6 +4,8 @@
 
 **2026-12-10 AER 核验。** 自适应 ETF 轮动看板的 248 个策略均在当前历史普通账上复现开盘定量前视。网站逐项展示时点、历史选池与选择偏差结论，连续账勘误绑定原结果摘要。[逐策略核验、验收与证据取回](aer-bias-audit-20261209.md)
 
+**2026-12-10 FIRE 现金流核验。** 已核对看板全部 212 个策略。209 个历史候选的普通账确认开盘定量前视，3 个策略仅有阻断记录。网站逐策略列出执行时点、信号形成与选择偏差结论。[逐项核验及归档](fire-bias-audit-20261210.md)
+
 - **文档地位**：本仓库长期有效的通用研究与工程治理需求（与[独立回测服务要求](independent-backtest-service-requirements.md)、[默认压力测试需求](backtest-stress-reference.md)、[每日交易策略点名规则](live-strategy-nomination.md)同级管理，由 Git 保存变更历史）。
 - **生效与修订日期**：2026-12-07（经用户拍板确认两项顶层规则：点名规则 **A + C**、评价窗口 **方案 1**）。
 - **适用范围**：**全部 6 条已注册 lane**（[adapters.py:163-170](../../src/quant_research/lanes/adapters.py#L163-L170)：`trend_following`、`a_share_dividend_income`、`bank_fire_cashflow`、`adaptive_etf_rotation`、`equity_market_neutral`、`financial_sector_tactical_allocation`）、**后续所有新注册 lane / 新研究**，以及默认 Rust 通用订单服务与历史 Python 回放路径。

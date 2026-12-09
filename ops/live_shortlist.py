@@ -31,7 +31,8 @@ ROOT = Path(__file__).resolve().parents[1]
 SPIRAL_ERRATA = ROOT / 'reports/spiral-full-reaudit-20261208/errata.json'
 LIVE_AUDIT_ERRATA = ROOT / 'reports/live-deployed-strategies-audit-20261208/errata.json'
 AER_CERTIFICATES = ROOT / 'reports/aer-bias-audit-20261209/certificates.json'
-ERRATA_FILES = (SPIRAL_ERRATA, LIVE_AUDIT_ERRATA, AER_CERTIFICATES)
+FIRE_CERTIFICATES = ROOT / 'reports/fire-bias-audit-20261210/certificates.json'
+ERRATA_FILES = (SPIRAL_ERRATA, LIVE_AUDIT_ERRATA, AER_CERTIFICATES, FIRE_CERTIFICATES)
 
 
 def load_errata(paths=ERRATA_FILES):
@@ -39,7 +40,7 @@ def load_errata(paths=ERRATA_FILES):
     for path in paths:
         if path.is_file():
             doc = json.loads(path.read_bytes())
-            entries.extend(doc['nomination_errata'] if path == AER_CERTIFICATES else doc['entries'])
+            entries.extend(doc['nomination_errata'] if path in (AER_CERTIFICATES, FIRE_CERTIFICATES) else doc['entries'])
     return entries
 
 

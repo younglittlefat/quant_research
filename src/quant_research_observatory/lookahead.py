@@ -17,6 +17,8 @@ SPIRAL_ERRATA_PATH = Path('reports/spiral-full-reaudit-20261208/errata.json')
 SPIRAL_SUMMARY_PATH = Path('reports/spiral-full-reaudit-20261208/summary.json')
 LIVE_AUDIT_ERRATA_PATH = Path('reports/live-deployed-strategies-audit-20261208/errata.json')
 AER_AUDIT_PATH = Path('reports/aer-bias-audit-20261209/certificates.json')
+FIRE_AUDIT_PATH = Path('reports/fire-bias-audit-20261210/certificates.json')
+CERTIFICATE_PATHS = {'adaptive_etf_rotation': AER_AUDIT_PATH, 'bank_fire_cashflow': FIRE_AUDIT_PATH}
 
 # Confirmed hindsight-patching lineage documented in:
 # - reports/lookahead-audit-20261207/README.md
@@ -143,14 +145,16 @@ def load_audit_index(workspace_str: str):
         'errata_by_sha': errata_by_sha,
         'errata_by_key': errata_by_key,
         'trend_reaudit': trend_reaudit,
-        'aer_certificates': (_read_json_safe(root / AER_AUDIT_PATH) or {}).get('strategies', {}),
+        'certificates': {lane: (_read_json_safe(root / path) or {}).get('strategies', {})
+                         for lane, path in CERTIFICATE_PATHS.items()},
     }
 
 
-def aer_comparison_digest(comparisons):
+def comparison_digest(comparisons, *, withdrawn=()):
     """Bind an audit to the owned comparisons, including blocked deliveries."""
     bindings = sorted([
-        row.get('record_key'), row.get('comparison_id'), row.get('status') == 'completed',
+        row.get('record_key'), row.get('comparison_id'),
+        row.get('status') == 'completed' and row.get('comparison_id') not in withdrawn,
         row.get('provider_id'), row.get('plan_hash'), (row.get('plan_ref') or {}).get('sha256'),
         (row.get('workload_ref') or {}).get('sha256'), row.get('candidate_role'), row.get('base_role'),
         # The frozen plan binds capital. Metric hydration may clear initial_cash
@@ -162,9 +166,14 @@ def aer_comparison_digest(comparisons):
     return hashlib.sha256(json.dumps(bindings, separators=(',', ':')).encode()).hexdigest()
 
 
-def _aer_verdict(strategy, comparisons, index):
-    row = index['aer_certificates'].get(strategy['id'])
-    if row and comparisons and row['comparison_digest'] == aer_comparison_digest(comparisons):
+# The frozen AER audit imports the original name when replayed from NAS.
+aer_comparison_digest = comparison_digest
+
+
+def _certificate_verdict(strategy, comparisons, certificates):
+    row = certificates.get(strategy['id'])
+    if row and comparisons and row['comparison_digest'] == comparison_digest(
+            comparisons, withdrawn=row.get('withdrawn_comparisons', ())):
         return row['verdict'].copy()
     reason = '当前比较或结果版本尚未取得对应审计记录。'
     return dict(usable=None, status='audit_pending', severity='warning', badge='待审 · 当前版本',
@@ -199,13 +208,13 @@ def classify_strategy(strategy, comparisons=(), *, workspace=None):
     index = load_audit_index(root)
     lane = strategy.get('lane')
     ts_codes, ds_codes = _extract_codes(strategy, comparisons)
-    aer = None
-    if lane == 'adaptive_etf_rotation' and strategy.get('research_scope') == 'quant_research':
+    audit = None
+    if lane in CERTIFICATE_PATHS and strategy.get('research_scope') == 'quant_research':
         owned = [c for c in comparisons if c.get('research_scope') == 'quant_research']
-        aer = _aer_verdict(strategy, owned, index)
+        audit = _certificate_verdict(strategy, owned, index['certificates'][lane])
         comparisons = owned
-        if aer['status'] == 'unusable_hard_lookahead':
-            return aer
+        if audit['status'] == 'unusable_hard_lookahead':
+            return audit
 
     # 1. Hard lookahead errata match (SHA first, then exact item/role/alias).
     matched_erratum = None
@@ -214,7 +223,7 @@ def classify_strategy(strategy, comparisons=(), *, workspace=None):
         if sha and (lane, sha) in index['errata_by_sha']:
             matched_erratum = index['errata_by_sha'][(lane, sha)]
             break
-    if matched_erratum is None and aer is None:
+    if matched_erratum is None and audit is None:
         candidate_keys = [
             strategy.get('item_id'),
             strategy.get('id'),
@@ -255,7 +264,7 @@ def classify_strategy(strategy, comparisons=(), *, workspace=None):
         short_reason = short_base + (f'（{"，".join(codes[1:3])}）' if len(codes) > 1 else '')
         detail = detail_base.rstrip('。') + (('；' + '，'.join(extra_parts)) if extra_parts else '') + '。'
         detail += ' 该策略回测结果不可用，禁止作为实盘点名或采用依据。'
-        return {**(aer or {}),
+        return {**(audit or {}),
             'usable': False,
             'status': 'unusable_hard_lookahead',
             'severity': 'critical',
@@ -273,7 +282,7 @@ def classify_strategy(strategy, comparisons=(), *, workspace=None):
         finding = limits.get('opening_full_session_bar_lookahead')
         if isinstance(finding, dict) and finding.get('status') == 'confirmed':
             short_base, detail_base = HARD_STATUS_LABELS['opening_full_session_bar_lookahead']
-            return {**(aer or {}),
+            return {**(audit or {}),
                 'usable': False,
                 'status': 'unusable_hard_lookahead',
                 'severity': 'critical',
@@ -284,8 +293,8 @@ def classify_strategy(strategy, comparisons=(), *, workspace=None):
                 'evidence_report': 'docs/research-framework/anti-lookahead-governance-requirements.md',
             }
 
-    if aer is not None:
-        return aer
+    if audit is not None:
+        return audit
 
     # 3. Trend R63-R88 spiral audit (hindsight patching + fixed survivor universe + exposed window)
     if lane == 'trend_following' and ts_codes:
