@@ -80,7 +80,8 @@ def _stock_pair_row(line, role, controls):
         pair = f'{role} / {role.rsplit("-", 1)[1]}C'
         if label in (f'**{pair}**', f'`{pair}`'):
             return controls == [role+'C']
-    return label == f'{role} / {role}C' and controls == [role+'C']
+    full_pair = f'{role} / {role}C'
+    return label in (full_pair, f'`{full_pair}`') and controls == [role+'C']
 
 
 def declared_cohorts(task, standard, workspace):
