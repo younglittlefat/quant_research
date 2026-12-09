@@ -19,6 +19,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from .benchmarks import BenchmarkStore, CATALOG, METHOD
+from .cache import ProjectionDiskCache
 from .data import ObservatoryData, LANE_NAMES, metrics, now
 from .live import fetch_live, fetch_live_daily
 from .lookahead import annotate_snapshot
@@ -54,9 +55,17 @@ HISTORICAL_LIMITATION_LABELS = {
 
 
 class DashboardService:
-    def __init__(self, workspace=None, reader=None, benchmarks=None, live_loader=None, live_daily_loader=None, refresh_seconds=300):
+    def __init__(self, workspace=None, reader=None, benchmarks=None, live_loader=None, live_daily_loader=None, refresh_seconds=600, cache_path=None):
         self.workspace = Path(workspace or Path(__file__).resolve().parents[2])
-        self.reader = reader or ObservatoryData(cache_frozen_reads=True)
+        if cache_path is not None:
+            self.disk_cache = ProjectionDiskCache(cache_path)
+        elif reader is None:
+            self.disk_cache = ProjectionDiskCache()
+        else:
+            self.disk_cache = None
+        self.reader = reader or ObservatoryData(cache_frozen_reads=True, disk_cache=self.disk_cache)
+        if self.disk_cache is not None and hasattr(self.reader, 'disk_cache') and self.reader.disk_cache is None:
+            self.reader.disk_cache = self.disk_cache
         self.benchmarks = benchmarks or BenchmarkStore(self.reader.store)
         self.live_loader = live_loader or (lambda: fetch_live(self.reader.store))
         self.live_daily_loader = live_daily_loader or (lambda: fetch_live_daily(self.reader.store, workspace=self.workspace))
@@ -75,12 +84,33 @@ class DashboardService:
         self._live_daily_at = 0.0
         self._error = None
         self._last_refresh = None
+        self._force_refresh = False
         self._index_token = None
         self._full_index_at = 0.
         self._instance = uuid.uuid4().hex
         self._view_version = 0
         self.refresh_seconds = refresh_seconds
         self._stop = threading.Event()
+        self._warm_from_disk_cache()
+
+    def _warm_from_disk_cache(self):
+        """Restore the last hydrated snapshot from local SQLite for instant cold-start."""
+        if self.disk_cache is None:
+            return
+        try:
+            cached = self.disk_cache.load_snapshot('latest')
+        except Exception:
+            LOG.exception('Failed to load cached snapshot from disk')
+            return
+        if not cached or not isinstance(cached.get('snapshot'), dict):
+            return
+        snap = cached['snapshot']
+        self._snapshot = snap
+        self._index_token = cached.get('index_token')
+        self._full_index_at = time.monotonic()
+        if (snap.get('source') or {}).get('metric_status') in ('continuous_loaded', 'all_loaded'):
+            self._loaded.update((name, 'continuous') for name in LANE_NAMES)
+        LOG.info('Restored observatory snapshot from disk cache: rev=%s', snap.get('source_revision'))
 
     def start(self):
         self.refresh()
@@ -94,29 +124,59 @@ class DashboardService:
     def close(self):
         self._stop.set()
         self._worker.shutdown(wait=False, cancel_futures=True)
+        if self.disk_cache is not None:
+            self.disk_cache.close()
 
-    def refresh(self):
+    def refresh(self, force=False):
         with self._lock:
-            now = time.monotonic()
-            if 'refresh' in self._pending or (self._last_refresh is not None and now - self._last_refresh < 15):
+            now_ts = time.monotonic()
+            if 'refresh' in self._pending or (not force and self._last_refresh is not None and now_ts - self._last_refresh < 15):
                 return False
+            if force and self._last_refresh is not None and now_ts - self._last_refresh < 15:
+                return False
+            self._force_refresh = bool(force)
             self._pending.add('refresh')
             try:
                 self._worker.submit(self._refresh)
             except RuntimeError:
                 self._pending.discard('refresh')
+                self._force_refresh = False
                 raise
-            self._last_refresh = now
+            self._last_refresh = now_ts
         return True
 
     def _refresh(self):
         try:
+            with self._lock:
+                force = self._force_refresh
+                self._force_refresh = False
             token = self.reader.revision_token() if hasattr(self.reader, 'revision_token') else None
             with self._lock:
                 reuse_index = (self._snapshot is not None and token is not None
                                and token == self._index_token
+                               and not force
                                and time.monotonic() - self._full_index_at < 3600)
                 previous = self._snapshot
+                continuous_ready = {(name, 'continuous') for name in LANE_NAMES} <= self._loaded
+                prior_errors = bool(
+                    self._error
+                    or (previous and (previous.get('source') or {}).get('errors'))
+                    or any(r.get('metrics_error') for r in (previous or {}).get('comparisons', []))
+                )
+            if reuse_index and continuous_ready and not prior_errors:
+                # Fast path: MySQL revision_token unchanged and continuous metrics already loaded.
+                # Refresh live status & timestamp only — never clear `_loaded` or re-hydrate.
+                live = self.live_loader()
+                with self._lock:
+                    if self._snapshot is not None:
+                        self._snapshot = {
+                            **self._snapshot,
+                            'source': {**self._snapshot['source'], 'checked_at': now()},
+                        }
+                    self._live = live
+                    self._live_daily_cache = None
+                    self._live_daily_at = 0.0
+                return
             if reuse_index:
                 fresh = {**previous, 'generated_at': now()}
             else:
@@ -132,11 +192,11 @@ class DashboardService:
                                    'checked_at': now()}}
                 else:
                     self._snapshot = fresh
-                # Immutable identities can survive a temporary NAS outage.
-                # A refresh must retry unavailable results even without new heads.
-                self._loaded.clear()
-                self._detail_cache.clear()
-                self._scope_views.clear()
+                # Clear loaded/detail caches when source changed, prior errors existed, or explicit force refresh.
+                if not same or force or prior_errors or not continuous_ready:
+                    self._loaded.clear()
+                    self._detail_cache.clear()
+                    self._scope_views.clear()
                 self._live_daily_cache = None
                 self._live_daily_at = 0.0
                 self._index_token = token
@@ -190,6 +250,11 @@ class DashboardService:
                     return
                 snapshot = deepcopy(self._snapshot)
             self.reader.hydrate_metrics(snapshot, lane=lane, cohort=cohort)
+            # Phase 1 publish: expose strategy metrics immediately before slower market calendar projections
+            with self._lock:
+                self._snapshot = deepcopy(snapshot)
+                self._scope_views.clear()
+                self._view_version += 1
             market_rows = [
                 row for row in snapshot['comparisons']
                 if (lane is None or row['lane'] == lane) and row['cohort'] == cohort and row.get('metrics_available')
@@ -204,6 +269,12 @@ class DashboardService:
                 self._scope_views.clear()
                 self._loaded.update(keys)
                 self._view_version += 1
+                token_to_save = self._index_token
+            if lane is None and cohort == 'continuous' and self.disk_cache is not None:
+                try:
+                    self.disk_cache.save_snapshot(snapshot, index_token=token_to_save, slot='latest')
+                except Exception:
+                    LOG.exception('Failed to persist hydrated snapshot to disk cache')
         except Exception:
             LOG.exception('Period projection failed: %s %s', lane, cohort)
         finally:
@@ -262,6 +333,15 @@ class DashboardService:
             if key in self._market_cache:
                 self._market_cache.move_to_end(key)
                 return self._market_cache[key]
+        disk_key = f"mkt:{key[0]}:{key[1]}:{key[2]}:{key[3]}:{key[4]}"
+        if self.disk_cache is not None:
+            cached = self.disk_cache.get_market(disk_key)
+            if cached:
+                with self._lock:
+                    self._market_cache[key] = cached
+                    while len(self._market_cache) > 2048:
+                        self._market_cache.popitem(last=False)
+                return cached
         try:
             descriptor = self.reader._account_ref(row, account)
             if descriptor and descriptor.get('reserves_nav'):
@@ -279,6 +359,11 @@ class DashboardService:
         except Exception:
             # Missing evidence stays missing and is retried on explicit refresh.
             return []
+        if self.disk_cache is not None and result:
+            try:
+                self.disk_cache.put_market(disk_key, result)
+            except Exception:
+                pass
         with self._lock:
             self._market_cache[key] = result
             while len(self._market_cache) > 2048:
@@ -309,7 +394,7 @@ class DashboardService:
     def live_daily(self, force=False):
         now_ts = time.monotonic()
         with self._lock:
-            if not force and self._live_daily_cache is not None and (now_ts - self._live_daily_at) < 30.0:
+            if not force and self._live_daily_cache is not None and (now_ts - self._live_daily_at) < 60.0:
                 return deepcopy(self._live_daily_cache)
         data = self.live_daily_loader()
         with self._lock:
@@ -515,5 +600,5 @@ def create_app(service=None, *, start=True):
         origin = request.headers.get('origin')
         if origin and origin.rstrip('/') != str(request.base_url).rstrip('/'):
             raise HTTPException(403, '只接受同源刷新')
-        return {'scheduled': service.refresh(), 'refreshing': True}
+        return {'scheduled': service.refresh(force=True), 'refreshing': True}
     return app

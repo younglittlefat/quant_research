@@ -75,7 +75,7 @@ _MOVED_ARCHIVE_ROOT = Path('//FNOS/quant/backtesting_archive')
 
 
 class ObservatoryData:
-    def __init__(self, store=None, *, replacement_release_root=None, cache_frozen_reads=False):
+    def __init__(self, store=None, *, replacement_release_root=None, cache_frozen_reads=False, disk_cache=None):
         if store is None:
             archive = Path(os.environ.get('BT_ARCHIVE_ROOT', ''))
             store = CentralStore(archive_root=_MOVED_ARCHIVE_ROOT if archive == _OLD_ARCHIVE_ROOT else None)
@@ -84,6 +84,7 @@ class ObservatoryData:
         from quant_research.adapters.readback import FrozenReadback
         self.readback = (FrozenReadback(self.resolve_ref, original_path=self.original_path)
                          if cache_frozen_reads else None)
+        self.disk_cache = disk_cache
         self._result_cache = {}
         self._scope_cache = {}
         self.query_cost = {'queries': 0, 'rows': 0, 'seconds': 0., 'projected_bytes': 0}
@@ -742,9 +743,29 @@ class ObservatoryData:
         self._result_cache[cache_key] = out
         return out
 
+    def _disk_result_key(self, row):
+        """Content-addressed cache key for immutable result projections."""
+        if 'current_service_result' in row:
+            return None
+        res_ref = row.get('result_ref')
+        res_sha = res_ref.get('sha256') if isinstance(res_ref, dict) else None
+        if not res_sha or len(res_sha) != 64:
+            return None
+        base_role = row.get('base_role')
+        base_key = ','.join(str(x) for x in base_role) if isinstance(base_role, list) else str(base_role or '')
+        if row.get('dividend_delivery'):
+            vr_ref = row.get('dividend_verified_report_ref')
+            vr_sha = vr_ref.get('sha256') if isinstance(vr_ref, dict) else ''
+            le_ref = row.get('dividend_ledger_evidence_ref')
+            le_sha = le_ref.get('sha256') if isinstance(le_ref, dict) else ''
+            return f"div:{res_sha}:{vr_sha}:{le_sha}:{row.get('dividend_candidate','')}:{row.get('dividend_cohort_key','')}:{base_key}"
+        rev_ref = row.get('economic_review_ref')
+        rev_sha = rev_ref.get('sha256') if isinstance(rev_ref, dict) else ''
+        return f"res:{res_sha}:{rev_sha}:{row.get('cohort','')}:{base_key}:{row.get('lane','')}"
+
     def hydrate_metrics(self, snapshot, *, continuous_only=True, progress=None, lane=None, cohort=None):
         started = time.perf_counter()
-        loaded = failed = 0
+        loaded = failed = disk_hits = disk_misses = 0
         targets = [
             row for row in snapshot['comparisons']
             if (not lane or row['lane'] == lane)
@@ -752,28 +773,64 @@ class ObservatoryData:
             and (cohort or not continuous_only or row['cohort'] == 'continuous')
             and (row.get('result_ref') or 'current_service_result' in row)
         ]
-        if self.readback is not None and targets:
+        # 1. Batch-read immutable projections from local disk cache first
+        row_disk_keys = {id(row): self._disk_result_key(row) for row in targets}
+        cached_by_key = {}
+        if self.disk_cache is not None and targets:
+            cached_by_key = self.disk_cache.get_results(row_disk_keys.values())
+
+        miss_targets = [
+            row for row in targets
+            if not (row_disk_keys[id(row)] and row_disk_keys[id(row)] in cached_by_key)
+        ]
+        if self.readback is not None and miss_targets:
             from quant_research.adapters.readback import prefetch_refs
             refs = []
-            for row in targets:
+            for row in miss_targets:
                 for key in ('result_ref', 'economic_review_ref', 'dividend_verified_report_ref'):
                     ref = row.get(key)
                     if isinstance(ref, dict) and ref.get('sha256'):
                         refs.append(ref)
             if refs:
                 prefetch_refs(self.readback.warm_json, refs, max_workers=8)
+
+        new_cache_entries = {}
         for row in targets:
-            try:
-                row.update(self._result_projection(row))
+            dkey = row_disk_keys[id(row)]
+            if dkey and dkey in cached_by_key:
+                row.update(cached_by_key[dkey])
                 row['comparison_group'] = comparable_group(row)
                 loaded += 1
+                disk_hits += 1
+                if progress: progress(loaded, failed)
+                continue
+            try:
+                proj = self._result_projection(row)
+                row.update(proj)
+                row['comparison_group'] = comparable_group(row)
+                loaded += 1
+                disk_misses += 1
+                if dkey and self.disk_cache is not None and (proj.get('metrics_available') or proj.get('status') == 'blocked'):
+                    new_cache_entries[dkey] = proj
             except Exception as exc:
                 row['metrics_error'] = str(exc)
                 failed += 1
+                disk_misses += 1
             if progress: progress(loaded, failed)
+
+        if self.disk_cache is not None and new_cache_entries:
+            try:
+                self.disk_cache.put_results(new_cache_entries)
+            except Exception:
+                pass
+
         summarize(snapshot)
-        snapshot['source'].update({'metric_status': 'partial_loaded' if lane or cohort else ('continuous_loaded' if continuous_only else 'all_loaded'),
-            'metrics_loaded': loaded, 'metrics_failed': failed, 'metrics_wall_seconds': time.perf_counter() - started})
+        snapshot['source'].update({
+            'metric_status': 'partial_loaded' if lane or cohort else ('continuous_loaded' if continuous_only else 'all_loaded'),
+            'metrics_loaded': loaded, 'metrics_failed': failed,
+            'disk_cache_hits': disk_hits, 'disk_cache_misses': disk_misses,
+            'metrics_wall_seconds': time.perf_counter() - started,
+        })
         return snapshot
 
     def _account_ref(self, row, account):
