@@ -1,0 +1,53 @@
+# Changelog — `multi-agent-spiral-research`
+
+All notable evolutions to the 1-Root + Multi-Agent Spiral Research methodology, audit checklists, efficiency rules, and prompt templates are recorded here. Each entry ties directly to real empirical incidents or breakthroughs observed in production rounds.
+
+---
+
+## [1.0.1] — 2026-12-09
+
+- **R102 Live Proof of 6 GiB Floor + Tier A Under Full 15-Supplement Load (`research-719aa7013ca248c19aeab476eb9ef2aa`)**:
+  - Verified that lowering the workstation RAM reserve redline to `6.00 GiB` (`46456f7f6`) unlocked `4` governed workers while keeping minimum available RAM at `11.30 GiB` and peak RSS at `1.54 GiB`.
+  - All 5/5 candidates triggered W2 + LOO (**15 supplements = 90 accounts**, +25% heavier than R99's 72 accounts), pooled into **1 Rust job** (`327.69 s`), setting a new Main-Board record of **`25.48 min`** total central wallclock (`-61.0%` vs R99's `65.35 min`; machine `10.71 min`, `A3` 45-review/delivery `72.84 s`).
+  - Verified that restoring common `lookback=60` produced **135/135** exact cross-round promoted-control ledger matches across all 9 cohorts × 3 scenarios.
+
+---
+
+## [1.0.0] — 2026-12-09
+
+Initial codified release distilled from **14 consecutive live spiral rounds (`R89` → `R102`)** across ETF and Main-Board A-share stock lanes (`trend_following`), including 3 major cross-lane wallclock optimization cycles (`M1–M5`, `O1–O4`, `S1–S4`, and `Tier A`).
+
+### Methodology & Role Architecture
+- Established the **1 Root (Dispatcher & Auditor) + N Specialists** topology:
+  - **Root** owns hypothesis continuity, Gate-1/Gate-2 sign-off, independent ledger verification, docs, milestone Git commits (`ops/verify_gate.ps1`), and worktree lifecycle.
+  - **Gate-1 Proposer** operates strictly read-only in `isolation: "worktree"` (supports cost-effective high-reasoning models such as `gpt-6.2-sol xhigh` under mandatory Root cross-verification).
+  - **Gate-2 Executor** operates as the **single production write owner** in `isolation: "shared"` (zero concurrent writers, no self-commit, no unapproved `precommitment.py`).
+- Enforced **immediate worktree & branch deletion** (`git worktree remove --force` + `git branch -D`) upon merging or cancelling any proposer/auditor worktree so `git worktree list` stays clean.
+
+### Real Gate-1 & Gate-2 Audit Defenses Codified
+- **Cross-axis W2 leakage prevention (from R98)**: Mandatory verification that every W2 neighbor varies strictly ONE numeric parameter with all other parameters and controls frozen.
+- **W2 peer-control function-identity collision guard (from R100)**: Mandatory **10 distinct registered selector function names** per 5-pair round because `dynamic_stock_round.py` applies W2 overrides to any peer matching the candidate's function identity.
+- **1-ULP floating-point tie-split defense (from R98 `TS98-03`)**: Exact integral/rational rank tie handling + hash-verified append-chain in `formed_service_delivery.py` preserving original frozen attempts.
+- **Markdown vs JSON consistency & carry-forward audit (from R101–R102)**:
+  - Programmatic verification of all `passive_references` rows in `proposal.md` against `feature-audit.json` (caught a 57-char hand-copied SHA truncation in R102 line 93 before funding).
+  - Mandatory `C5` carry-forward check against prior round's final `diagnostics.json` (caught `353` vs `360` typo in R101 line 102).
+  - Mandatory `lookback` warmup alignment check when claiming cross-round promoted control ledger equality (caught 1-seat `2015-04-07` warmup drift between `lookback=80` and `lookback=60` in R101).
+- **Parser compatibility for pair labels (from R98–R100)**: `formed_service_delivery.py` accepts both abbreviated (`` `TSxx-01 / 01C` ``) and full (`` `TSxx-01 / TSxx-01C` ``) backtick pair formats while rejecting mismatched controls.
+
+### Efficiency & Cross-Lane Speedup Protocol Codified
+- Codified the **mandatory per-round 10× wallclock check** after every round closeout, prioritizing **cross-lane reusable public layers** (`continuity/`, `signal_runtime/`, `ops/backtest_service/`) over single-lane scripts.
+- Embedded empirical benchmarks & payback rules:
+  - ETF `M1–M5` (`13.49×`, 3,288 tables exact) + `O1–O4` (`2.17×`, 3,024 tables exact);
+  - Stock `S1–S4` (`6.15×` end-to-end / `14.02×` client, 2,160 tables exact);
+  - `Tier A` zero-breakage speedup (`A1` pooled supplements `6.97×` / 576 tables exact + `A2` single-pass identity observer + `A3` cross-lane atomic 45-review/delivery batch; live production round wallclock dropped `65.35 min → 27.16 min`, `-58.4%`, with **0** `program_identity()` breakage and **108/108** native O2 passive reuse).
+- Codified the **4 proactive cross-pool scale-gate checks** (single-cohort extrapolation, real-scale memory/scan-count counterexamples, pre-batch `batch-freeze` O2 check, and new-driver optimization parity checklist).
+- Updated workstation RAM reserve redline from `8.00 GiB` → **`6.00 GiB`** (`main@46456f7f6`) with strict non-interference toward external user processes (from R102 host RAM contention incident).
+- Added Windows PowerShell 5.1 (`;` + `$LASTEXITCODE`) and `BT_ARCHIVE_ROOT = '\\FNOS\quant\backtesting_archive'` environment guardrails, plus context/KV-cache hygiene rules.
+
+---
+
+## How to Evolve This Skill (Append Rule)
+- Every time a new failure mode is caught twice, a new cross-lane speedup is verified, or a Gate-1/Gate-2 rule changes:
+  1. Harden the underlying `src/` / `ops/` / `tests/` code first (permanent mechanism, not one-off scripts);
+  2. Update the relevant section in `SKILL.md` or `references/*.md`;
+  3. Prepend a new semantic version entry (`[1.0.x]` for checklist/template refinements, `[1.x.0]` for new phases/roles/protocols) to this `CHANGELOG.md` citing the round/commit SHA and root cause.
