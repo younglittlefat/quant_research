@@ -35,7 +35,7 @@
 
 | 约束项 | 硬规则（与 Rust `Config::default()` 一致） | 目的 |
 | --- | --- | --- |
-| **物理内存预留** | `reserve = max(25% × total_ram, min(8 GiB, 50% × total_ram))`（本机固定至少留出 **8 GiB** 可用 RAM） | 杜绝系统换页与交互应用卡顿 |
+| **物理内存预留** | `reserve = max(total_ram // 6, min(6 GiB, 50% × total_ram))`（2026-12-09 按用户指令由 8 GiB 下调至本机固定至少留出 **6 GiB** 可用 RAM，`dynamic_stock_orders.dispatch_capacity` 同步按精确字节守住 6 GiB 红线） | 杜绝系统换页与交互应用卡顿，同时为同机常驻观测服务留出合理空间 |
 | **高负载即时退避** | `memory_load_pct ≥ 85%` → 降为 **1 worker**；`cpu_busy_pct ≥ 75%` → 降为 **1 worker**；`cpu_busy_pct ≥ 60%` → 限流 **≤ 2 workers**；遥测不可用 → 退回 **1 worker** | 同机打开其他工作/浏览器/IDE 时自动让路 |
 | **CPU 与进程硬上限** | `cpu_cap = max(1, logical_cpus // 4)`（本机 ≤ 7），且受 `hard_max_workers`（默认 **4**，环境变量 `QR_BACKTEST_MAX_WORKERS` 钳制于 `1..8`）与 `1 + usable_ram // bytes_per_worker` 联合取小 | 任何时刻 CPU 利用率留足 ≥ 75% 余量 |
 | **后台进程优先级** | Windows 工人进程启动时显式调用 `SetPriorityClass(BELOW_NORMAL_PRIORITY_CLASS = 0x00004000)`，并与 `OMP_NUM_THREADS=1 / OPENBLAS_NUM_THREADS=1 / MKL_NUM_THREADS=1` 绑定防隐式多线程爆炸 | 避免 NumPy/BLAS 在多进程内叠加超订占满 28 核 |

@@ -40,7 +40,7 @@ def decide_workers(host, count, bytes_per_worker):
             and 0 <= host.avail_ram_bytes <= host.total_ram_bytes
             and host.cpu_busy_pct is not None and 0 <= host.cpu_busy_pct <= 100
             and 0 <= host.memory_load_pct <= 100):
-        reserve = max(host.total_ram_bytes // 4, min(8 * GIB, host.total_ram_bytes // 2))
+        reserve = max(host.total_ram_bytes // 6, min(6 * GIB, host.total_ram_bytes // 2))
         usable = max(0, host.avail_ram_bytes - reserve)
         if host.memory_load_pct >= 85:
             reason = "high_memory_load"

@@ -148,8 +148,8 @@ def test_p21_program_bit_flip_fails_required_native_reuse(tmp_path, monkeypatch)
 
 
 def test_ram_floor_exact_bytes(tmp_path, monkeypatch):
-    host = governor.HostResources(32*governor.GIB, 9*governor.GIB, 28, 50, 5)
-    for avail, expected in [(9*governor.GIB-1,0),(9*governor.GIB,1),(32*governor.GIB,4)]:
+    host = governor.HostResources(32*governor.GIB, 7*governor.GIB, 28, 50, 5)
+    for avail, expected in [(7*governor.GIB-1,0),(7*governor.GIB,1),(32*governor.GIB,4)]:
         monkeypatch.setattr(governor,"sample_host",lambda: replace(host,avail_ram_bytes=avail))
         assert orders.dispatch_capacity(tmp_path, "test", 8, governor.GIB, 8) == expected
 

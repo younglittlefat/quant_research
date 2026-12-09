@@ -39,13 +39,13 @@ def test_p12_headroom(monkeypatch):
         (replace(idle, cpu_busy_pct=65), 2, "cpu_busy_throttled"),
         (replace(idle, cpu_busy_pct=80), 1, "high_cpu_busy"),
         (replace(idle, memory_load_pct=88), 1, "high_memory_load"),
-        (replace(idle, avail_ram_bytes=7 * governor.GIB), 1, "ram_reserve_clamped"),
+        (replace(idle, avail_ram_bytes=5 * governor.GIB), 1, "ram_reserve_clamped"),
         (None, 1, "telemetry_unavailable_fallback_single"),
     ]:
         result = governor.decide_workers(host, 9, governor.GIB)
         assert (result["workers"], result["reason"]) == (workers, reason)
         if host:
-            assert result["reserve_ram_bytes"] == 8 * governor.GIB
+            assert result["reserve_ram_bytes"] == 6 * governor.GIB
     with ProcessPoolExecutor(1, initializer=governor.background_worker) as pool:
         env, priority, threads = pool.submit(worker_settings).result()
     assert env == ["1"] * 4 and all(n == 1 for n in threads)

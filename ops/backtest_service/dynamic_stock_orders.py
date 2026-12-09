@@ -594,7 +594,7 @@ def dispatch_capacity(root, stage, count, memory, ceiling):
     host = governor.sample_host()
     decision = governor.decide_workers(host, min(count, ceiling, 4), memory)
     available = host.avail_ram_bytes if host else 0
-    reserve = max(8 * governor.GIB, decision["reserve_ram_bytes"])
+    reserve = max(6 * governor.GIB, decision["reserve_ram_bytes"])
     capacity = min(4, ceiling, count, decision["workers"], max(0, available - reserve) // memory)
     with (root / "worker-dispatch.jsonl").open("a", encoding="utf8") as stream:
         print(json.dumps(dict(**decision, stage=stage, capacity=capacity, reserved_bytes=reserve,
