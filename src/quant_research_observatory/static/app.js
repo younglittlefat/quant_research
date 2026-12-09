@@ -1248,7 +1248,7 @@ function renderLiveDaily() {
       <div>
         <p class="eyebrow">LIVE DAILY TRADING · 每日实盘专区</p>
         <h1>每日实盘交易策略</h1>
-        <p class="page-description">仅展示当前每日自动交易的 ${number(strategies.length)} 个实盘策略：左侧为历史回测收益与风险，右侧为实盘以来时间加权（TWR）收益与风险。</p>
+        <p class="page-description">仅展示当前每日自动交易的 ${number(strategies.length)} 个实盘策略：左侧严格采用<strong>去前视修订重测后</strong>的历史回测收益与风险，右侧为实盘以来时间加权（TWR）收益与风险。</p>
       </div>
       <div class="live-heading-actions">
         <a href="#overview" class="button button-quiet">← 返回全部研究全景</a>
@@ -1293,7 +1293,7 @@ function renderLiveDaily() {
           <thead>
             <tr class="live-group-header-row">
               <th scope="colgroup" colspan="1" class="live-th-strategy">每日交易策略</th>
-              <th scope="colgroup" colspan="5" class="live-th-hist">历史回测（收益 · 风险）</th>
+              <th scope="colgroup" colspan="5" class="live-th-hist">去前视修订回测（收益 · 风险）</th>
               <th scope="colgroup" colspan="6" class="live-th-live">实盘以来（TWR 收益 · 风险）</th>
             </tr>
             <tr>
@@ -1333,7 +1333,8 @@ function renderLiveDaily() {
                 </td>
                 <td class="comparison-context-cell live-col-hist-start">
                   <span class="comparison-window">${formatWindowLines(bt.window ? [bt.window] : [])}</span>
-                  ${bt.basis && bt.basis.includes('6股') ? '<span class="live-caveat-tag" title="历史回测为6股等权，实盘为前2股等权">6股口径 ≠ 2股实盘</span>' : `<span class="comparison-capital">${bt.sessions ? `${number(bt.sessions)} 交易日` : '官方审计口径'}</span>`}
+                  <span class="comparison-capital">${bt.sessions ? `${number(bt.sessions)} 交易日` : '去前视修订口径'}</span>
+                  ${bt.caveat ? `<span class="live-caveat-tag" title="${esc(bt.basis || '')}">${esc(bt.caveat)}</span>` : ''}
                 </td>
                 <td class="${btRetTone}">${pct(bt.annual_return)}</td>
                 <td class="${btRetTone}">${pct(bt.total_return)}</td>
@@ -1381,7 +1382,7 @@ function renderLiveDaily() {
     <details class="source-details">
       <summary>数据来源与口径说明</summary>
       <p>${esc(data.evidence || '')}</p>
-      <p>历史回测指标取自 <code>reports/live-deployed-strategies-audit-20261208/summary.json</code>（银行等权取同报告第 2 节 6 股等权获奖回测，并明确标注与 2 股实盘口径差异）。实盘净值按 NAS MySQL <code>daily_signal_portfolio_snapshot</code>（<code>source='ths_portfolio_sync'</code>）逐日收盘权益结合 <code>capital_flows</code> 资金流水计算时间加权净值（TWR）。</p>
+      <p>历史回测指标严格仅取自去前视修订重测账本 <code>reports/live-repaired-ledgers-20261208/summary.json</code>（银行两股真实修订账、FIRE PreOpenV2 修订时钟、Top1 与 AER228 清洗标签+修订时钟、T43 96对开盘守卫复核一致），严禁回退至含前视偏差的旧回测。实盘净值按 NAS MySQL <code>daily_signal_portfolio_snapshot</code>（<code>source='ths_portfolio_sync'</code>）逐日收盘权益结合 <code>capital_flows</code> 资金流水计算时间加权净值（TWR）。</p>
     </details>
   `;
 }
@@ -1427,7 +1428,7 @@ function openLiveDailyStrategy(sid) {
         <h3>历史回测 vs 实盘以来 · 核心指标对比</h3>
         <div class="live-compare-grid">
           <div class="live-compare-card">
-            <p class="live-compare-title">历史回测（${esc(bt.window || '—')}）</p>
+            <p class="live-compare-title">去前视修订回测（${esc(bt.window || '—')}）</p>
             <dl class="live-compare-dl">
               <div><dt>年化收益</dt><dd class="${isNumber(bt.annual_return) && bt.annual_return >= 0 ? 'metric-positive' : ''}">${pct(bt.annual_return)}</dd></div>
               <div><dt>累计收益</dt><dd>${pct(bt.total_return)}</dd></div>

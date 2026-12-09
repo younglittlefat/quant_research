@@ -18,17 +18,7 @@ _LANE_LABELS = {
     'financial_sector_tactical_allocation': '金融板块战术配置',
 }
 
-# Verified 6-stock winner backtest for bank_income_v2_equal_weight (reports/live-deployed-strategies-audit-20261208/README.md)
-_BANK_INCOME_WINNER_BACKTEST = {
-    'window': '2022-01-04 — 2025-12-31',
-    'sessions': None,
-    'annual_return': 0.24401,
-    'total_return': 1.31334,
-    'max_drawdown': -0.12012,
-    'sharpe': None,
-    'basis': '6股同池等权获奖回测（实盘为前2股等权，口径不同）',
-    'source': 'reports/live-deployed-strategies-audit-20261208/README.md',
-}
+_REPAIRED_LEDGER_SOURCE = 'reports/live-repaired-ledgers-20261208/summary.json'
 
 
 def compute_live_twr(rows):
@@ -168,42 +158,114 @@ def compute_live_twr(rows):
     }
 
 
+def _repaired_bt(metrics, *, window, basis, caveat=None):
+    if not isinstance(metrics, dict) or metrics.get('annual_return') is None:
+        return None
+    return {
+        'window': window,
+        'sessions': metrics.get('sessions'),
+        'annual_return': metrics.get('annual_return'),
+        'total_return': metrics.get('total_return'),
+        'max_drawdown': metrics.get('max_drawdown'),
+        'annual_volatility': metrics.get('annual_volatility'),
+        'sharpe': metrics.get('sharpe'),
+        'basis': basis,
+        'caveat': caveat,
+        'debiased_repaired': True,
+        'source': _REPAIRED_LEDGER_SOURCE,
+    }
+
+
 def _load_live_backtest_audit(workspace=None):
+    """Load ONLY debiased/repaired historical backtest ledgers for live daily strategies.
+
+    Strictly reads `reports/live-repaired-ledgers-20261208/summary.json` for backtest
+    return/risk metrics. NEVER falls back to pre-repair lookahead-contaminated metrics
+    from `reports/live-deployed-strategies-audit-20261208/summary.json` (which is read
+    only for audit recommendation/severity metadata, never for backtest performance).
+    """
     root = Path(workspace) if workspace else Path(__file__).resolve().parents[2]
-    path = root / 'reports' / 'live-deployed-strategies-audit-20261208' / 'summary.json'
-    if not path.exists():
-        return {}
-    try:
-        data = json.loads(path.read_text(encoding='utf-8'))
-    except Exception:
-        return {}
-    window_obj = data.get('window') or {}
-    default_window = (
-        f"{window_obj.get('start', '2020-01-02')} — {window_obj.get('end', '2026-09-30')}"
-        if isinstance(window_obj, dict) else '2020-01-02 — 2026-09-30'
-    )
+    audit_path = root / 'reports' / 'live-deployed-strategies-audit-20261208' / 'summary.json'
+    repaired_path = root / 'reports' / 'live-repaired-ledgers-20261208' / 'summary.json'
+
+    audit_data = {}
+    if audit_path.exists():
+        try:
+            audit_data = json.loads(audit_path.read_text(encoding='utf-8'))
+        except Exception:
+            audit_data = {}
+
+    repaired = {}
+    if repaired_path.exists():
+        try:
+            repaired = json.loads(repaired_path.read_text(encoding='utf-8'))
+        except Exception:
+            repaired = {}
+
+    accounts = repaired.get('accounts') or {}
+    etf_cells = repaired.get('etf_repaired_cells') or {}
+    repaired_bt = {}
+
+    # 1. Bank 2-stock repaired ledger (prefer latest 2026-12-07 full span, else 2025-12-31)
+    bank_acc = accounts.get('bank') or {}
+    bank_2026 = ((bank_acc.get('2026-12-07') or {}).get('two_banks') or {}).get('normal')
+    bank_2025 = ((bank_acc.get('2025-12-31') or {}).get('two_banks') or {}).get('normal')
+    bank_m = bank_2026 or bank_2025
+    if isinstance(bank_m, dict):
+        b_win = f"{bank_m.get('start', '2022-01-04')} — {bank_m.get('end', '2026-12-07')}"
+        repaired_bt['bank_income_v2_equal_weight'] = _repaired_bt(
+            bank_m,
+            window=b_win,
+            basis='去前视修订 · 两股真实账（前收折百股、月末净额再平衡）',
+            caveat='缺2019 PIT名册（2022起）',
+        )
+
+    # 2. FIRE I9A3 PreOpenV2 repaired clock (strictly `candidate`, never `archived_clock`)
+    fire_m = (((accounts.get('fire-prevclose') or {}).get('2026-09-30') or {}).get('candidate') or {}).get('normal')
+    if isinstance(fire_m, dict):
+        f_win = f"{fire_m.get('start', '2020-01-02')} — {fire_m.get('end', '2026-09-30')}"
+        repaired_bt['bank_fire_i9a3_exdiv_reentry_margin_veto'] = _repaired_bt(
+            fire_m,
+            window=f_win,
+            basis='去前视修订 · PreOpenV2 前收定股（剔除开盘查全天量）',
+        )
+
+    # 3. ETF Top1 purged labels + repaired clock (strictly `top1_purged_and_clock_fixed`)
+    top1_m = (etf_cells.get('top1_purged_and_clock_fixed') or {}).get('normal')
+    if isinstance(top1_m, dict):
+        repaired_bt['adaptive_etf_rotation_top1'] = _repaired_bt(
+            top1_m,
+            window='2020-01-02 — 2026-09-30',
+            basis='去前视修订 · 逐日截断清洗未到期标签 + 修订开盘时钟',
+        )
+
+    # 4. AER228-05 purged labels + repaired clock (strictly `aer228_purged_and_clock_fixed`)
+    aer_m = (etf_cells.get('aer228_purged_and_clock_fixed') or {}).get('normal')
+    if isinstance(aer_m, dict):
+        repaired_bt['aer228_05_gold_bond'] = _repaired_bt(
+            aer_m,
+            window='2020-01-02 — 2026-09-30',
+            basis='去前视修订 · 逐日截断清洗未到期标签 + 修订开盘时钟',
+        )
+
+    # 5. T43 opening: only include when repaired report explicitly certifies zero-delta paired guard
+    t43_cert = repaired.get('t43_opening')
+    if isinstance(t43_cert, dict) and t43_cert:
+        t43_audit_m = (((audit_data.get('strategies') or {}).get('t43_crossasset_opening') or {})
+                       .get('metrics_and_diagnostics') or {}).get('metrics')
+        if isinstance(t43_audit_m, dict):
+            repaired_bt['t43_crossasset_opening'] = _repaired_bt(
+                t43_audit_m,
+                window='2020-01-02 — 2026-09-30',
+                basis='去前视修订 · 96对开盘守卫账本逐笔复核零差额',
+            )
+
+    all_sids = set((audit_data.get('strategies') or {}).keys()) | set(repaired_bt.keys())
     out = {}
-    for sid, entry in (data.get('strategies') or {}).items():
-        if not isinstance(entry, dict):
-            continue
-        md = (entry.get('metrics_and_diagnostics') or {}).get('metrics')
-        if isinstance(md, dict) and md.get('annual_return') is not None:
-            bt = {
-                'window': default_window,
-                'sessions': md.get('sessions'),
-                'annual_return': md.get('annual_return'),
-                'total_return': md.get('total_return'),
-                'max_drawdown': md.get('max_drawdown'),
-                'sharpe': md.get('sharpe'),
-                'basis': '2020起连续普通账户回测（官方审计原文口径）',
-                'source': 'reports/live-deployed-strategies-audit-20261208/summary.json',
-            }
-        elif sid == 'bank_income_v2_equal_weight':
-            bt = dict(_BANK_INCOME_WINNER_BACKTEST)
-        else:
-            bt = None
+    for sid in all_sids:
+        entry = (audit_data.get('strategies') or {}).get(sid) or {}
         out[sid] = {
-            'backtest': bt,
+            'backtest': repaired_bt.get(sid),
             'recommendation': entry.get('recommendation'),
             'hard_lookahead_severity': entry.get('hard_lookahead_severity'),
             'selection_risk': entry.get('selection_risk'),
@@ -376,7 +438,7 @@ def fetch_live_daily(store=None, service_url='http://127.0.0.1:8000', workspace=
         },
         'strategies': strategies,
         'shadow_strategies': shadow_strategies,
-        'evidence': '实时读取每日信号服务 (/api/daily-signals/strategy-overview) + NAS MySQL 同花顺同步账本逐日快照 (TWR 资金加权) + 2026-12-08 官方实盘防前视审计回测原数。',
+        'evidence': '实时读取每日信号服务 (/api/daily-signals/strategy-overview) + NAS MySQL 同花顺同步账本逐日快照 (TWR 资金加权) + 2026-12-08 去前视修订重测账本 (reports/live-repaired-ledgers-20261208/summary.json)。',
     }
 
 

@@ -218,3 +218,91 @@ def test_api_live_daily_endpoint():
         body = res.json()
         assert body['summary']['active_count'] == 1
         assert body['strategies'][0]['strategy_id'] == 'aer228_05_gold_bond'
+
+
+def test_live_daily_backtest_uses_only_debiased_repaired_ledgers():
+    """Positive check on real workspace: all 5 live strategies must use repaired ledgers."""
+    from quant_research_observatory.live import _load_live_backtest_audit
+
+    audit = _load_live_backtest_audit(WORKSPACE)
+    expected_repaired_total = {
+        'bank_income_v2_equal_weight': 1.880374758487,      # 2-stock repaired (NOT 6-stock 1.31334)
+        'bank_fire_i9a3_exdiv_reentry_margin_veto': 0.8640341240999987,  # PreOpenV2 (NOT old 0.860899)
+        'adaptive_etf_rotation_top1': 0.5783548414000097,   # purged+clock (NOT old 0.570007)
+        'aer228_05_gold_bond': 0.8965751937999973,          # purged+clock (NOT old 0.888388)
+        't43_crossasset_opening': 0.4362329124737514,       # paired guard zero-delta certified
+    }
+    for sid, expected_tot in expected_repaired_total.items():
+        bt = audit[sid]['backtest']
+        assert bt is not None, f'missing repaired backtest for {sid}'
+        assert bt['debiased_repaired'] is True
+        assert bt['source'] == 'reports/live-repaired-ledgers-20261208/summary.json'
+        assert abs(bt['total_return'] - expected_tot) < 1e-6
+
+
+def test_live_daily_counterexample_refuses_pre_repair_lookahead_backtest(tmp_path):
+    """Counterexample regression test: when only pre-repair audit summary exists (no repaired
+    ledgers), `_load_live_backtest_audit` MUST return backtest=None rather than leaking
+    lookahead-contaminated pre-repair numbers or 6-stock proxy metrics.
+    """
+    import json
+    from quant_research_observatory.live import _load_live_backtest_audit
+
+    old_audit = tmp_path / 'reports' / 'live-deployed-strategies-audit-20261208' / 'summary.json'
+    old_audit.parent.mkdir(parents=True, exist_ok=True)
+    old_audit.write_text(json.dumps({
+        'window': {'start': '2020-01-02', 'end': '2026-09-30'},
+        'strategies': {
+            'bank_income_v2_equal_weight': {'recommendation': 'FIX_OR_REPLACE'},
+            'bank_fire_i9a3_exdiv_reentry_margin_veto': {
+                'recommendation': 'KEEP_WITH_MONITORING',
+                'metrics_and_diagnostics': {'metrics': {'annual_return': 0.10039, 'total_return': 0.86090, 'max_drawdown': -0.06067, 'sharpe': 1.409}},
+            },
+            'adaptive_etf_rotation_top1': {
+                'recommendation': 'FIX_OR_REPLACE',
+                'metrics_and_diagnostics': {'metrics': {'annual_return': 0.07195, 'total_return': 0.57001, 'max_drawdown': -0.15259, 'sharpe': 0.754}},
+            },
+            'aer228_05_gold_bond': {
+                'recommendation': 'FIX_OR_REPLACE',
+                'metrics_and_diagnostics': {'metrics': {'annual_return': 0.10288, 'total_return': 0.88839, 'max_drawdown': -0.08360, 'sharpe': 1.330}},
+            },
+            't43_crossasset_opening': {
+                'recommendation': 'KEEP_WITH_MONITORING',
+                'metrics_and_diagnostics': {'metrics': {'annual_return': 0.05735, 'total_return': 0.43623, 'max_drawdown': -0.05741, 'sharpe': 1.090}},
+            },
+        },
+    }), encoding='utf-8')
+
+    result = _load_live_backtest_audit(tmp_path)
+    for sid in (
+        'bank_income_v2_equal_weight',
+        'bank_fire_i9a3_exdiv_reentry_margin_veto',
+        'adaptive_etf_rotation_top1',
+        'aer228_05_gold_bond',
+        't43_crossasset_opening',
+    ):
+        assert result[sid]['backtest'] is None, f'pre-repair lookahead backtest leaked for {sid}'
+
+
+def test_live_daily_counterexample_rejects_archived_clock_and_six_banks_keys(tmp_path):
+    """Counterexample regression test: if repaired summary only contains legacy/archived_clock
+    or six_banks rows (missing purged/candidate/two_banks), backtest MUST stay None.
+    """
+    import json
+    from quant_research_observatory.live import _load_live_backtest_audit
+
+    repaired = tmp_path / 'reports' / 'live-repaired-ledgers-20261208' / 'summary.json'
+    repaired.parent.mkdir(parents=True, exist_ok=True)
+    repaired.write_text(json.dumps({
+        'accounts': {
+            'bank': {'2026-12-07': {'six_banks': {'normal': {'annual_return': 0.19, 'total_return': 1.32, 'max_drawdown': -0.11}}}},
+            'fire-prevclose': {'2026-09-30': {'archived_clock': {'normal': {'annual_return': 0.10039, 'total_return': 0.8609, 'max_drawdown': -0.0607}}}},
+        },
+        'etf_repaired_cells': {
+            'top1_archived_clock': {'normal': {'annual_return': 0.07195, 'total_return': 0.5700, 'max_drawdown': -0.1526}},
+            'aer228_archived_clock': {'normal': {'annual_return': 0.10288, 'total_return': 0.8884, 'max_drawdown': -0.0836}},
+        },
+    }), encoding='utf-8')
+
+    result = _load_live_backtest_audit(tmp_path)
+    assert result == {}
