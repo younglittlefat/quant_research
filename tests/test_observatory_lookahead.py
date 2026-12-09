@@ -5,12 +5,39 @@ from fastapi.testclient import TestClient
 
 from quant_research_observatory.app import create_app
 from quant_research_observatory.data import ObservatoryData, project_index
-from quant_research_observatory.lookahead import annotate_snapshot, classify_strategy
+from quant_research_observatory.lookahead import AER_AUDIT_PATH, aer_comparison_digest, annotate_snapshot, classify_strategy
 from test_observatory_app import service
 from test_observatory_data import write_ref
 
 
 WORKSPACE = Path(__file__).resolve().parents[1]
+
+
+def test_aer_certificate_is_bound_to_current_owned_comparisons(tmp_path):
+    import json
+
+    strategy = dict(lane='adaptive_etf_rotation', id='a1', item_id='AER228-05', research_scope='quant_research')
+    normal = dict(comparison_id='normal', record_key='task', research_scope='quant_research',
+                  result_ref={'sha256': 'a' * 64}, qualification={'formation_authenticated': True})
+    blocked = dict(normal, comparison_id='blocked', status='blocked', result_ref={'sha256': 'b' * 64})
+    unrelated = dict(normal, research_scope='historical_reference', result_ref={'sha256': 'c' * 64})
+    certificate = dict(usable=None, status='audit_limited', badge='证据受限',
+                       findings=[dict(label='选择偏差', reason='历史窗口已暴露')])
+    path = tmp_path / AER_AUDIT_PATH
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({'strategies': {'a1': {
+        'comparison_digest': aer_comparison_digest([normal, blocked]), 'verdict': certificate}}}), encoding='utf-8')
+    assert classify_strategy(strategy, [blocked, unrelated, normal], workspace=tmp_path) == certificate
+    assert classify_strategy(strategy, [dict(blocked, status='failed'), normal], workspace=tmp_path) == certificate
+    replaced = dict(normal, result_ref={'sha256': 'd' * 64})
+    for comparisons in ([replaced, blocked], [normal], []):
+        verdict = classify_strategy(strategy, comparisons, workspace=tmp_path)
+        assert verdict['status'] == 'audit_pending'
+        assert verdict['usable'] is None
+    confirmed = dict(normal, qualification={'limitations': {'opening_full_session_bar_lookahead': {'status': 'confirmed'}}})
+    verdict = classify_strategy(strategy, [confirmed, blocked], workspace=tmp_path)
+    assert verdict['usable'] is False
+    assert verdict['findings'] == certificate['findings']
 
 
 def test_lookahead_classifies_dividend_trend_and_debiased_rounds():

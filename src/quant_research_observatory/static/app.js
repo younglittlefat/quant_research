@@ -133,6 +133,11 @@ try {
 function isUnusable(row) {
   return row?.lookahead?.usable === false;
 }
+function comparisonUnusable(audit, comparison) {
+  if (audit?.usable !== false) return false;
+  if (!Array.isArray(audit.affected_comparisons)) return true;
+  return audit.affected_comparisons.includes(comparison?.comparison_id);
+}
 function isVerifiedDebiased(row) {
   return row?.lookahead?.status === 'verified_debiased';
 }
@@ -144,6 +149,9 @@ function lookaheadBadgeHTML(lookahead, compact = false) {
   }
   if (lookahead.status === 'verified_debiased') {
     return `<span class="badge badge-emerald" title="${esc(lookahead.short_reason || '')}">${compact ? '无前视认证' : esc(lookahead.badge)}</span>`;
+  }
+  if (lookahead.usable === null) {
+    return `<span class="badge badge-warning" title="${esc(lookahead.short_reason || '')}">${esc(lookahead.badge)}</span>`;
   }
   return '';
 }
@@ -389,6 +397,7 @@ function sourceDetails(data) {
     ['读取时间', data?.generated_at || state.overview?.generated_at],
     ['来源版本', data?.source_revision || state.overview?.source_revision],
     ['来源说明', source.note || source.description],
+    ['AER 逐策略审计', data?.lane?.id === 'adaptive_etf_rotation' ? 'reports/aer-bias-audit-20261209/certificates.json' : null],
   ];
   return `<details class="source-details"><summary>数据来源、统计口径与前视审计出处</summary>${rows.filter(([, value]) => value).map(([label, value]) => `<p>${label}：<code>${esc(value)}</code></p>`).join('')}<p>前视偏差判定严格基于仓库官方审计报告与勘误清单（<code>reports/spiral-full-reaudit-20261208/errata.json</code>、<code>reports/live-deployed-strategies-audit-20261208/errata.json</code>、<code>reports/lookahead-audit-20261207/README.md</code>）及签名回执限制字段，不修改任何历史账户或研究账本。</p><p>默认范围为有本工程任务流程与冻结比较登记证据的策略；不同 lane 的资金、窗口与研究合同可能不同，不生成跨 lane 收益排名。统计缺失显示「—」，不填零。</p>${state.scope === 'historical_reference' ? `<p>旧库运行登记（run，非策略数）：${overviewLanes().map(lane => `${esc(laneName(lane))} ${number(lane.legacy?.registered_runs)}`).join('；')}。</p>` : ''}</details>`;
 }
@@ -725,13 +734,15 @@ function rankingsHTML(data) {
 function usabilityPillsHTML(strategies) {
   const total = strategies.length;
   const unusable = strategies.filter(isUnusable).length;
-  const usable = total - unusable;
+  const limited = strategies.filter(row => row.lookahead?.usable === null).length;
+  const usable = total - unusable - limited;
   const debiased = strategies.filter(isVerifiedDebiased).length;
   const pills = [
     ['all', '全部策略', total, '', false, ''],
-    ['usable', '仅看可用（排除前视偏差）', usable, '', usable === 0, usable === 0 ? '本方向全部策略均存在前视偏差' : ''],
+    ['usable', '仅看可用', usable, '', usable === 0, ''],
+    ...(limited ? [['limited', '证据受限或待审', limited, '', false, '']] : []),
     ...(unusable > 0 ? [['unusable', '前视偏差 · 不可用', unusable, 'pill-danger', false, '']] : []),
-    ...(debiased > 0 ? [['debiased', '无前视认证（R89+）', debiased, 'pill-emerald', false, '']] : []),
+    ...(debiased > 0 ? [['debiased', '无前视认证', debiased, 'pill-emerald', false, '']] : []),
   ];
   return `<div class="usability-pills" role="group" aria-label="前视偏差与可用性快速筛选">
     ${pills.map(([key, label, count, cls, disabled, tip]) => `<button type="button" class="pill-button ${cls}" data-filter-pill="${key}" aria-pressed="${state.usabilityFilter === key}" ${disabled ? 'disabled' : ''} ${tip ? `title="${esc(tip)}"` : ''}>${esc(label)} <span>${number(count)}</span></button>`).join('')}
@@ -755,7 +766,7 @@ function renderLane() {
         <div class="lane-meta">${liveBadge(lane)}<span class="live-note">${esc(lane.live?.note || '研究 Base 与真实实盘分别核验。')}</span></div>
       </div>
     </div>
-    ${unusableCount > 0 ? `<aside class="evidence-note danger">${alertIcon}<p><strong>本方向前视偏差提示：</strong>共标出 <strong class="danger-emph">${number(unusableCount)} 项存在前视偏差的不可用策略</strong>（红边与年化删除线提示）。可使用下方「仅看可用」或「无前视认证」快速过滤。</p></aside>` : ''}
+    ${unusableCount > 0 ? `<aside class="evidence-note danger">${alertIcon}<p>已有 <strong class="danger-emph">${number(unusableCount)} 个策略</strong>的历史比较确认存在前视偏差。点开策略可查看原因，年化收益的删除线标出受影响的比较。</p></aside>` : ''}
     ${summaryStrip(lane)}
     ${latestTaskPanel(lane)}
     ${data.refreshing || data.loading ? `<aside class="evidence-note warning">${infoIcon}<p>正在读取所选窗口的真实证据。结果就绪后将自动更新；缺失指标不参与排序。</p></aside>` : ''}
@@ -815,7 +826,8 @@ function renderTable() {
       if (!hay.includes(queryLower)) return false;
     }
     const comparison = comparisonFor(row);
-    if (state.usabilityFilter === 'usable' && isUnusable(row)) return false;
+    if (state.usabilityFilter === 'usable' && (isUnusable(row) || row.lookahead?.usable === null)) return false;
+    if (state.usabilityFilter === 'limited' && row.lookahead?.usable !== null) return false;
     if (state.usabilityFilter === 'unusable' && !isUnusable(row)) return false;
     if (state.usabilityFilter === 'debiased' && !isVerifiedDebiased(row)) return false;
     if (state.filter === 'results' && !Object.values(metricsFor(row)).some(isNumber)) return false;
@@ -889,6 +901,7 @@ function renderTable() {
           const unusable = isUnusable(row);
           const clean = isVerifiedDebiased(row);
           const la = row.lookahead || {};
+          const voided = comparisonUnusable(la, row);
           const rowCls = unusable ? 'strategy-row row-unusable' : clean ? 'strategy-row row-clean' : 'strategy-row';
           const pillCls = unusable ? 'round-unusable' : clean ? 'round-clean' : '';
           const rowTitle = unusable ? `此策略存在前视偏差，历史数值不可用：${la.short_reason || ''}` : '';
@@ -911,13 +924,13 @@ function renderTable() {
               const isReturnLike = key.includes('return') || key.includes('excess');
               const tone = !isNumber(value)
                 ? 'metric-missing'
-                : unusable
+                : voided
                   ? 'metric-cell'
                   : isReturnLike ? (value > 0 ? 'metric-positive' : value < 0 ? 'metric-negative' : '') : '';
               const formatted = key === 'sharpe'
                 ? decimal(value)
                 : pct(key === 'max_drawdown' && isNumber(value) ? Math.abs(value) : value);
-              const voidCls = unusable && key === 'annual_return' && isNumber(value) ? 'metric-val-voided' : '';
+              const voidCls = voided && key === 'annual_return' && isNumber(value) ? 'metric-val-voided' : '';
               return `<td class="${tone}"><span class="${voidCls}">${formatted}</span></td>`;
             }).join('')}
           </tr>`;
@@ -1093,6 +1106,13 @@ function comparisonRows(data) {
 
 function lookaheadBannerHTML(la) {
   if (!la || !la.badge) return '';
+  const findings = list(la.findings).map(f =>
+    `<p><strong>${esc(f.label)}</strong> · ${esc(f.reason)}</p>`
+  ).join('');
+  const example = la.example ? `<details class="source-details"><summary>复核订单所用的中央引用</summary>
+    <p>比较编号 <code>${esc(la.example.comparison_id)}</code></p>
+    <p>当前结果 SHA-256 <code>${esc(la.example.result_sha256)}</code></p>
+    <p>候选普通账户 <code>${esc(la.example.account_id)}</code></p></details>` : '';
   if (la.usable === false) {
     return `<section class="lookahead-banner" role="alert">
       <div class="lookahead-banner-head">
@@ -1100,6 +1120,7 @@ function lookaheadBannerHTML(la) {
         <span class="badge badge-danger-solid">禁止实盘采纳</span>
       </div>
       <p class="lookahead-banner-body">${esc(la.detail || la.short_reason)}</p>
+      ${findings}${example}
       ${list(la.codes).length ? `<div class="lookahead-tags">${la.codes.map(tag => `<span class="lookahead-tag">${esc(tag)}</span>`).join('')}</div>` : ''}
       ${la.evidence_report ? `<p class="lookahead-evidence-ref">审计依据：${esc(la.evidence_report)}</p>` : ''}
     </section>`;
@@ -1111,9 +1132,16 @@ function lookaheadBannerHTML(la) {
         <span class="badge badge-emerald">零前视门禁通过</span>
       </div>
       <p class="lookahead-banner-body">${esc(la.detail || la.short_reason)}</p>
+      ${findings}
       ${list(la.codes).length ? `<div class="lookahead-tags">${la.codes.map(tag => `<span class="lookahead-tag">${esc(tag)}</span>`).join('')}</div>` : ''}
       ${la.evidence_report ? `<p class="lookahead-evidence-ref">研究文档：${esc(la.evidence_report)}</p>` : ''}
     </section>`;
+  }
+  if (la.usable === null) {
+    return `<section class="evidence-note warning"><div><strong>${esc(la.badge)}</strong>
+      <p>${esc(la.detail || la.short_reason)}</p>${findings}
+      ${la.evidence_report ? `<p>审计依据：${esc(la.evidence_report)}</p>` : ''}
+    </div></section>`;
   }
   return '';
 }
@@ -1126,7 +1154,7 @@ function renderDetail(data) {
   const merged = { ...data, ...comparison };
   const limitations = list(data.limitations || comparison.limitations);
   const la = data.lookahead || data.strategy?.lookahead || {};
-  const unusable = la.usable === false;
+  const unusable = comparisonUnusable(la, comparison);
   const refs = data.refs || comparison.refs || {
     ...(comparison.result_ref ? { '结果引用': comparison.result_ref } : {}),
     ...(comparison.economic_review_ref ? { '经济复盘': comparison.economic_review_ref } : {}),

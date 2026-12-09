@@ -6,6 +6,7 @@ modifying any research state, accounts, or historical qualifications.
 from __future__ import annotations
 
 from functools import lru_cache
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -15,6 +16,7 @@ WORKSPACE_ROOT = Path(__file__).resolve().parents[2]
 SPIRAL_ERRATA_PATH = Path('reports/spiral-full-reaudit-20261208/errata.json')
 SPIRAL_SUMMARY_PATH = Path('reports/spiral-full-reaudit-20261208/summary.json')
 LIVE_AUDIT_ERRATA_PATH = Path('reports/live-deployed-strategies-audit-20261208/errata.json')
+AER_AUDIT_PATH = Path('reports/aer-bias-audit-20261209/certificates.json')
 
 # Confirmed hindsight-patching lineage documented in:
 # - reports/lookahead-audit-20261207/README.md
@@ -141,7 +143,32 @@ def load_audit_index(workspace_str: str):
         'errata_by_sha': errata_by_sha,
         'errata_by_key': errata_by_key,
         'trend_reaudit': trend_reaudit,
+        'aer_certificates': (_read_json_safe(root / AER_AUDIT_PATH) or {}).get('strategies', {}),
     }
+
+
+def aer_comparison_digest(comparisons):
+    """Bind an audit to the owned comparisons, including blocked deliveries."""
+    bindings = sorted([
+        row.get('record_key'), row.get('comparison_id'), row.get('status') == 'completed',
+        row.get('provider_id'), row.get('plan_hash'), (row.get('plan_ref') or {}).get('sha256'),
+        (row.get('workload_ref') or {}).get('sha256'), row.get('candidate_role'), row.get('base_role'),
+        # The frozen plan binds capital. Metric hydration may clear initial_cash
+        # for a failed account, while the underlying delivery stays identical.
+        row.get('start'), row.get('end'),
+        (row.get('result_ref') or {}).get('sha256'),
+        (row.get('economic_review_ref') or {}).get('sha256'),
+    ] for row in comparisons)
+    return hashlib.sha256(json.dumps(bindings, separators=(',', ':')).encode()).hexdigest()
+
+
+def _aer_verdict(strategy, comparisons, index):
+    row = index['aer_certificates'].get(strategy['id'])
+    if row and comparisons and row['comparison_digest'] == aer_comparison_digest(comparisons):
+        return row['verdict'].copy()
+    reason = '当前比较或结果版本尚未取得对应审计记录。'
+    return dict(usable=None, status='audit_pending', severity='warning', badge='待审 · 当前版本',
+                short_reason=reason, detail=reason, codes=[], evidence_report=None)
 
 
 def _extract_codes(strategy, comparisons):
@@ -172,6 +199,13 @@ def classify_strategy(strategy, comparisons=(), *, workspace=None):
     index = load_audit_index(root)
     lane = strategy.get('lane')
     ts_codes, ds_codes = _extract_codes(strategy, comparisons)
+    aer = None
+    if lane == 'adaptive_etf_rotation' and strategy.get('research_scope') == 'quant_research':
+        owned = [c for c in comparisons if c.get('research_scope') == 'quant_research']
+        aer = _aer_verdict(strategy, owned, index)
+        comparisons = owned
+        if aer['status'] == 'unusable_hard_lookahead':
+            return aer
 
     # 1. Hard lookahead errata match (SHA first, then exact item/role/alias).
     matched_erratum = None
@@ -180,7 +214,7 @@ def classify_strategy(strategy, comparisons=(), *, workspace=None):
         if sha and (lane, sha) in index['errata_by_sha']:
             matched_erratum = index['errata_by_sha'][(lane, sha)]
             break
-    if matched_erratum is None:
+    if matched_erratum is None and aer is None:
         candidate_keys = [
             strategy.get('item_id'),
             strategy.get('id'),
@@ -221,7 +255,7 @@ def classify_strategy(strategy, comparisons=(), *, workspace=None):
         short_reason = short_base + (f'（{"，".join(codes[1:3])}）' if len(codes) > 1 else '')
         detail = detail_base.rstrip('。') + (('；' + '，'.join(extra_parts)) if extra_parts else '') + '。'
         detail += ' 该策略回测结果不可用，禁止作为实盘点名或采用依据。'
-        return {
+        return {**(aer or {}),
             'usable': False,
             'status': 'unusable_hard_lookahead',
             'severity': 'critical',
@@ -239,7 +273,7 @@ def classify_strategy(strategy, comparisons=(), *, workspace=None):
         finding = limits.get('opening_full_session_bar_lookahead')
         if isinstance(finding, dict) and finding.get('status') == 'confirmed':
             short_base, detail_base = HARD_STATUS_LABELS['opening_full_session_bar_lookahead']
-            return {
+            return {**(aer or {}),
                 'usable': False,
                 'status': 'unusable_hard_lookahead',
                 'severity': 'critical',
@@ -249,6 +283,9 @@ def classify_strategy(strategy, comparisons=(), *, workspace=None):
                 'codes': ['U5:开盘全日量价前视'],
                 'evidence_report': 'docs/research-framework/anti-lookahead-governance-requirements.md',
             }
+
+    if aer is not None:
+        return aer
 
     # 3. Trend R63-R88 spiral audit (hindsight patching + fixed survivor universe + exposed window)
     if lane == 'trend_following' and ts_codes:
@@ -404,7 +441,8 @@ def annotate_snapshot(snapshot, *, workspace=None):
 
     # Compute per-lane and global lookahead statistics
     def count_stats(items):
-        unusable = sum(1 for s in items if not (s.get('lookahead') or {}).get('usable', True))
+        unusable = sum(1 for s in items if (s.get('lookahead') or {}).get('usable') is False)
+        limited = sum(1 for s in items if (s.get('lookahead') or {}).get('usable', True) is None)
         hard = sum(1 for s in items if (s.get('lookahead') or {}).get('status') == 'unusable_hard_lookahead')
         hindsight = sum(1 for s in items if (s.get('lookahead') or {}).get('status') == 'unusable_hindsight_patching')
         survivor = sum(1 for s in items if (s.get('lookahead') or {}).get('status') == 'unusable_survivor_exposed')
@@ -412,7 +450,8 @@ def annotate_snapshot(snapshot, *, workspace=None):
         return {
             'total': len(items),
             'unusable': unusable,
-            'usable': len(items) - unusable,
+            'usable': len(items) - unusable - limited,
+            'limited_or_pending': limited,
             'hard_lookahead': hard,
             'hindsight_patching': hindsight,
             'survivor_exposed': survivor,

@@ -1,6 +1,16 @@
 from pathlib import Path
 
-from ops.live_shortlist import LIVE_AUDIT_ERRATA, SPIRAL_ERRATA, load_errata, nomination_lists
+from ops.live_shortlist import LIVE_AUDIT_ERRATA, SPIRAL_ERRATA, apply_errata, load_errata, nomination_lists
+
+
+def test_version_specific_aer_erratum_does_not_invalidate_a_replaced_result():
+    original = dict(lane='adaptive_etf_rotation', candidate_id='a', item='same',
+                    result_sha256='original', qualified=True)
+    replacement = {**original, 'result_sha256': 'new'}
+    entry = dict(lane=original['lane'], item='same', role='a', binding='exact_result',
+                 result_ref={'sha256': 'original'}, hard_lookahead_contaminated=True)
+    old, new = apply_errata([original, replacement], [entry])
+    assert old['qualified'] is False and new['qualified'] is True
 
 
 def test_contaminated_winner_and_its_alias_stay_visible_but_ineligible():

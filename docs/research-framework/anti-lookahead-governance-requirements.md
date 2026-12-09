@@ -2,6 +2,8 @@
 
 **2026-12-08 核验勘误。** P0 已逐项登记 115 个红利历史候选的 U3 污染，并在点名入口隔离；使用真实旧行业口径的账户重算仍待取得 2021-07-30 前可见版本。P1 已回读趋势 139 项及红利 115 项的历史证据，完成五个红利代表的 Rust 开盘时钟配对。7 个原有限制的红利连续账继续标记不可用。[全量逐候选复核与归档证据](../../reports/spiral-full-reaudit-20261208/README.md)
 
+**2026-12-10 AER 核验。** 自适应 ETF 轮动看板的 248 个策略均在当前历史普通账上复现开盘定量前视。网站逐项展示时点、历史选池与选择偏差结论，连续账勘误绑定原结果摘要。[逐策略核验、验收与证据取回](aer-bias-audit-20261209.md)
+
 - **文档地位**：本仓库长期有效的通用研究与工程治理需求（与[独立回测服务要求](independent-backtest-service-requirements.md)、[默认压力测试需求](backtest-stress-reference.md)、[每日交易策略点名规则](live-strategy-nomination.md)同级管理，由 Git 保存变更历史）。
 - **生效与修订日期**：2026-12-07（经用户拍板确认两项顶层规则：点名规则 **A + C**、评价窗口 **方案 1**）。
 - **适用范围**：**全部 6 条已注册 lane**（[adapters.py:163-170](../../src/quant_research/lanes/adapters.py#L163-L170)：`trend_following`、`a_share_dividend_income`、`bank_fire_cashflow`、`adaptive_etf_rotation`、`equity_market_neutral`、`financial_sector_tactical_allocation`）、**后续所有新注册 lane / 新研究**，以及默认 Rust 通用订单服务与历史 Python 回放路径。

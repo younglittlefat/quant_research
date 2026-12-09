@@ -30,14 +30,16 @@ from ops.backtest_service.verify import approved_release
 ROOT = Path(__file__).resolve().parents[1]
 SPIRAL_ERRATA = ROOT / 'reports/spiral-full-reaudit-20261208/errata.json'
 LIVE_AUDIT_ERRATA = ROOT / 'reports/live-deployed-strategies-audit-20261208/errata.json'
-ERRATA_FILES = (SPIRAL_ERRATA, LIVE_AUDIT_ERRATA)
+AER_CERTIFICATES = ROOT / 'reports/aer-bias-audit-20261209/certificates.json'
+ERRATA_FILES = (SPIRAL_ERRATA, LIVE_AUDIT_ERRATA, AER_CERTIFICATES)
 
 
 def load_errata(paths=ERRATA_FILES):
     entries = []
     for path in paths:
         if path.is_file():
-            entries.extend(json.loads(path.read_bytes())['entries'])
+            doc = json.loads(path.read_bytes())
+            entries.extend(doc['nomination_errata'] if path == AER_CERTIFICATES else doc['entries'])
     return entries
 
 
@@ -53,7 +55,10 @@ def contamination_status(*sources):
 
 def apply_errata(rows, entries):
     """Bind historical result hashes and registered item IDs before merging versions."""
-    index = {(e['lane'], key): contamination_status(e) for e in entries if contamination_status(e)
+    exact = {(e['lane'], e['result_ref']['sha256']): contamination_status(e)
+             for e in entries if e.get('binding') == 'exact_result' and contamination_status(e)}
+    index = {(e['lane'], key): contamination_status(e) for e in entries
+             if e.get('binding') != 'exact_result' and contamination_status(e)
              for key in ((e.get('result_ref') or {}).get('sha256'), e['item'], e['role']) if key}
     identified = {}
     for row in rows:
@@ -64,7 +69,7 @@ def apply_errata(rows, entries):
             identified[row['lane'],row['candidate_id']] = status
     result = []
     for row in rows:
-        status = identified.get((row['lane'],row['candidate_id']))
+        status = identified.get((row['lane'],row['candidate_id'])) or exact.get((row['lane'], row.get('result_sha256')))
         if status:
             row = {**row, 'qualified': False, 'hard_lookahead_contaminated': True, 'hard_lookahead_status': status,
                    'reasons': list(dict.fromkeys([*row.get('reasons', []), status]))}
