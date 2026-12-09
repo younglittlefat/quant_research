@@ -126,3 +126,23 @@
 3. **批前工作量与复用核对（`batch-freeze` 预检）**：开跑前强制核对并打印「预计新算账户数 vs O2 原生复用账户数」、「输入总字节与重复归档数」、「当前 `program_identity` 是否无意变动导致 O2 失效」，避免跑完才发现被动全重算。
 4. **新驱动公共优化对齐清单（Parity Checklist）**：每新增一套资产研究驱动，逐项核查是否全部接齐：① O1 中央合批、② O2 被动复用 + `require_passive_reuse` 硬拦截、③ O4 账表按 SHA 缓存、④ S1 源包一次验签 + 共享只读列式缓存 + 向量化池重建、⑤ S3 CAS 按 `(sha256, bytes)` 归档去重、⑥ `resource_governor.py` 工作站余量守护（≤4 后台进程、≥8 GiB RAM 预留、BLAS 锁单线程）。
 5. **每轮结案常驻 10× 墙钟复盘（2026-12-09 用户指令）**：每轮回测结案后，固定复核该轮机器墙钟与总流程墙钟是否具备 10×（或显著量级）优化空间；可委派空闲 Agent 在隔离 `worktree` 做只读日志剖析与方案起草，由 Root 审阅记档后批准实施（例如 R99 因 12 组触发式 W2/LOO 补测令总墙钟升至 65.4 min、`order_signals` 升至 13.96 min，正结合 OpenCode R96–R98 专项审计一并评估）。
+
+---
+
+## 七、R96–R99 墙钟复盘与 Tier A 零破坏提速批准方案（2026-12-09 15:40 Root 批准实施）
+
+基于 ChatGPT Codex Astra 只读审计报告 [R96–R99 墙钟审计与优化方案](../../reports/wallclock-10x-audit-r96-r99-20261209/audit-and-proposal.md)（SHA-256 `b636f365...524c`），Root 逐项核实实测数据并作出正式立项裁决：
+
+1. **核心诊断结论（实测归因）**：
+   - R99 总墙钟由 R96/R97 的 23.6–26.3 min 暴涨至 **65.35 min（3,921.1 s）**，其中 **12 组串行 W2/LOO 补测独占 34.20 min（2,052.23 s，占比 52.3%！）**——含注册机器 **17.35 min（1,040.98 s）** 与客户端重复形成 **12.71 min（762.82 s）**；
+   - 另两项显性可消除大头：出账前重复核验封装耗 **559.80 s（9.33 min）**，5 候选逐一调用中央登记/复盘/进度/归档耗 **204.14 s（3.40 min）**；
+   - **10× 物理边界如实披露**：在已完成 S1–S4 的主板基线上，纯靠软件改造将常规轮机器墙钟再压 10×（至 80–87 s）尚无物理依据；但 **Tier A 零破坏改造**可直接消除重补测轮次（R99/R100）约 **30–40 min** 的纯重复开销，把 65 min 级重补测轮压缩回 ~15–20 min（**~3×–4×**），且 **100% 保持 `program_identity()` 不变、原生 O2 复用 R96 108 户主板被动**。
+2. **Root 批准立即实施的 Tier A 工程范围（纯工程不建研究 task，严禁改受保护运行时与 Rust）**：
+   - **A1（最高优先级）｜兼容市场触发式补测合批**：在 `ops/backtest_service/dynamic_stock_round.py` 中，先汇总全部主账触发的同市场/同输入 `continuous_2020` W2 邻点与 LOO 变体清单，为每个变体分配独立角色键并保持精确 `override_role` / `override_day` / 参数与三情景，**合并为 1 个共享市场多角色作业**提交默认 Rust 服务（12 次冷形成/登记/核验/归档 → 1 次！），不兼容范围（如单股剔除改源或改 `listing_sessions`）自动分桶；
+   - **A2｜单遍四世界客户端形成 + 独立身份观察器**：在 `ops/backtest_service/dynamic_stock_orders.py` 提供可插拔、隔离状态的只读身份观察接口，在正常/U6/U7/全量物理前缀形成一遍内同步完成每列输入与每条输出目标的实体映射绑定，消除出账前重复读盘形成（559.80 s 封装）；
+   - **A3｜跨 5 候选合批中央复盘与交付登记**：在 `ops/backtest_service/dynamic_round_delivery.py` 与 `src/quant_research/continuity/` 将 5 次串行 `economic_review_register` / `delivery_register` 合批为单次 45 复盘与 45 交付原子登记，同次操作内按摘要复用不可变计划与回执核验；
+   - **工作站余量收紧（回应 R99 7.994 GiB 轻微触线）**：在不修改 `dynamic_stock_round.py`/`dynamic_stock_execution.py` 摘要前提下，在 `ops/backtest_service/` 派发前按未舍入字节核查实际可用内存，严守 **≥8.00 GiB** 底线与 ≤4 并发。
+3. **暂缓 Tier B 决策**：暂不改动 `src/quant_research_signal_runtime/dynamic_stock_round.py` 或 `dynamic_stock_execution.py`（避免打断 R96 108 户 O2 复用并触发一次性 378 户刷新），待 Tier A 落地并跑完 R100 实轮观测剩余 `order_signals` 耗时后，再按实测回本轮数 `ceil(F/S)` 决定是否立项 Tier B。
+4. **Tier A 固定输入 A/B 验收标准（P17/P18/P19/P21 + R99 72 户补测 Exact）**：
+   - 在独立工程输出根，以冻结 **R99 12 组触发补测清单（72 个补测账户 × 8 表 = 576 张 Parquet）**做同机冷/温 A/B：断言全部 **576/576 张 Parquet 账表逐行、逐字节 SHA 与 R99 原件 100% 一致**、未舍入 W2/LOO 诊断字段完全一致、补测墙钟显著大幅下降（对比 R99 2,052.23 s 墙钟 / 1,040.98 s 机器）、R96 9 组 108 户原生 O2 零回退、主机最低可用内存严格 **≥ 8.00 GiB**；
+   - 补齐回归反例 **P17（合批补测错 peer/错日/分桶与 72 户精确性）**、**P18（独立身份观察器抓包篡改/别名/未来行）**、**P19（合批交付重复/缺页/原子性）**、**P21（`program_identity` 锁定与 O2 fail-closed）**，全量通过 `ops/verify_gate.ps1`。
