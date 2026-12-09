@@ -35,6 +35,8 @@ def supplement(client, root, spec, label, updates, *, excluded=None):
     folder = root / "supplements" / label
     roles = {**spec["roles"], **updates}
     variant = dict(spec, roles=roles, periods={CONT: spec["periods"][CONT]}, passive_references={})
+    if excluded is not None:
+        variant.pop("require_passive_reuse", None)
     parent = read(root / "service" / CONT / "verified.json")
     variant.update(
         parent_protocol_ref=file_reference(root / "protocol-freeze.json"),
@@ -212,6 +214,8 @@ def diagnostics(root, spec, results, inputs, client):
                 updates = {}
                 for r in (role, peer):
                     rule = spec["roles"][r]
+                    if r == peer and rule.get("function") != cfg.get("function"):
+                        continue
                     params = {k: v for k, v in overrides.items() if k not in ("step", "lookback", "slots", "listing_sessions")}
                     updates[r] = dict(
                         rule,
@@ -346,7 +350,7 @@ def write_report(root, spec, results, grades, report):
                 years=years,
                 session_weighted_annual=float(
                     np.average(
-                        [m["annual_return"] for m in annual], weights=[m["sessions"] for m in annual]
+                        [m["total_return"] for m in annual], weights=[m["sessions"] for m in annual]
                     )
                 ),
             )

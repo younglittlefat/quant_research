@@ -320,6 +320,8 @@ def freeze_study(inputs, client, spec, cohort, market, strategy, grids, *, repor
     reused = None if report_passives else verified_passives(
         client, inputs, parent, cohort, market, grids, groups[1], stock_roles=spec["roles"]
     )
+    if spec.get("require_passive_reuse") and not reused:
+        raise ValueError(f"Required stock passive origin failed admission for {cohort}")
     if frozen.exists() and parent and (not reused or reused[0] != parent):
         raise ValueError("Frozen stock passive reference no longer verifies")
     lanes = [*groups[0], *([] if reused else groups[1]), *groups[2]]
