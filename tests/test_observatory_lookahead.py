@@ -176,3 +176,45 @@ def test_api_exposes_lookahead_stats_and_recent_spirals():
         lane = client.get('/api/lanes/trend_following').json()
         assert lane['strategies'][0]['lookahead']['status'] == 'verified_debiased'
         assert lane['strategies'][0]['round_label'] == 'R92'
+
+
+def test_compute_live_twr_handles_capital_flows_and_short_windows():
+    import json
+    from quant_research_observatory.live import compute_live_twr
+
+    # 3-day series with a +200,000 capital injection on day 3:
+    # Day 1: 50,000 -> 50,500 (+1.0%)
+    # Day 2: 50,500 -> 50,000 (-0.9901%)
+    # Day 3: +200,000 deposit, equity 252,500 -> (252,500 / 250,000 - 1) = +1.0%
+    # TWR = 1.01 * (50000/50500) * 1.01 - 1 = +1.0%
+    rows = [
+        {'as_of_date': '2026-12-02', 'total_value': 50500.0, 'initial_capital': 50000.0, 'metadata_json': '{}'},
+        {'as_of_date': '2026-12-03', 'total_value': 50000.0, 'initial_capital': 50000.0, 'metadata_json': '{}'},
+        {'as_of_date': '2026-12-04', 'total_value': 252500.0, 'initial_capital': 50000.0,
+         'metadata_json': json.dumps({'capital_flows': [{'effective_date': '2026-12-04', 'amount': 200000.0, 'flow_id': 'f1'}]})},
+    ]
+    res = compute_live_twr(rows)
+    assert res['status'] == 'available'
+    assert res['trading_days'] == 3
+    assert abs(res['total_return'] - 0.01) < 1e-6
+    assert abs(res['max_drawdown'] - (50000.0 / 50500.0 - 1.0)) < 1e-6
+    # Under 20 trading days, annual_return and sharpe must stay None
+    assert res['annual_return'] is None
+    assert res['sharpe'] is None
+    assert len(res['nav_series']) == 3
+
+
+def test_api_live_daily_endpoint():
+    svc = service()
+    svc.live_daily_loader = lambda: {
+        'status': 'available',
+        'summary': {'active_count': 1, 'total_contributed_capital': 50000.0, 'total_equity': 51000.0, 'total_pnl': 1000.0},
+        'strategies': [{'strategy_id': 'aer228_05_gold_bond', 'name': 'AER228-05 金债轮动'}],
+        'shadow_strategies': [],
+    }
+    with TestClient(create_app(svc, start=False)) as client:
+        res = client.get('/api/live-daily')
+        assert res.status_code == 200
+        body = res.json()
+        assert body['summary']['active_count'] == 1
+        assert body['strategies'][0]['strategy_id'] == 'aer228_05_gold_bond'

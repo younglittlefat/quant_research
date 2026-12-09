@@ -20,7 +20,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from .benchmarks import BenchmarkStore, CATALOG, METHOD
 from .data import ObservatoryData, LANE_NAMES, metrics, now
-from .live import fetch_live
+from .live import fetch_live, fetch_live_daily
 from .lookahead import annotate_snapshot
 from .scope import select_scope
 
@@ -54,11 +54,12 @@ HISTORICAL_LIMITATION_LABELS = {
 
 
 class DashboardService:
-    def __init__(self, workspace=None, reader=None, benchmarks=None, live_loader=None, refresh_seconds=300):
+    def __init__(self, workspace=None, reader=None, benchmarks=None, live_loader=None, live_daily_loader=None, refresh_seconds=300):
         self.workspace = Path(workspace or Path(__file__).resolve().parents[2])
         self.reader = reader or ObservatoryData(cache_frozen_reads=True)
         self.benchmarks = benchmarks or BenchmarkStore(self.reader.store)
         self.live_loader = live_loader or (lambda: fetch_live(self.reader.store))
+        self.live_daily_loader = live_daily_loader or (lambda: fetch_live_daily(self.reader.store, workspace=self.workspace))
         self._lock = threading.RLock()
         self._worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix='observatory')
         self._pending = set()
@@ -70,6 +71,8 @@ class DashboardService:
         self._snapshot = None
         self._scope_views = {}
         self._live = {'status': 'loading', 'label': '实盘证据读取中', 'strategies': []}
+        self._live_daily_cache = None
+        self._live_daily_at = 0.0
         self._error = None
         self._last_refresh = None
         self._index_token = None
@@ -134,6 +137,8 @@ class DashboardService:
                 self._loaded.clear()
                 self._detail_cache.clear()
                 self._scope_views.clear()
+                self._live_daily_cache = None
+                self._live_daily_at = 0.0
                 self._index_token = token
                 self._error = ('部分来源引用不可读；统计仅涵盖已核验证据。'
                                if fresh['source'].get('errors') else None)
@@ -300,6 +305,17 @@ class DashboardService:
                        label='有实盘账本证据' if confirmed else '查看信号与实盘状态',
                        scope='lane', candidate_mapping='unverified')
         return out
+
+    def live_daily(self, force=False):
+        now_ts = time.monotonic()
+        with self._lock:
+            if not force and self._live_daily_cache is not None and (now_ts - self._live_daily_at) < 30.0:
+                return deepcopy(self._live_daily_cache)
+        data = self.live_daily_loader()
+        with self._lock:
+            self._live_daily_cache = data
+            self._live_daily_at = time.monotonic()
+        return deepcopy(data)
 
     def overview(self, scope='quant_research'):
         with self._lock:
@@ -492,6 +508,8 @@ def create_app(service=None, *, start=True):
         return service.detail(lane, cid, cohort, benchmark, scope)
     @app.get('/api/commits')
     def commits(): return service.commits()
+    @app.get('/api/live-daily')
+    def live_daily(force: bool=False): return service.live_daily(force=force)
     @app.post('/api/refresh')
     def refresh(request: Request):
         origin = request.headers.get('origin')

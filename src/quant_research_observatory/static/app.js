@@ -6,6 +6,8 @@ const state = {
   scope: new URLSearchParams(location.search).get('scope') || 'quant_research',
   overview: null,
   lane: null,
+  liveDaily: null,
+  view: 'overview',
   laneId: null,
   cohort: 'continuous',
   benchmark: 'csi300',
@@ -256,24 +258,40 @@ function sourceStatus() {
 
 function renderNavigation() {
   const icons = ['◈', '⌁', '↗', '⊞', '⌘', '✦'];
+  const liveActiveCount = state.liveDaily?.summary?.active_count
+    ?? list(state.overview?.live?.strategies).filter(s => s.enabled && s.mode !== 'research_shadow_signal' && s.status !== 'shadow').length;
   $('#navigation').innerHTML = `
-    <a href="#overview" class="nav-link ${!state.laneId ? 'active' : ''}" ${!state.laneId ? 'aria-current="page"' : ''}>
+    <a href="#overview" class="nav-link ${state.view === 'overview' ? 'active' : ''}" ${state.view === 'overview' ? 'aria-current="page"' : ''}>
       <span class="nav-icon" aria-hidden="true">◫</span>
       <span class="nav-text">研究总览</span>
+    </a>
+    <a href="#live-daily" class="nav-link nav-link-live ${state.view === 'live_daily' ? 'active' : ''}" ${state.view === 'live_daily' ? 'aria-current="page"' : ''}>
+      <span class="nav-live-dot" aria-hidden="true"></span>
+      <span class="nav-text">每日实盘交易</span>
+      ${liveActiveCount ? `<span class="nav-number">${number(liveActiveCount)}</span>` : ''}
     </a>
     <div class="nav-divider"></div>
     <p class="nav-section-label">RESEARCH LANES</p>
     ${overviewLanes().map((lane, index) => {
       const id = laneId(lane);
       const unusable = stat(lane, 'unusable_lookahead') || 0;
-      return `<a href="#lane/${encodeURIComponent(id)}" class="nav-link ${id === state.laneId ? 'active' : ''}" ${id === state.laneId ? 'aria-current="page"' : ''}>
+      const isCurrent = state.view === 'lane' && id === state.laneId;
+      return `<a href="#lane/${encodeURIComponent(id)}" class="nav-link ${isCurrent ? 'active' : ''}" ${isCurrent ? 'aria-current="page"' : ''}>
         <span class="nav-icon" aria-hidden="true">${icons[index % icons.length]}</span>
         <span class="nav-text">${esc(laneName(lane))}</span>
         ${unusable > 0 ? `<span class="nav-warn-dot" title="含 ${unusable} 项前视偏差不可用策略" aria-hidden="true"></span>` : ''}
         <span class="nav-number">${number(stat(lane, 'strategies'))}</span>
       </a>`;
     }).join('')}`;
-  $('#breadcrumb-current').textContent = state.laneId ? laneName(currentLane()) : '总览';
+  $('#breadcrumb-current').textContent = state.view === 'live_daily'
+    ? '每日实盘交易'
+    : state.laneId ? laneName(currentLane()) : '总览';
+  const topBtn = $('#live-daily-btn');
+  if (topBtn) {
+    topBtn.classList.toggle('active', state.view === 'live_daily');
+    if (state.view === 'live_daily') topBtn.setAttribute('aria-current', 'page');
+    else topBtn.removeAttribute('aria-current');
+  }
 }
 
 function summaryItem(label, value, hint, tone = '') {
@@ -1199,12 +1217,272 @@ async function openStrategy(id, preserveFocus = false) {
   }
 }
 
+function rmb(value, signed = false) {
+  if (!isNumber(value)) return '—';
+  const abs = Math.abs(value).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  if (signed) return `${value > 0 ? '+' : value < 0 ? '−' : ''}¥${abs}`;
+  return `${value < 0 ? '−' : ''}¥${abs}`;
+}
+
+function rmbCompact(value) {
+  if (!isNumber(value)) return '—';
+  return `¥${Math.round(value).toLocaleString('zh-CN')}`;
+}
+
+function liveDailyAuditBadge(item) {
+  const rec = item.recommendation || item.audit?.recommendation;
+  if (rec === 'FIX_OR_REPLACE') return '<span class="badge badge-danger">审计建议：修复或替换</span>';
+  if (rec === 'KEEP_WITH_MONITORING') return '<span class="badge badge-warning">审计建议：保留并监控</span>';
+  return `<span class="badge badge-neutral">${esc(item.audit?.badge || '待核验')}</span>`;
+}
+
+function renderLiveDaily() {
+  const data = state.liveDaily || {};
+  const strategies = list(data.strategies);
+  const shadows = list(data.shadow_strategies);
+  const sum = data.summary || {};
+  const pnlTone = isNumber(sum.total_pnl) ? (sum.total_pnl > 0 ? 'tone-emerald' : sum.total_pnl < 0 ? 'tone-danger' : '') : '';
+
+  page.innerHTML = `
+    <div class="page-heading live-daily-heading">
+      <div>
+        <p class="eyebrow">LIVE DAILY TRADING · 每日实盘专区</p>
+        <h1>每日实盘交易策略</h1>
+        <p class="page-description">仅展示当前每日自动交易的 ${number(strategies.length)} 个实盘策略：左侧为历史回测收益与风险，右侧为实盘以来时间加权（TWR）收益与风险。</p>
+      </div>
+      <div class="live-heading-actions">
+        <a href="#overview" class="button button-quiet">← 返回全部研究全景</a>
+      </div>
+    </div>
+    ${data.status === 'unavailable' ? `<aside class="evidence-note danger">${alertIcon}<p><strong>每日信号服务暂不可读：</strong>${esc(data.error || '无法连接 http://127.0.0.1:8000')}。</p></aside>` : ''}
+    <section class="summary-strip" aria-label="每日实盘汇总">
+      <div class="summary-item tone-teal">
+        <p class="summary-label">每日实盘策略</p>
+        <div class="summary-number">${number(sum.active_count)}</div>
+        <p class="summary-hint">当前每日生成信号并同步同花顺账本</p>
+      </div>
+      <div class="summary-item">
+        <p class="summary-label">实盘投入本金</p>
+        <div class="summary-number summary-number-rmb">${rmbCompact(sum.total_contributed_capital)}</div>
+        <p class="summary-hint">含资金流水追加入金口径</p>
+      </div>
+      <div class="summary-item">
+        <p class="summary-label">当前实盘总权益</p>
+        <div class="summary-number summary-number-rmb">${rmb(sum.total_equity)}</div>
+        <p class="summary-hint">同花顺同步最新收盘估值</p>
+      </div>
+      <div class="summary-item ${pnlTone}">
+        <p class="summary-label">实盘累计盈亏</p>
+        <div class="summary-number summary-number-rmb">${rmb(sum.total_pnl, true)}</div>
+        <p class="summary-hint">资金加权占比 ${pct(sum.total_pnl_pct)}</p>
+      </div>
+      <div class="summary-item ${sum.fix_or_replace_count > 0 ? 'tone-danger' : ''}">
+        <p class="summary-label">防前视实盘审计</p>
+        <div class="summary-number">${number(sum.fix_or_replace_count)} / ${number(sum.active_count)}</div>
+        <p class="summary-hint">建议修复或替换 · 其余 ${number(sum.keep_monitoring_count)} 项保留监控</p>
+      </div>
+    </section>
+
+    <section aria-labelledby="live-daily-table-heading">
+      <div class="section-heading">
+        <h2 id="live-daily-table-heading">历史回测 vs 实盘以来（收益与风险对照） <span>BACKTEST VS LIVE</span></h2>
+        <p>点击任意策略行查看实盘 TWR 逐日净值曲线、当前持仓与审计详情</p>
+      </div>
+      ${strategies.length ? `<div class="table-container" tabindex="0" role="region" aria-label="每日实盘策略历史与实盘对照表">
+        <table class="live-daily-table">
+          <thead>
+            <tr class="live-group-header-row">
+              <th scope="colgroup" colspan="1" class="live-th-strategy">每日交易策略</th>
+              <th scope="colgroup" colspan="5" class="live-th-hist">历史回测（收益 · 风险）</th>
+              <th scope="colgroup" colspan="6" class="live-th-live">实盘以来（TWR 收益 · 风险）</th>
+            </tr>
+            <tr>
+              <th scope="col">策略名称 / 方向 & 审计</th>
+              <th scope="col">回测窗口</th>
+              <th scope="col">回测年化</th>
+              <th scope="col">回测累计</th>
+              <th scope="col">回测回撤</th>
+              <th scope="col">回测 Sharpe</th>
+              <th scope="col">实盘起止 / 天数</th>
+              <th scope="col">投入 → 权益</th>
+              <th scope="col">实盘累计 (TWR)</th>
+              <th scope="col">实盘年化</th>
+              <th scope="col">实盘回撤</th>
+              <th scope="col">实盘波动 / Sharpe</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${strategies.map(item => {
+              const bt = item.backtest || {};
+              const lv = item.live || {};
+              const btRetTone = isNumber(bt.annual_return) ? (bt.annual_return > 0 ? 'metric-positive' : bt.annual_return < 0 ? 'metric-negative' : '') : 'metric-missing';
+              const lvRetTone = isNumber(lv.total_return) ? (lv.total_return > 0 ? 'metric-positive' : lv.total_return < 0 ? 'metric-negative' : '') : 'metric-missing';
+              const lvAnnTone = isNumber(lv.annual_return) ? (lv.annual_return > 0 ? 'metric-positive' : lv.annual_return < 0 ? 'metric-negative' : '') : 'metric-missing';
+              const flowTotal = list(lv.capital_flows).reduce((acc, f) => acc + (Number(f.amount) || 0), 0);
+              return `<tr class="strategy-row live-daily-row" data-open-live-strategy="${esc(item.strategy_id)}">
+                <td class="strategy-cell">
+                  <div class="strategy-cell-top">
+                    <span class="badge badge-teal">${esc(item.lane_name)}</span>
+                    <button type="button" class="strategy-name" data-live-strategy="${esc(item.strategy_id)}" title="${esc(item.name)}">${esc(item.name)}</button>
+                  </div>
+                  <div class="strategy-code-line">
+                    <span class="strategy-code">${esc(item.strategy_id)}</span>
+                    <span class="ownership-label">信号 ${esc(item.latest_signal?.as_of_date || '—')} · 成交 ${number(lv.ledger_trade_count)} 笔</span>
+                  </div>
+                  <div class="strategy-audit-line">${liveDailyAuditBadge(item)}</div>
+                </td>
+                <td class="comparison-context-cell live-col-hist-start">
+                  <span class="comparison-window">${formatWindowLines(bt.window ? [bt.window] : [])}</span>
+                  ${bt.basis && bt.basis.includes('6股') ? '<span class="live-caveat-tag" title="历史回测为6股等权，实盘为前2股等权">6股口径 ≠ 2股实盘</span>' : `<span class="comparison-capital">${bt.sessions ? `${number(bt.sessions)} 交易日` : '官方审计口径'}</span>`}
+                </td>
+                <td class="${btRetTone}">${pct(bt.annual_return)}</td>
+                <td class="${btRetTone}">${pct(bt.total_return)}</td>
+                <td class="${isNumber(bt.max_drawdown) ? '' : 'metric-missing'}">${pct(isNumber(bt.max_drawdown) ? Math.abs(bt.max_drawdown) : null)}</td>
+                <td class="${isNumber(bt.sharpe) ? '' : 'metric-missing'}">${decimal(bt.sharpe)}</td>
+                <td class="comparison-context-cell live-col-live-start">
+                  <span class="comparison-window">${formatWindowLines(lv.start_date && lv.as_of_date ? [`${lv.start_date} — ${lv.as_of_date}`] : [])}</span>
+                  <span class="comparison-capital">${number(lv.trading_days)} 交易日 · 持仓 ${number(lv.holding_count)} 只</span>
+                  ${flowTotal > 0 ? `<span class="live-flow-tag" title="已按资金流水做时间加权 TWR 剥离">含入金 +¥${Math.round(flowTotal).toLocaleString('zh-CN')}</span>` : ''}
+                </td>
+                <td class="live-capital-cell">
+                  <span class="live-cap-equity">${rmb(lv.total_value)}</span>
+                  <span class="live-cap-sub">本金 ${rmbCompact(lv.contributed_capital)} · 盈亏 ${rmb(lv.pnl, true)}</span>
+                </td>
+                <td class="${lvRetTone} live-primary-ret">${pct(lv.total_return)}</td>
+                <td class="${lvAnnTone}" title="${esc(lv.annualization_note || '')}">${isNumber(lv.annual_return) ? pct(lv.annual_return) : '<span class="live-short-hint">— (<20日)</span>'}</td>
+                <td class="${isNumber(lv.max_drawdown) ? '' : 'metric-missing'}">${pct(isNumber(lv.max_drawdown) ? Math.abs(lv.max_drawdown) : null)}</td>
+                <td class="${isNumber(lv.annual_volatility) ? '' : 'metric-missing'}" title="${esc(lv.annualization_note || '')}">
+                  ${isNumber(lv.annual_volatility) ? `${pct(lv.annual_volatility)} <span class="live-sharpe-inline">/ ${decimal(lv.sharpe)}</span>` : '—'}
+                </td>
+              </tr>`;
+            }).join('')}
+          </tbody>
+        </table>
+      </div>` : empty('暂无每日实盘策略', '当前未检测到启用的每日实盘交易策略。')}
+      <div class="table-footnote">
+        <span>实盘收益采用时间加权（TWR）算法，自动剥离存取款影响；实盘不足 20 交易日不做年化与 Sharpe 外推。</span>
+        <span>点击任意行查看实盘逐日净值曲线与当前持仓明细</span>
+      </div>
+    </section>
+
+    ${shadows.length ? `<details class="lane-detail-summary">
+      <summary>研究影子信号（未开启实盘下单 · ${number(shadows.length)} 项）</summary>
+      <div class="live-shadow-list">
+        ${shadows.map(s => `<div class="live-shadow-item">
+          <div>
+            <strong>${esc(s.name)}</strong> <code>${esc(s.strategy_id)}</code>
+            <span class="badge badge-neutral">研究影子 · 0 资金</span>
+          </div>
+          <p>${esc(s.audit?.reason || '仅影子运行，订单关闭，不参与实盘资金交易。')}</p>
+        </div>`).join('')}
+      </div>
+    </details>` : ''}
+
+    <details class="source-details">
+      <summary>数据来源与口径说明</summary>
+      <p>${esc(data.evidence || '')}</p>
+      <p>历史回测指标取自 <code>reports/live-deployed-strategies-audit-20261208/summary.json</code>（银行等权取同报告第 2 节 6 股等权获奖回测，并明确标注与 2 股实盘口径差异）。实盘净值按 NAS MySQL <code>daily_signal_portfolio_snapshot</code>（<code>source='ths_portfolio_sync'</code>）逐日收盘权益结合 <code>capital_flows</code> 资金流水计算时间加权净值（TWR）。</p>
+    </details>
+  `;
+}
+
+function openLiveDailyStrategy(sid) {
+  const item = list(state.liveDaily?.strategies).find(s => s.strategy_id === sid);
+  if (!item) return;
+  state.detailId = `live:${sid}`;
+  if (!dialog.open) dialog.showModal();
+  const bt = item.backtest || {};
+  const lv = item.live || {};
+  const navPoints = list(lv.nav_series).map(pt => ({ date: pt.date, strategy: pt.nav }));
+  const isFix = item.recommendation === 'FIX_OR_REPLACE';
+
+  $('#detail-content').innerHTML = `
+    <header class="detail-header">
+      <div class="detail-title-row">
+        <div>
+          <p class="eyebrow">LIVE DAILY STRATEGY · ${esc(item.lane_name)}</p>
+          <h2 id="detail-title">${esc(item.name)}</h2>
+          <p class="detail-id">${esc(item.strategy_id)}</p>
+        </div>
+        <button class="button button-icon" data-action="close-detail" aria-label="关闭策略详情">${closeIcon}</button>
+      </div>
+      <div class="detail-tags">
+        <span class="badge badge-emerald">每日实盘交易</span>
+        ${liveDailyAuditBadge(item)}
+        <span class="badge badge-neutral">最新信号 ${esc(item.latest_signal?.as_of_date || '—')}</span>
+        <span class="badge badge-neutral">累计成交 ${number(lv.ledger_trade_count)} 笔</span>
+      </div>
+    </header>
+    <div class="detail-body">
+      <div class="lookahead-alert-card ${isFix ? '' : 'is-warning'}">
+        <div class="lookahead-alert-head">
+          <h4>${isFix ? '⚠ 实盘防前视审计：建议修复或替换' : 'ℹ 实盘防前视审计：保留并持续监控'}</h4>
+          <span class="badge ${isFix ? 'badge-danger-solid' : 'badge-warning'}">${esc(item.hard_lookahead_severity || item.recommendation || '已审计')}</span>
+        </div>
+        <p>${esc(item.audit?.reason || '')}</p>
+        ${bt.basis ? `<p class="lookahead-alert-report">回测口径：${esc(bt.basis)} · 审计报告：<code>${esc(item.audit?.report || 'reports/live-deployed-strategies-audit-20261208/README.md')}</code></p>` : ''}
+      </div>
+
+      <section class="detail-section">
+        <h3>历史回测 vs 实盘以来 · 核心指标对比</h3>
+        <div class="live-compare-grid">
+          <div class="live-compare-card">
+            <p class="live-compare-title">历史回测（${esc(bt.window || '—')}）</p>
+            <dl class="live-compare-dl">
+              <div><dt>年化收益</dt><dd class="${isNumber(bt.annual_return) && bt.annual_return >= 0 ? 'metric-positive' : ''}">${pct(bt.annual_return)}</dd></div>
+              <div><dt>累计收益</dt><dd>${pct(bt.total_return)}</dd></div>
+              <div><dt>最大回撤</dt><dd>${pct(isNumber(bt.max_drawdown) ? Math.abs(bt.max_drawdown) : null)}</dd></div>
+              <div><dt>Sharpe</dt><dd>${decimal(bt.sharpe)}</dd></div>
+            </dl>
+          </div>
+          <div class="live-compare-card is-live">
+            <p class="live-compare-title">实盘以来（${esc(lv.start_date || '—')} — ${esc(lv.as_of_date || '—')} · ${number(lv.trading_days)} 交易日）</p>
+            <dl class="live-compare-dl">
+              <div><dt>TWR 累计收益</dt><dd class="${isNumber(lv.total_return) ? (lv.total_return >= 0 ? 'metric-positive' : 'metric-negative') : ''}">${pct(lv.total_return)}</dd></div>
+              <div><dt>实盘盈亏</dt><dd>${rmb(lv.pnl, true)}</dd></div>
+              <div><dt>实盘最大回撤</dt><dd>${pct(isNumber(lv.max_drawdown) ? Math.abs(lv.max_drawdown) : null)}</dd></div>
+              <div><dt>年化波动 / Sharpe</dt><dd>${isNumber(lv.annual_volatility) ? `${pct(lv.annual_volatility)} / ${decimal(lv.sharpe)}` : '不足20日不年化'}</dd></div>
+            </dl>
+          </div>
+        </div>
+      </section>
+
+      <section class="detail-section">
+        <div class="section-heading">
+          <h3>实盘逐日净值曲线（TWR，起点 = 1.00）</h3>
+          <p>${esc(lv.annualization_note || '')}</p>
+        </div>
+        <div class="chart-panel">
+          <div class="chart-title">同花顺同步实盘路径<span>已按资金流水做时间加权剥离 · 悬停查看逐日净值与回撤</span></div>
+          ${navChart(navPoints, { unusable: false })}
+        </div>
+      </section>
+
+      <section class="detail-section">
+        <h3>当前实盘持仓（总权益 ${rmb(lv.total_value)} · 现金 ${rmb(lv.cash)} / ${isNumber(lv.cash_weight_pct) ? `${lv.cash_weight_pct.toFixed(1)}%` : '—'}）</h3>
+        ${list(lv.holdings).length ? `<div class="table-container"><table class="comparison-table">
+          <thead><tr><th scope="col">代码</th><th scope="col">名称</th><th scope="col">持仓股数</th><th scope="col">成本价</th><th scope="col">当前市值</th><th scope="col">仓位占比</th></tr></thead>
+          <tbody>${list(lv.holdings).map(h => `<tr><td><code>${esc(h.symbol)}</code></td><td>${esc(h.name || '—')}</td><td>${number(h.shares)}</td><td>${isNumber(h.cost_basis) ? h.cost_basis.toFixed(3) : '—'}</td><td>${rmb(h.value)}</td><td>${isNumber(h.weight_pct) ? `${h.weight_pct.toFixed(2)}%` : '—'}</td></tr>`).join('')}</tbody>
+        </table></div>` : '<p class="comparison-note">当前为空仓状态（100% 现金）。</p>'}
+      </section>
+
+      ${list(lv.capital_flows).length ? `<section class="detail-section">
+        <h3>实盘资金流水记录（已做 TWR 剥离）</h3>
+        <ul class="limitation-list">${list(lv.capital_flows).map(fl => `<li>${esc(fl.effective_date)}：${rmb(fl.amount, true)}（流水号 <code>${esc(fl.flow_id || '—')}</code>）</li>`).join('')}</ul>
+      </section>` : ''}
+    </div>
+  `;
+  bindInteractiveChart();
+  $('[data-action="close-detail"]', dialog)?.focus();
+}
+
 async function route() {
   const version = ++state.routeVersion;
   clearTimeout(pollTimer);
+  const isLiveDaily = location.hash === '#live-daily';
   const match = location.hash.match(/^#lane\/(.+)$/);
   let nextLane = null;
-  if (match) {
+  if (!isLiveDaily && match) {
     try { nextLane = decodeURIComponent(match[1]); } catch { nextLane = null; }
   }
   if (nextLane !== state.laneId) {
@@ -1217,13 +1495,31 @@ async function route() {
     state.comparisonGroup = 'all';
     state.cohort = 'continuous';
   }
+  state.view = isLiveDaily ? 'live_daily' : nextLane ? 'lane' : 'overview';
   state.laneId = nextLane;
   if (dialog.open) dialog.close();
   renderNavigation();
-  if (!state.laneId) {
+  if (state.view === 'overview') {
     page.setAttribute('aria-busy', 'false');
     renderOverview();
     schedulePoll();
+    return;
+  }
+  if (state.view === 'live_daily') {
+    page.setAttribute('aria-busy', 'true');
+    page.innerHTML = loading('正在读取每日实盘策略的历史回测与同花顺实时净值…');
+    try {
+      const data = await api('/api/live-daily', { bypassCache: true });
+      if (version !== state.routeVersion) return;
+      state.liveDaily = data;
+      renderLiveDaily();
+      renderNavigation();
+      schedulePoll();
+    } catch (error) {
+      if (version === state.routeVersion) renderError(page, error.message);
+    } finally {
+      if (version === state.routeVersion) page.setAttribute('aria-busy', 'false');
+    }
     return;
   }
   page.setAttribute('aria-busy', 'true');
@@ -1416,6 +1712,7 @@ document.addEventListener('click', event => {
 
   const button = event.target.closest('button');
   if (button) {
+    if (button.dataset.liveStrategy) { openLiveDailyStrategy(button.dataset.liveStrategy); return; }
     if (button.dataset.strategy) { openStrategy(button.dataset.strategy); return; }
     if (button.dataset.sort) {
       const sort = button.dataset.sort;
@@ -1439,7 +1736,12 @@ document.addEventListener('click', event => {
     return;
   }
 
-  // Click anywhere on a strategy row to open detail drawer
+  // Click anywhere on a live-daily row or strategy row to open detail drawer
+  const liveRowEl = event.target.closest('tr[data-open-live-strategy]');
+  if (liveRowEl && !window.getSelection()?.toString()) {
+    openLiveDailyStrategy(liveRowEl.dataset.openLiveStrategy);
+    return;
+  }
   const rowEl = event.target.closest('tr[data-open-strategy]');
   if (rowEl && !window.getSelection()?.toString()) {
     openStrategy(rowEl.dataset.openStrategy);
