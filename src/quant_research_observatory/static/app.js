@@ -13,7 +13,7 @@ const state = {
   benchmark: 'csi300',
   tablePage: 0,
   comparisonGroup: 'all',
-  sortMode: 'grouped',
+  sortMode: 'flat',
   query: '',
   usabilityFilter: 'all',
   filter: 'all',
@@ -689,12 +689,12 @@ function contextCell(row) {
 function groupControls() {
   const groups = groupsForLane().filter(id => list(state.lane?.strategies).some(row => comparisonGroup(row) === id));
   return `<div class="comparison-context">
-    <label class="select-wrap"><span>比较组</span><select id="comparison-group"><option value="all">全部 · ${state.sortMode === 'grouped' ? '分组排序' : '跨组浏览'}</option>${groups.map(id => `<option value="${esc(id)}" ${state.comparisonGroup === id ? 'selected' : ''}>${esc(groupLabel(id))} · ${esc(id.slice(0, 8))}</option>`).join('')}<option value="unknown" ${state.comparisonGroup === 'unknown' ? 'selected' : ''}>比较组未确认</option></select></label>
+    <label class="select-wrap"><span>比较组</span><select id="comparison-group"><option value="all">全部 · ${state.sortMode === 'grouped' ? '分组排序' : '全局排序'}</option>${groups.map(id => `<option value="${esc(id)}" ${state.comparisonGroup === id ? 'selected' : ''}>${esc(groupLabel(id))} · ${esc(id.slice(0, 8))}</option>`).join('')}<option value="unknown" ${state.comparisonGroup === 'unknown' ? 'selected' : ''}>比较组未确认</option></select></label>
     <div class="segmented" role="group" aria-label="排序模式">
-      <button type="button" data-sort-mode="grouped" aria-pressed="${state.sortMode === 'grouped'}" title="仅在相同日期、资金和 Base 的比较组内排序">组内严格排序</button>
-      <button type="button" data-sort-mode="flat" aria-pressed="${state.sortMode === 'flat'}" title="跨比较组按数值全局排序，仅供浏览参考">跨组浏览排序</button>
+      <button type="button" data-sort-mode="flat" aria-pressed="${state.sortMode === 'flat'}" title="按所选列数值全局排序，直观对比各候选">全局数值排序</button>
+      <button type="button" data-sort-mode="grouped" aria-pressed="${state.sortMode === 'grouped'}" title="仅在相同日期、资金和 Base 的比较组内分别排序">按比较组分段</button>
     </div>
-    <p>${state.sortMode === 'grouped' ? '按实际日期、资金、Base 与情景分组；数值仅在各组内排序。' : '当前为跨组全局数值排序（仅供快速浏览，不同窗口/资金不可直接排名）。'}</p>
+    <p>${state.sortMode === 'grouped' ? '按实际日期、资金、Base 与情景分段；数值仅在各组内排序。' : '按所选列数值全局排序（跨比较组仅供浏览对比，注意核对每行实际窗口与资金）。'}</p>
   </div>`;
 }
 
@@ -912,7 +912,7 @@ function renderTable() {
   <div class="table-footnote">
     <span class="table-result-status" role="status">共 ${number(rows.length)} 项策略 · ${esc(cohortLabel(state.cohort))}</span>
     ${pages > 1 ? `<div class="pagination"><button class="button button-quiet" data-action="previous-page" aria-label="上一页策略" ${state.tablePage === 0 ? 'disabled' : ''}>← 上一页</button><span>${state.tablePage + 1} / ${pages}</span><button class="button button-quiet" data-action="next-page" aria-label="下一页策略" ${state.tablePage >= pages - 1 ? 'disabled' : ''}>下一页 →</button></div>` : ''}
-    <span>红边与年化删除线 = 前视偏差不可用 · ✓ 表示完整周期已核验 · ${state.sortMode === 'grouped' ? '数值仅组内排序' : '跨组浏览排序'}</span>
+    <span>红边与年化删除线 = 前视偏差不可用 · ✓ 表示完整周期已核验 · ${state.sortMode === 'grouped' ? '按比较组内排序' : '按所选列全局排序'}</span>
   </div>`;
 }
 
