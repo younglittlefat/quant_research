@@ -108,3 +108,28 @@ def test_verified_evidence_reused_until_manifest_change_or_hourly_check(tmp_path
     assert len(calls) == 5 and b._evidence_checked_at == clock[0]
     assert b.for_dates(dates)['nav'] == expected['nav']
     assert [v['metrics'] for v in b.for_dates(dates)['items']] == [v['metrics'] for v in expected['items']]
+
+
+def test_extend_from_db_fills_only_days_after_frozen_evidence_end():
+    b = BenchmarkStore(store=object())
+    evidence = {
+        'factors': {c['code']: {'2020-01-02': 1.0, '2020-01-06': 1.0} for c in CATALOG},
+        'halts': {},
+        'source': {'source_revision': 'frozen-cutoff'},
+    }
+    # 2020-01-03 is inside frozen window (missing in evidence -> must NOT fallback)
+    # 2020-01-07 is strictly after 2020-01-06 cutoff -> MUST extend from DB factor
+    raw = [(c['code'], day, price, factor) for c in CATALOG
+           for day, price, factor in [
+               ('20200102', 100., 1.0),
+               ('20200103', 101., 1.0),
+               ('20200106', 102., 1.0),
+               ('20200107', 110., 1.0),
+           ]]
+    b.load_rows(raw, evidence=evidence, extend_from_db=True)
+    # Inside-window gap stays unavailable
+    assert all(item['status'] == 'unavailable' for item in b.for_dates(['2020-01-02', '2020-01-03', '2020-01-06'])['items'])
+    # Post-cutoff extension succeeds cleanly
+    extended = b.for_dates(['2020-01-02', '2020-01-06', '2020-01-07'])
+    assert all(item['status'] == 'available' for item in extended['items'])
+    assert all(item['metrics']['total_return'] == pytest.approx(0.10) for item in extended['items'])

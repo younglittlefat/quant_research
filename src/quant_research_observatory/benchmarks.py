@@ -27,7 +27,8 @@ CATALOG = [
          source_url='https://www.sse.com.cn/disclosure/fund/etflist/detail.shtml?fundid=513100'),
 ]
 METHOD = ('同一交易日历的复权收盘价参考，首日收盘归一化为1；252会话年化，'
-          '不含投资者交易佣金或整手约束；复权因子采用已留存的本次供应商版本。'
+          '不含投资者交易佣金或整手约束；冻结快照截止日前采用已留存供应商复权因子，'
+          '其后新交易日沿用 MySQL 日更复权因子。'
           '仅公告证实的停牌日沿用前一有效复权价格作持有估值，不视为成交价；'
           '其余缺价不补，不用于替换原研究Base或原科学判定。')
 
@@ -58,11 +59,16 @@ class BenchmarkStore:
             evidence = load_benchmark_evidence(self.store)
             self._evidence = evidence
             self._evidence_checked_at = time.monotonic()
-        self.load_rows(rows, evidence=self._evidence)
+        self.load_rows(rows, evidence=self._evidence, extend_from_db=True)
 
-    def load_rows(self, rows, *, evidence=None):
+    def load_rows(self, rows, *, evidence=None, extend_from_db=False):
         prices, seen, serial = {}, set(), []
         observed_quotes = set()
+        evidence_end = {
+            code: max(fmap)
+            for code, fmap in (evidence or {}).get('factors', {}).items()
+            if fmap
+        }
         for code, date, close, factor in rows:
             day = pd.Timestamp(str(date)).strftime('%Y-%m-%d')
             if (code, day) in seen:
@@ -72,8 +78,13 @@ class BenchmarkStore:
             if close is not None and np.isfinite(float(close)) and float(close) > 0:
                 observed_quotes.add((code, day))
             if evidence is not None:
-                # Never mix rounded historic DB factors with original precision.
-                factor = evidence['factors'].get(code, {}).get(day)
+                end_day = evidence_end.get(code)
+                if extend_from_db and end_day is not None and day > end_day:
+                    # Days strictly after the frozen evidence cutoff use daily MySQL adj_factor.
+                    pass
+                else:
+                    # Never mix rounded historic DB factors within the frozen evidence window.
+                    factor = evidence['factors'].get(code, {}).get(day)
             if close is None or factor is None:
                 continue
             if float(close) <= 0 or float(factor) <= 0:
@@ -92,7 +103,7 @@ class BenchmarkStore:
                     prices[code][day] = prices[code][previous]
                     marks.setdefault(code, {})[day] = declaration
         evidence_source = (evidence or {}).get('source', {})
-        revision = hashlib.sha256(json.dumps([serial, evidence_source.get('source_revision')],
+        revision = hashlib.sha256(json.dumps([serial, evidence_source.get('source_revision'), bool(extend_from_db)],
                                              separators=(',', ':')).encode()).hexdigest()
         with self._lock:
             self._prices = prices
