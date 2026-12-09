@@ -20,6 +20,8 @@ def _stock_pair_row(line, role, controls):
     label = cells[1].strip()
     if line.startswith(f'| **{role} / {role}C** '):
         return controls == [role+'-control']
+    if '-' in role and label == f'**{role} / {role.rsplit("-", 1)[1]}C**':
+        return controls == [role+'C']
     return label == f'{role} / {role}C' and controls == [role+'C']
 
 
@@ -43,13 +45,36 @@ def declared_cohorts(task, standard, workspace):
 
 def _period_link(ref, workspace, period, protocol, *, period_ref, protocol_ref, index_ref, event_ref):
     link = document(ref, workspace)
+    proposal = {k: protocol['proposal_ref'][k] for k in ('path', 'sha256')}
+    admitted = any(all(r.get(k) == v for k, v in proposal.items()) for r in period['data_admission_refs'])
+    if not admitted and link.get('original_protocol_ref'):
+        original_ref = link['original_protocol_ref']
+        require(original_ref in period['data_admission_refs']
+                and protocol.get('revision', {}).get('original_protocol') == original_ref,
+                'publication link differs from admitted original protocol')
+        original = document(original_ref, workspace)
+        verify_ref(proposal, workspace)
+        admitted = (original['proposal_ref'] == protocol['proposal_ref']
+                    and all(original[k] == protocol[k] for k in
+                            ('task_id', 'round_number', 'boards', 'periods', 'candidate_roles', 'controls',
+                             'base_roles', 'packet', 'build_sha256', 'program', 'freeze_ts', 'prior_results_visible',
+                             'require_passive_reuse', 'passive_references', 'action_adjudications_ref',
+                             'halt_adjudications_ref', 'face_values_ref', 'full_physical_prefixes',
+                             'neighbor_cagr_floor', 'independent_concentration_probe', 'incumbents'))
+                    and original['roles'].keys() == protocol['roles'].keys()
+                    and all({k:v for k,v in rule.items() if k != 'source_sha256'} ==
+                            {k:v for k,v in protocol['roles'][role].items() if k != 'source_sha256'}
+                            for role, rule in original['roles'].items())
+                    and all(original['signals'][role]['neighbors'] == protocol['signals'][role]['neighbors']
+                            for role in protocol['candidate_roles'])
+                    and all(original['period_plan'][k] == period[k] for k in
+                            ('cutoff', 'as_of', 'calendar_ref', 'regimes', 'strategy_ids')))
     require(link.get('schema') == 'formed_period_evidence_link_v1'
             and link.get('period_plan_ref') == period_ref and link.get('protocol_ref') == protocol_ref
             and link.get('study_index_ref') == index_ref and link.get('target_event_ref') == event_ref
             and link.get('task_id') == protocol['task_id'] and link.get('authorization')
             and protocol.get('period_plan') == period and period['strategy_ids'] == protocol['candidate_roles']
-            and any(all(protocol['proposal_ref'].get(k) == r[k] for k in ('path','sha256'))
-                    for r in period['data_admission_refs']),
+            and admitted,
             'formed publication link differs from the original period, proposal or evidence')
 
 
