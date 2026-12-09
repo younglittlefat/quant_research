@@ -91,7 +91,7 @@ AER 例子的原始输入键为 `base/returns/observed/drought_release`；准备
 
 自第 86 轮起，按单边 25 bps、双年化至少 30%、回撤至多 30%、夏普至少 1.12 追踪[趋势进攻探索进度](trend-offensive-30-30.md)。
 
-自第 89 轮起，按全市场无幸存动态 ETF 全集、放开调仓频率、不限风险、严格无前视（U1–U15/U6/U7/C6=0）与 2015–2019 跨周期稳健性推进[趋势无前视激进进攻螺旋计划（方案 C）](trend-debiased-aggressive-30-spiral-20261208.md)；对应的 10× 机器墙钟提速方案、P1–P6 性能反例测试契约与 A/B 验收记录见[动态 ETF 10× 提速方案与验收](dynamic-etf-10x-wallclock-optimization-20261208.md)。
+自第 89 轮起，按全市场无幸存动态 ETF 全集（R89–R93）及无幸存沪深 A 股/R96+ 沪深主板全集（R94+）、放开调仓频率、不限风险、严格无前视（U1–U15/U6/U7/C6=0）与 2015–2019 跨周期稳健性推进[趋势无前视激进进攻螺旋计划](trend-debiased-aggressive-30-spiral-20261208.md)；对应的 10× 机器墙钟提速方案与验收分别见[动态 ETF 10× 提速方案与验收](dynamic-etf-10x-wallclock-optimization-20261208.md)与[动态个股 8×–10× 提速方案与验收](dynamic-stock-10x-wallclock-optimization-20261209.md)。
 
 新增机制优先在所属模块写纯函数，复用实际相同的语义；新来源规则、不同运算顺序或不同控制保留具名实现。新增文件须纳入实际导入及源码身份，不能漏报依赖。当前只支持有限非负权重；不支持的 `policy_inputs` 仍拒绝，实际持仓/成交状态策略仍走原每账户新实例协议。
 
