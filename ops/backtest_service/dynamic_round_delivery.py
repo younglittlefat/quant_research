@@ -1,13 +1,16 @@
 """Register frozen dynamic ETF comparisons and project the original verified books."""
+from contextlib import contextmanager
+from contextvars import ContextVar
 import json
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from ops.backtest_service.admit_research_orders import immutable
 from ops.backtest_service.publish_trend_round import _project_original
 from quant_research.adapters.central import CentralStore
 from quant_research.continuity.central_ledger import MySQLResearchLedger
 from quant_research.continuity.session import load_session, reference, register_campaign_batch
-from quant_research.continuity.formed_service_delivery import bind_delivery, verified_accounts
+from quant_research.continuity.formed_service_delivery import bind_delivery, verified_accounts, formed_account_reads
 from quant_research.core.experiment import canonical_hash
 from quant_research_backtest_service.daily import daily_release
 from quant_research_backtest_service.jobs import MySQLJobs
@@ -123,9 +126,92 @@ def collect(root, cohorts, *, task_root=None):
                 workloads.append((reference(sub/'workload.json'), book_root))
                 results.append((result_path, job_id, manifest, plan['study_ref'], job['created_at']))
     specs = register_campaign_batch(ledger, campaigns)
-    for spec, (result_path, job_id, manifest, study_ref, created_at) in zip(specs, results, strict=True):
-        accounts = verified_accounts(spec, Path.cwd())
-        immutable(result_path, dict(status='completed', delivery_comparison_id=spec['comparison_id'], run_id=job_id,
-            accounts=accounts, artifact_ref=manifest['artifact_ref'], deployment_allowed=False,
-            qualification=manifest['evaluation']['qualification'], study_ref=study_ref,
-            target_evidence_at=target_event['at'], service_job_created_at=created_at))
+    with formed_account_reads():
+        for spec, (result_path, job_id, manifest, study_ref, created_at) in zip(specs, results, strict=True):
+            accounts = verified_accounts(spec, Path.cwd())
+            immutable(result_path, dict(status='completed', delivery_comparison_id=spec['comparison_id'], run_id=job_id,
+                accounts=accounts, artifact_ref=manifest['artifact_ref'], deployment_allowed=False,
+                qualification=manifest['evaluation']['qualification'], study_ref=study_ref,
+                target_evidence_at=target_event['at'], service_job_created_at=created_at))
+
+def register_round_reviews(ledger, requests, deliveries, *, expected, revision):
+    """Register the complete pending comparison set at the revision used to select it."""
+    from quant_research.continuity import session
+
+    ids = [row['comparison_id'] for row in requests]
+    delivery_ids = [row['comparison_id'] for row in deliveries]
+    if (len(ids) != len(expected) or len(delivery_ids) != len(expected)
+            or set(ids) != expected or set(delivery_ids) != expected
+            or len({d['item_id'] for d in deliveries}) != len(expected)
+            or len({Path(r['output']).resolve() for r in requests}) != len(expected)):
+        raise ValueError("Incomplete or duplicate review/delivery inventory")
+    if not ids:
+        return
+    from quant_research_backtest_service.admission import publish_once
+    from hashlib import sha256
+
+    destinations = {r['comparison_id']: Path(r['output']).resolve() for r in requests}
+    linked = {}
+    with TemporaryDirectory(prefix='formed-round-reviews-') as staging:
+        staged = [dict(r, output=str(Path(staging) / f'{i}.json')) for i, r in enumerate(requests)]
+        drafts = {}
+        for ref in session.economic_reviews(ledger, reviews=staged, expected_revision=revision):
+            raw = Path(ref['path']).read_bytes()
+            review = json.loads(raw)
+            comparison = review['comparison_id']
+            if (comparison in drafts or not review['complete'] or review['errors']
+                    or sha256(raw).hexdigest() != ref['sha256']):
+                raise ValueError("Invalid economic review for " + comparison)
+            drafts[comparison] = ref
+        if drafts.keys() != expected:
+            raise ValueError("Economic review comparison coverage differs")
+        for comparison, ref in drafts.items():
+            path = destinations[comparison]
+            path.parent.mkdir(parents=True, exist_ok=True)
+            raw = Path(ref['path']).read_bytes()
+            if sha256(raw).hexdigest() != ref['sha256']:
+                raise ValueError("Staged economic review changed")
+            publish_once(path, raw)
+            linked[comparison] = reference(path)
+    rows = [dict(d, economic_review_ref=linked[d['comparison_id']]) for d in deliveries]
+    session.record_deliveries(ledger, deliveries=rows, expected_revision=revision)
+
+_pending_reviews = ContextVar("dynamic_stock_pending_reviews", default=None)
+
+
+@contextmanager
+def round_review_batch(ledger):
+    """Gather candidate-at-a-time drivers at the same revision as whole-round drivers."""
+    task, _, revision = load_session(ledger, materialize_accounts=False)
+    reviewed = {row['comparison_id'] for row in task['deliveries'] if row.get('economic_review_ref')}
+    expected = {row['comparison_id'] for row in task['comparisons']} - reviewed
+    order = {row['comparison_id']: i for i, row in enumerate(task['comparisons'])}
+    pending = dict(order=order, ledger=ledger, expected=expected, revision=revision, reviews=[], deliveries=[], ids=set())
+    token = _pending_reviews.set(pending)
+    try:
+        yield
+        if pending['ids'] != expected:
+            raise ValueError("Missing pending stock review or delivery")
+    finally:
+        _pending_reviews.reset(token)
+
+
+def accumulate_round_reviews(ledger, requests, deliveries):
+    pending = _pending_reviews.get()
+    if pending is None:
+        return False
+    ids = {r['comparison_id'] for r in requests}
+    if (ledger is not pending['ledger'] or len(ids) != len(requests) or ids & pending['ids']
+            or not ids <= pending['expected'] or len(ids) != len(deliveries)
+            or {d['comparison_id'] for d in deliveries} != ids):
+        raise ValueError("Duplicate or unmatched stock review/delivery")
+    pending['ids'].update(ids)
+    pending['reviews'].extend(requests)
+    pending['deliveries'].extend(deliveries)
+    if ids and pending['ids'] == pending['expected']:
+        def comparison_order(row):
+            return pending['order'][row['comparison_id']]
+        register_round_reviews(ledger, sorted(pending['reviews'], key=comparison_order),
+                               sorted(pending['deliveries'], key=comparison_order),
+                               expected=pending['expected'], revision=pending['revision'])
+    return True

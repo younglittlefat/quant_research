@@ -25,7 +25,7 @@ from quant_research_signal_runtime.dynamic_etf_round import (
     account_results, form_round, registered_signals, sample_calendar, supplemental_purposes,
 )
 from .admit_research_orders import immutable, prepare, reference, source_objects, store_for
-from .dynamic_round_delivery import collect
+from .dynamic_round_delivery import collect, accumulate_round_reviews
 from .service_client import ServiceClient
 
 
@@ -96,6 +96,13 @@ class RoundInputs:
         self.root.mkdir(parents=True,exist_ok=True)
         self.central = ledger.store
         self.service = store_for(client.settings)
+
+    def in_folder(self, root):
+        from copy import copy
+        inputs = copy(self)
+        inputs.root = root
+        root.mkdir(parents=True, exist_ok=True)
+        return inputs
 
     def pin(self, path):
         ref = reference(path)
@@ -428,6 +435,8 @@ def variant_grid(panels, dates, rule, function, params, *, excluded_symbol=None)
 
 
 def deliver_review_batch(ledger, requests, deliveries):
+    if accumulate_round_reviews(ledger, requests, deliveries):
+        return
     for delivery,ref in zip(deliveries,session.economic_reviews(ledger,reviews=requests),strict=True):
         review = read(Path(ref['path']))
         if not review['complete'] or review['errors']:

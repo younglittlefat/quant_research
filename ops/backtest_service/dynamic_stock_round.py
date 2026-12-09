@@ -11,6 +11,7 @@ from quant_research.continuity import session
 from quant_research.continuity.central_ledger import MySQLResearchLedger
 from quant_research.continuity.contracts import verify_ref
 from quant_research.core import lookahead_diagnostics as diag
+from quant_research.core.experiment import canonical_hash
 from quant_research.core.evaluation import metrics
 from quant_research.core.live_selection import nomination_decision_v2
 from quant_research_signal_runtime.dynamic_etf_round import supplemental_purposes
@@ -19,7 +20,7 @@ from quant_research_signal_runtime.dynamic_stock_round import board_scope
 
 from .admit_research_orders import immutable
 from .dynamic_etf_round import RoundInputs, target_states, measured, read, review_and_deliver, search_scores
-from .dynamic_round_delivery import collect
+from .dynamic_round_delivery import collect, round_review_batch
 from .dynamic_round_report import _books, daily, table
 from .dynamic_stock_orders import SUPPLEMENTS, prepare_batch, fund_batch, stock_batch_cache
 from .service_client import ServiceClient
@@ -30,9 +31,8 @@ EARLY = "early_2015_2019"
 SCENARIOS = ("normal", "cost", "delay")
 
 
-def supplement(client, root, spec, label, updates, *, excluded=None):
+def supplement_variant(root, spec, label, updates, *, excluded=None):
     """The native service independently reforms every supplemental role from source."""
-    folder = root / "supplements" / label
     roles = {**spec["roles"], **updates}
     variant = dict(spec, roles=roles, periods={CONT: spec["periods"][CONT]}, passive_references={})
     if excluded is not None:
@@ -65,27 +65,122 @@ def supplement(client, root, spec, label, updates, *, excluded=None):
             original["definition_sha256"] = read(root / "service" / CONT / "prepared.json")[
                 "definition_sha256"
             ]
-        maturity = {r.get("listing_sessions", 100) for r in updates.values()}
-        if maturity == {90} or maturity == {110}:
-            sessions = maturity.pop()
-            variant["roles"] = {r: dict(rule, listing_sessions=sessions) for r, rule in variant["roles"].items()}
+        prior_maturity, = {r.get("listing_sessions", 100) for r in spec["roles"].values()}
+        maturity, = {r.get("listing_sessions", 100) for r in updates.values()}
+        if maturity != prior_maturity:
+            variant.pop("require_passive_reuse", None)
+            variant["roles"] = {r: dict(rule, listing_sessions=maturity) for r, rule in variant["roles"].items()}
         else:
             variant["passive_references"] = {CONT: original}
+    return variant
+
+
+def supplement_jobs(variants):
+    """Partition by the entire frozen common contract, including passive rules and origin."""
+    groups = {}
+    for variant in variants:
+        label = variant["supplement"]
+        common = {k: v for k, v in variant.items() if k not in {
+            "supplement", "roles", "controls", "candidate_roles", "candidate_ids", "control_roles", "direct_controls"
+        }}
+        common["roles"] = {r: variant["roles"][r] for r in variant["base_roles"]}
+        maturity, = {rule.get("listing_sessions", 100) for rule in variant["roles"].values()}
+        key = canonical_hash([common, maturity, label if variant.get("excluded_symbol") else None])
+        groups.setdefault(key, []).append(variant)
+    jobs = []
+    for group in groups.values():
+        first = group[0]
+        if len(group) == 1:
+            mapping = {r: r for r in first["roles"]}
+            jobs.append((first, {first["supplement"]: mapping}))
+            continue
+        roles = {r: first["roles"][r] for r in first["base_roles"]}
+        controls, bindings = {}, {}
+        for variant in group:
+            label = variant["supplement"]
+            role, = variant["candidate_roles"]
+            peer, = variant["controls"][role]
+            mapping = {role: label + "-candidate", peer: label + "-control"}
+            if label in bindings or set(mapping.values()) & roles.keys():
+                raise ValueError("Duplicate supplement role or label")
+            for old, new in mapping.items():
+                rule = variant["roles"][old]
+                if "override_role" in rule:
+                    if old != role or rule["override_role"] != peer or not rule.get("override_day"):
+                        raise ValueError("LOO override requires its frozen control and formation day")
+                    rule = dict(rule, override_role=mapping[peer])
+                roles[new] = rule
+            controls[mapping[role]] = [mapping[peer]]
+            bindings[label] = mapping
+        peers = [p for values in controls.values() for p in values]
+        pooled = dict(first, supplement="pool-" + canonical_hash(group)[:16], roles=roles, controls=controls,
+                      candidate_ids=list(controls), candidate_roles=list(controls), control_roles=peers,
+                      direct_controls=peers, supplement_bindings=bindings)
+        jobs.append((pooled, bindings))
+    return jobs
+
+
+def execute_supplement(client, root, variant, make_inputs):
+    label = variant["supplement"]
+    folder = root / "supplements" / label
     folder.mkdir(parents=True, exist_ok=True)
+    inputs = make_inputs(folder / "studies")
+    if "supplement_bindings" in variant:
+        variant = dict(variant, supplement_manifest_ref=inputs.pin(root / "supplement-manifest.json"))
     immutable(folder / "protocol-freeze.json", variant)
-    inputs = RoundInputs(
-        folder / "studies", MySQLResearchLedger("trend_following", workspace=Path.cwd()), client
-    )
     with stock_batch_cache():
         studies, counts = prepare_batch(client, inputs, variant, inputs.pin(folder / "protocol-freeze.json"))
-        result = fund_batch(client, folder, spec["round_id"] + "-" + label, studies, counts)[CONT]
-    receipt = read(folder / "service" / CONT / "verified.json")
-    return result, dict(
-        run_id=receipt["run_id"],
-        artifact=receipt["artifact"],
-        study_ref=studies[CONT],
-        factor=read(inputs.root / (CONT + "-factor.json")),
-    )
+        accounts = fund_batch(client, folder, variant["round_id"] + "-" + label, studies, counts)[CONT]
+    source = folder / "service" / CONT
+    receipt = read(source / "verified.json")
+    identity = dict(run_id=receipt["run_id"], artifact=receipt["artifact"], study_ref=studies[CONT],
+                    plan_ref=file_reference(source / "service-plan.json"),
+                    factor=read(inputs.root / (CONT + "-factor.json")))
+    return accounts, identity
+
+
+def supplement(client, root, spec, label, updates, *, excluded=None):
+    variant = supplement_variant(root, spec, label, updates, excluded=excluded)
+    return execute_supplement(client, root, variant, lambda folder: RoundInputs(
+        folder, MySQLResearchLedger("trend_following", workspace=Path.cwd()), client))
+
+
+def run_supplements(client, root, requests, make_inputs):
+    for entry in requests:
+        variant = entry["variant"]
+        rule = variant["roles"][entry["role"]]
+        if rule.get("override_day") != entry.get("loo_day") or (
+            entry.get("loo_day") and rule.get("override_role") != entry["peer"]
+        ):
+            raise ValueError("LOO differs from primary trigger peer or day")
+    if len({r["variant"]["supplement"] for r in requests}) != len(requests):
+        raise ValueError("Duplicate supplement label")
+    jobs = supplement_jobs([entry["variant"] for entry in requests])
+    manifest = root / "supplement-manifest.json"
+    immutable(manifest, dict(requests=requests, jobs=[dict(protocol=p, bindings=b) for p, b in jobs]))
+    observations = {}
+    for variant, bindings in jobs:
+        accounts, identity = measured(root, "supplement/" + variant["supplement"], execute_supplement,
+                                      client, root, variant, make_inputs)
+        source = root / "supplements" / variant["supplement"] / "service" / CONT
+        funded = read(source / "verified.json")["accounts"]
+        ids = {(a["role"], a["scenario"]): a["computation_id"] for a in funded}
+        if len(ids) != len(funded):
+            raise ValueError("Duplicate funded supplement account")
+        for entry in requests:
+            name = entry["variant"]["supplement"]
+            if name not in bindings:
+                continue
+            role, peer = (bindings[name][entry[k]] for k in ("role", "peer"))
+            candidate, a = accounts[role, "normal"]
+            control, b = accounts[peer, "normal"]
+            account_ids = {original: {sc: ids[bound, sc] for sc in SCENARIOS}
+                           for original, bound in ((entry["role"], role), (entry["peer"], peer))}
+            observations[name] = dict(**identity, comparison=name, role=role, peer=peer, account_ids=account_ids,
+                                      calendar_cagr=candidate["calendar_cagr"],
+                                      net_excess=candidate["total_return"] - control["total_return"],
+                                      bootstrap_se=diag.c3_margin_and_stress(a, b)["bootstrap_se"])
+    return observations
 
 
 def divergence_event(grid, peer, step, a, b):
@@ -150,7 +245,7 @@ def diagnostics(root, spec, results, inputs, client):
         roles=sorted(proof["roles"]),
         passive_reference=plan["source_execution"].get("passive_reference"),
     )
-    grades = {}
+    pending, requests = {}, []
     for role in spec["candidate_roles"]:
         (peer,) = spec["controls"][role]
         cfg, declaration = spec["roles"][role], spec["signals"][role]
@@ -184,26 +279,9 @@ def diagnostics(root, spec, results, inputs, client):
         purposes = supplemental_purposes(main["calendar_cagr"], flags)
 
         def rerun(label, updates, excluded=None):
-            observed, identity = measured(
-                root,
-                "supplement/" + label,
-                supplement,
-                client,
-                root,
-                spec,
-                label,
-                updates,
-                excluded=excluded,
-            )
-            m = observed[role, "normal"][0]
-            return dict(
-                **identity,
-                calendar_cagr=m["calendar_cagr"],
-                net_excess=m["total_return"] - observed[peer, "normal"][0]["total_return"],
-                bootstrap_se=diag.c3_margin_and_stress(
-                    observed[role, "normal"][1], observed[peer, "normal"][1]
-                )["bootstrap_se"],
-            )
+            requests.append(dict(role=role, peer=peer, loo_day=loo_day if label == role + "-LOO" else None, variant=supplement_variant(
+                root, spec, label, updates, excluded=excluded)))
+            return label
 
         if "parameter_neighborhood" in purposes:
             neighbors = declaration["neighbors"]
@@ -224,26 +302,35 @@ def diagnostics(root, spec, results, inputs, client):
                     )
                 values[name] = rerun(role + "-" + name, updates)
             census["neighbors"] = values
-            census["neighbor_mean"] = float(np.mean([v["calendar_cagr"] for v in values.values()]))
             if loo_day:
-                census["loo"] = dict(
-                    day=loo_day,
-                    **rerun(role + "-LOO", {role: dict(cfg, override_day=loo_day, override_role=peer)}),
-                )
-            if (
-                census["neighbor_mean"] < spec["neighbor_cagr_floor"]
-                or census.get("loo", {}).get("net_excess", 1) <= 0
-            ):
-                census["status"] = "flagged"
+                census["loo"] = dict(day=loo_day, label=rerun(
+                    role + "-LOO", {role: dict(cfg, override_day=loo_day, override_role=peer)}))
         if (
             "single_asset_exclusion" in purposes
             or spec.get("independent_concentration_probe")
             and (main["C2"]["top_asset_share"] or 0) > 0.5
         ):
             symbol = max(main["asset_pnl"], key=main["asset_pnl"].get)
-            flags["C2"]["exclusion"] = dict(symbol=symbol, **rerun(role + "-omit", {}, symbol))
+            flags["C2"]["exclusion"] = dict(symbol=symbol, label=rerun(role + "-omit", {}, symbol))
+        pending[role] = (flags, a.index)
+    observed = run_supplements(client, root, requests, lambda folder: inputs.in_folder(folder))
+    grades = {}
+    for role, (flags, dates) in pending.items():
+        census = flags["C1"]
+        if "neighbors" in census:
+            values = {k: observed[label] for k, label in census["neighbors"].items()}
+            census["neighbors"] = values
+            census["neighbor_mean"] = float(np.mean([v["calendar_cagr"] for v in values.values()]))
+            if "loo" in census:
+                loo = census["loo"]
+                loo.update(observed[loo.pop("label")])
+            if census["neighbor_mean"] < spec["neighbor_cagr_floor"] or census.get("loo", {}).get("net_excess", 1) <= 0:
+                census["status"] = "flagged"
+        if "exclusion" in flags["C2"]:
+            exclusion = flags["C2"]["exclusion"]
+            exclusion.update(observed[exclusion.pop("label")])
         grades[role] = diag.summarize_c1_to_c10(
-            flags, start=str(a.index[0].date()), end=str(a.index[-1].date()), sessions=len(a)
+            flags, start=str(dates[0].date()), end=str(dates[-1].date()), sessions=len(dates)
         )
     return grades
 
@@ -467,7 +554,7 @@ def opening_valuation_revision(root, spec, ledger):
     return folder, revised
 
 
-def run(spec_file, *, revise_opening_valuation=False):
+def run(spec_file, *, revise_opening_valuation=False, identity_observer=None):
     spec = read(spec_file)
     ledger = MySQLResearchLedger("trend_following", workspace=Path.cwd())
     task, path, _ = session.load_session(ledger, materialize_accounts=False)
@@ -518,21 +605,25 @@ def run(spec_file, *, revise_opening_valuation=False):
                 raise ValueError("Frozen stock supplement differs: " + key)
         with stock_batch_cache():
             studies, counts = measured(
-                root, "prepare_stock_studies", prepare_batch, client, inputs, spec, protocol
+                root, "prepare_stock_studies", prepare_batch, client, inputs, spec, protocol, identity_observer=identity_observer
             )
             index = session.reference(inputs.root / "studies.json")
+            target_refs = [index]
+            if identity_observer:
+                target_refs.append(session.reference(inputs.root / "identity-index.json"))
             prefixes = {c: read(inputs.root / (c + "-prefixes.json")) for c in studies}
             immutable(root / "prefixes.json", prefixes)
             period = dict(
                 spec["period_plan"],
                 strategy_ids=roles,
-                data_admission_refs=[session.reference(root / "protocol-freeze.json"), index],
+                data_admission_refs=[session.reference(root / "protocol-freeze.json"), *target_refs],
             )
             immutable(root / "period-plan.json", period)
             session.record_period_plan(ledger, plan_ref=session.reference(root / "period-plan.json"))
             events = [json.loads(line) for line in Path(task["timing_path"]).read_bytes().splitlines()]
-            if not any(e.get("evidence_kind") == "targets" and index in e["evidence_refs"] for e in events):
-                session.record_evidence(ledger, evidence_kind="targets", evidence_refs=[index])
+            if not any(e.get("evidence_kind") == "targets" and all(ref in e["evidence_refs"] for ref in target_refs)
+                       for e in events):
+                session.record_evidence(ledger, evidence_kind="targets", evidence_refs=target_refs)
             results = measured(
                 root, "fund_stock_studies", fund_batch, client, root, spec["round_id"], studies, counts
             )
@@ -564,7 +655,8 @@ def run(spec_file, *, revise_opening_valuation=False):
                     stages=sorted(stages, key=lambda x: x["started_ns"]),
                 ),
             )
-        return measured(root, "review_and_deliver", review_and_deliver, root, ledger, view, results, grades)
+        with round_review_batch(ledger):
+            return measured(root, "review_and_deliver", review_and_deliver, root, ledger, view, results, grades)
 
 
 if __name__ == "__main__":

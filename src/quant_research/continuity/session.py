@@ -1238,7 +1238,7 @@ def economic_review(ledger, *, trial_id=None, comparison_id=None, report_ref, an
         report_ref=report_ref, analysis=analysis, evidence_refs=evidence_refs, output=output)])[0]
 
 
-def economic_reviews(ledger, *, reviews):
+def economic_reviews(ledger, *, reviews, expected_revision=None):
     """Build a finite read-only batch from one authenticated state.
 
     This does not register anything or lend authority to a later mutation.
@@ -1250,9 +1250,11 @@ def economic_reviews(ledger, *, reviews):
     if not reviews:
         return []
     mark = ResearchTiming.mark()
-    with readonly_session_reads():
+    from .formed_service_delivery import formed_account_reads
+    with readonly_session_reads(), formed_account_reads():
         state = ledger.status()['state']
-        body, path, _ = load_session(ledger, state=state)
+        body, path, revision = load_session(ledger, state=state)
+        require(expected_revision is None or revision == expected_revision, "economic review revision differs")
         period = None
         if body.get('period_coverage_policy') and body.get('period_plan_ref'):
             from .period_coverage import load_plan
@@ -1318,7 +1320,7 @@ def _verify_economic_review_replacement(old_ref, new_ref, spec, workspace):
 
 
 @_workload_operation
-def record_deliveries(ledger, *, deliveries):
+def record_deliveries(ledger, *, deliveries, expected_revision=None):
     """Validate a finite batch, then CAS the existing task once.
 
     Every review is checked against real accounts. Task/state/period-plan reads
@@ -1331,6 +1333,7 @@ def record_deliveries(ledger, *, deliveries):
     verify_workspace_runtime(ledger.workspace)
     state = ledger.status()['state']
     body, path, revision = load_session(ledger, state=state)
+    require(expected_revision is None or revision == expected_revision, "delivery revision differs")
     require(body['status'] == 'active', 'completed task cannot accept deliveries')
     with _operation_timer(body, path).stage('delivery_register', observed_start=mark):
         signed = (body['lane'] == 'trend_following' and
@@ -1346,7 +1349,8 @@ def record_deliveries(ledger, *, deliveries):
         specs = [spec for spec in body['comparisons'] if spec['comparison_id'] in ids]
         # Each newly sealed campaign is inspected before and after attaching the
         # delivery. Eligibility and evidence are still computed for both states.
-        with account_projections(specs + specs, single_root=True):
+        from .formed_service_delivery import formed_account_reads
+        with account_projections(specs + specs, single_root=True), formed_account_reads():
             return _record_deliveries(ledger, deliveries, state, body, path, revision, signed=True)
 
 

@@ -1,5 +1,9 @@
 """Read admitted, source-bound dynamic trend accounts into the existing campaign ledger."""
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime, timezone
+from hashlib import sha256
+from copy import deepcopy
 import json
 from collections import Counter
 from pathlib import Path
@@ -9,8 +13,60 @@ from ..core.experiment import canonical_hash
 from .contracts import require, verify_ref
 
 
+_verified_manifests = ContextVar("formed_delivery_manifests", default=None)
+
+
+@contextmanager
+def formed_account_reads():
+    token = _verified_manifests.set({})
+    try:
+        yield
+    finally:
+        _verified_manifests.reset(token)
+
+
+def authenticated_manifest(job, store, settings, plan, *, task, lane, run, trial, definition, build):
+    from quant_research_backtest_service.protocol import verify_attestation_manifest, receipt_authority
+
+    authority = receipt_authority(settings, store, job=job)
+    bindings = dict(environment=settings['environment'], trial_id=trial, task_id=task, lane=lane,
+                    definition_sha256=definition, plan_revision=plan['plan_revision'],
+                    expected_accounts=plan['accounts'], build_sha256=build, run_id=run,
+                    plan_sha256=job['plan_sha256'])
+    cache = _verified_manifests.get()
+    # Re-read the registry and resolve authority even on hits. Only identical
+    # attestation bytes, authority and expected economic axes share a check.
+    if cache is None:
+        return verify_attestation_manifest(job['attestation'], authority, **bindings)
+    authority_key = [job['run_id'], job['state']] if callable(authority) else authority
+    key = canonical_hash([job['attestation'], authority_key, bindings])
+    if key not in cache:
+        cache[key] = verify_attestation_manifest(job['attestation'], authority, **bindings)
+    return cache[key]
+
+
 def document(ref, workspace):
     return read_json(verify_ref(ref, workspace))
+
+
+def account_document(ref, workspace):
+    """Reuse decoded, byte-authenticated plan and account documents within this operation."""
+    from ..adapters.central import _cas_file_stamp, _EVIDENCE_READ
+
+    memo = _verified_manifests.get()
+    local = (Path(workspace) / ref['path']).resolve()
+    if memo is None or not local.is_file() or 'ordered_reads' in (_EVIDENCE_READ.get() or {}):
+        return document(ref, workspace)
+    stamp = _cas_file_stamp(local)
+    require(all(ref[k] == stamp[3] for k in ('bytes', 'byte_size') if k in ref),
+            'formed account evidence size differs')
+    key = (stamp, ref['sha256'])
+    if key not in memo:
+        raw = local.read_bytes()
+        require(sha256(raw).hexdigest() == ref['sha256'] and _cas_file_stamp(local) == stamp,
+                'formed account evidence changed')
+        memo[key] = json.loads(raw)
+    return deepcopy(memo[key])
 
 
 def _stock_pair_row(line, role, controls):
@@ -282,21 +338,17 @@ def verified_accounts(spec, workspace):
     from ..adapters.central import CentralStore
     from quant_research_backtest_service.daily import daily_release
     from quant_research_backtest_service.jobs import MySQLJobs
-    from quant_research_backtest_service.protocol import verify_attestation_manifest, receipt_authority
-    p = document(spec['plan_ref'],workspace)
-    w = document(spec['workload_ref'],workspace)
-    plan = document(w['service_plan_ref'],workspace)
+    p = account_document(spec['plan_ref'],workspace)
+    w = account_document(spec['workload_ref'],workspace)
+    plan = account_document(w['service_plan_ref'],workspace)
     settings = read_json(daily_release()/'installation.json')
     store = CentralStore(prefix=settings['store_prefix'],archive_root=settings['archive_root'])
     job = MySQLJobs(store,settings['environment']).get(w['run_id'])
     require(job and job['state']=='succeeded' and job['plan_sha256']==canonical_hash(plan)
-            and datetime.fromisoformat(document(p['target_event_ref'],workspace)['at'])<datetime.fromisoformat(job['created_at']),
+            and datetime.fromisoformat(account_document(p['target_event_ref'],workspace)['at'])<datetime.fromisoformat(job['created_at']),
             'formed account lacks a completed job after the original freeze')
-    manifest = verify_attestation_manifest(job['attestation'],receipt_authority(settings,store,job=job),
-                environment=settings['environment'],trial_id=plan['trial_id'],task_id=p['task_id'],lane=p['lane'],
-                definition_sha256=plan['definition_sha256'],plan_revision=plan['plan_revision'],
-                expected_accounts=plan['accounts'],build_sha256=plan['build_sha256'],run_id=w['run_id'],
-                plan_sha256=job['plan_sha256'])
+    manifest = authenticated_manifest(job, store, settings, plan, task=p['task_id'], lane=p['lane'],
+        run=w['run_id'], trial=plan['trial_id'], definition=plan['definition_sha256'], build=plan['build_sha256'])
     require(manifest['evaluation']['qualification']['formation_authenticated'] is True
             and manifest['artifact_ref']==w['artifact_ref'],'formed service receipt differs')
     by_id = {a['computation_id']:a for a in manifest['accounts']}
@@ -307,11 +359,9 @@ def verified_accounts(spec, workspace):
         parent = read_json(store.resolve(reference['plan_ref']['sha256']))
         require(origin['state']=='succeeded' and origin['plan_sha256']==canonical_hash(parent),
                 'passive plan differs from its completed service job')
-        prior = verify_attestation_manifest(origin['attestation'],receipt_authority(settings,store,job=origin),
-            environment=settings['environment'],trial_id=reference['trial_id'],task_id=parent['task_id'],lane=p['lane'],
-            definition_sha256=reference['definition_sha256'],plan_revision=parent['plan_revision'],
-            expected_accounts=parent['accounts'],build_sha256=reference['build_sha256'],run_id=reference['run_id'],
-            plan_sha256=origin['plan_sha256'])
+        prior = authenticated_manifest(origin, store, settings, parent, task=parent['task_id'], lane=p['lane'],
+            run=reference['run_id'], trial=reference['trial_id'], definition=reference['definition_sha256'],
+            build=reference['build_sha256'])
         require(prior['artifact_ref']==reference['artifact'], 'passive archive differs')
         by_id.update({a['computation_id']:a for a in prior['accounts'] if a['role'] in reference['roles']})
     result = {}
@@ -322,7 +372,7 @@ def verified_accounts(spec, workspace):
                 'formed service account role differs')
         member, = [r for r in account['evidence'] if r['path']=='accounts/'+aid+'/manifest.json']
         local = Path(spec['account_root'])/member['path']
-        native = document(dict(path=str(local),sha256=member['sha256']),workspace)
+        native = account_document(dict(path=str(local),sha256=member['sha256']),workspace)
         require(native['identity']==row['identity'] and native['audit']['status']=='passed'
                 and native['audit']['sessions']==len(spec['sessions']),'formed account audit differs')
         result[role] = dict(**row,manifest_sha256=member['sha256'],audit=native['audit'])

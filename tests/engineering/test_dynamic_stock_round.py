@@ -706,11 +706,16 @@ def test_w2_and_independent_c2_dispatch(tmp_path, monkeypatch, positive):
         accounts.update({(role, s): (m, series) for s in driver.SCENARIOS})
     calls = {}
 
-    def substitute(client, root, spec, label, updates, *, excluded):
+    def substitute(root, spec, label, updates, *, excluded):
         calls[label] = (updates, excluded)
-        return accounts, dict(run_id=label, artifact=shared)
+        return dict(supplement=label)
 
-    monkeypatch.setattr(driver, "supplement", substitute)
+    def observe(client, root, requests, factory):
+        return {r["variant"]["supplement"]: dict(calendar_cagr=accounts["candidate","normal"][0]["calendar_cagr"],
+                                                 net_excess=0.0) for r in requests}
+
+    monkeypatch.setattr(driver, "supplement_variant", substitute)
+    monkeypatch.setattr(driver, "run_supplements", observe)
     grades = driver.diagnostics(tmp_path, spec, {cohort: accounts}, SimpleNamespace(root=studies), None)
     assert calls["candidate-omit"] == ({}, "champion")
     if positive:
@@ -765,6 +770,7 @@ def test_supplement_retains_full_excluded_world_and_reuses_unchanged_bases(tmp_p
 
     def fund(client, folder, round_id, studies, counts):
         (folder / "service" / cohort).mkdir(parents=True)
+        immutable(folder / "service" / cohort / "service-plan.json", {"execution": {}})
         immutable(folder / "service" / cohort / "verified.json", parent)
         return {cohort: {}}
 

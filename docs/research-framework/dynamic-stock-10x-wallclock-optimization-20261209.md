@@ -143,6 +143,12 @@
    - **A3｜跨 5 候选合批中央复盘与交付登记**：在 `ops/backtest_service/dynamic_round_delivery.py` 与 `src/quant_research/continuity/` 将 5 次串行 `economic_review_register` / `delivery_register` 合批为单次 45 复盘与 45 交付原子登记，同次操作内按摘要复用不可变计划与回执核验；
    - **工作站余量收紧（回应 R99 7.994 GiB 轻微触线）**：在不修改 `dynamic_stock_round.py`/`dynamic_stock_execution.py` 摘要前提下，在 `ops/backtest_service/` 派发前按未舍入字节核查实际可用内存，严守 **≥8.00 GiB** 底线与 ≤4 并发。
 3. **暂缓 Tier B 决策**：暂不改动 `src/quant_research_signal_runtime/dynamic_stock_round.py` 或 `dynamic_stock_execution.py`（避免打断 R96 108 户 O2 复用并触发一次性 378 户刷新），待 Tier A 落地并跑完 R100 实轮观测剩余 `order_signals` 耗时后，再按实测回本轮数 `ceil(F/S)` 决定是否立项 Tier B。
-4. **Tier A 固定输入 A/B 验收标准（P17/P18/P19/P21 + R99 72 户补测 Exact）**：
-   - 在独立工程输出根，以冻结 **R99 12 组触发补测清单（72 个补测账户 × 8 表 = 576 张 Parquet）**做同机冷/温 A/B：断言全部 **576/576 张 Parquet 账表逐行、逐字节 SHA 与 R99 原件 100% 一致**、未舍入 W2/LOO 诊断字段完全一致、补测墙钟显著大幅下降（对比 R99 2,052.23 s 墙钟 / 1,040.98 s 机器）、R96 9 组 108 户原生 O2 零回退、主机最低可用内存严格 **≥ 8.00 GiB**；
-   - 补齐回归反例 **P17（合批补测错 peer/错日/分桶与 72 户精确性）**、**P18（独立身份观察器抓包篡改/别名/未来行）**、**P19（合批交付重复/缺页/原子性）**、**P21（`program_identity` 锁定与 O2 fail-closed）**，全量通过 `ops/verify_gate.ps1`。
+4. **Tier A 固定输入 A/B 验收标准与实测结果（2026-12-09 Root 独立核验通过，P17/P18/P19/P21 全绿）**：
+   - **跨 Lane 通用优先准则（2026-12-09 用户常驻指令）**：所有墙钟最优先的优化措施必须沉淀为**跨 lane 通用公共基础设施**（如本批 A3 直接落在全 6 线共用的 `src/quant_research/continuity/session.py` + `formed_service_delivery.py` + `ops/backtest_service/dynamic_round_delivery.py`，A1/A2 与 ≥8.00 GiB 资源余量守护落在通用批服务层 `ops/backtest_service/`），绝不写死在单一 lane 私有脚本内；对单策略或专项测试出现的明显性能劣化则顺手一并修复。
+   - **冻结 R99 12 组触发补测（72 户 × 8 表 = 576 张 Parquet）固定输入 A/B 实测**（[工程报告](../../reports/tier-a-supplement-batching-benchmark-20261209/README.md) · [summary.json](../../reports/tier-a-supplement-batching-benchmark-20261209/summary.json)）：
+     - **墙钟**：`2,052.23 s（34.2 min，12 串行作业）→ 294.55 s（4.9 min，1 合批作业）` = **`6.97×`**（计入 `31.01 s` 源包预热为 `325.56 s = 6.30×`；两次全冷客户端缓存实测 `308.19 s = 6.66×` / `314.64 s = 6.52×`），单轮重补测立省 **~29 分钟**；
+     - **机器墙钟**：`1,040.98 s（17.35 min）→ 154.09 s（2.57 min）` = **`6.76×`**；
+     - **零损精确性**：全部 **576/576 张 Parquet 账表**在 schema、行序、数值与字节 SHA-256 上与 R99 串行原件 **100% 逐字节一致**；全部 12 条未舍入 W2/LOO 诊断记录一致；
+     - **原生 O2 与零破坏**：受保护 `dynamic_stock_round.py` / `dynamic_stock_execution.py` 与 `four-lane-rust-3597cc297b69` 摘要逐字节不变；R96 9 组 **108/108 被动账户**全通原生验签，合批作业新算被动为 **0**；
+     - **A2/A3 核验**：36 个客户端四世界全部经可插拔 `identity_observer` 单遍通过（复核已存证明仅 `6.27 s`）；A3 离线合批重放逐字节复现全部 **45/45** R99 经济复盘与交付链接；
+     - **工作站余量与门禁**：最终回放最低可用内存 **`11.307 GiB`**（三次实验最低 `10.665 GiB`，严格高于 `8.00 GiB` 底线），峰值客户端+服务 RSS **`3.060 GiB`**，最大并发 `4`；`ops/verify_gate.ps1` **212 项测试全绿**（含 P17/P18/P19/P21）；6 份 NAS 证据包独立恢复验 SHA 通过，临时目录移交 `D:\cleanup\tier-a-supplement-batching-20261209`。

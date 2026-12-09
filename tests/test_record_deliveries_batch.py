@@ -274,3 +274,13 @@ def test_signed_review_repair_recovers_event_after_saved_revision(tmp_path, monk
     assert len(after) == len(before) + 1 and after[-1]['review_repair_id'] == canonical_hash(body['delivery_review_revisions'][0])
     assert session.record_deliveries(ledger, deliveries=[repaired]) == body['deliveries']
     assert events(ledger) == after
+
+def test_p19_stale_round_snapshot_rejects_reviews_and_deliveries(tmp_path, monkeypatch):
+    ledger, entries = prepared(tmp_path, monkeypatch, count=1)
+    _, path, revision = session.load_session(ledger)
+    before = path.read_bytes()
+    with pytest.raises(EvidenceError, match='review revision differs'):
+        session.economic_reviews(ledger, reviews=[{}], expected_revision='stale')
+    with pytest.raises(EvidenceError, match='delivery revision differs'):
+        session.record_deliveries(ledger, deliveries=entries, expected_revision='stale')
+    assert path.read_bytes() == before and session.load_session(ledger)[2] == revision

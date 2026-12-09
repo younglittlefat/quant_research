@@ -6,6 +6,8 @@ from threading import Condition
 from multiprocessing import get_context
 from quant_research_signal_runtime import resource_governor as governor
 import inspect
+import json
+import time
 import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -119,6 +121,35 @@ def blind_ledger_check(binary, source, market, rules, dates, parent, *, rebuild_
     return dict(start=dates[0], end=dates[-1], scenario="normal", worlds=results)
 
 
+def verify_supplement_bindings(protocol, manifest):
+    """Reconcile the consumed multi-role contract to each original trigger before funding."""
+    name = protocol["supplement"]
+    matched = [job for job in manifest["jobs"] if job["protocol"]["supplement"] == name]
+    require(len(matched) == 1, "unknown_stock_supplement_job")
+    job = matched[0]
+    require(job["protocol"] == {k: v for k, v in protocol.items() if k != "supplement_manifest_ref"}
+            and job["bindings"] == protocol["supplement_bindings"], "stock_supplement_manifest_differs")
+    originals = {r["variant"]["supplement"]: r for r in manifest["requests"]}
+    roles = []
+    for label, mapping in job["bindings"].items():
+        request = originals[label]
+        variant = request["variant"]
+        role, peer = request["role"], request["peer"]
+        candidate, control = mapping[role], mapping[peer]
+        require(variant["controls"][role] == [peer] and protocol["controls"][candidate] == [control],
+                "stock_supplement_control_differs")
+        rule = protocol["roles"][candidate].copy()
+        if request.get("loo_day"):
+            require(rule.get("override_day") == request["loo_day"] and rule.pop("override_role", None) == control,
+                    "stock_supplement_override_differs")
+            rule["override_role"] = peer
+        require(rule == variant["roles"][role] and protocol["roles"][control] == variant["roles"][peer],
+                "stock_supplement_rule_differs")
+        roles.extend((candidate, control))
+    require(len(roles) == len(set(roles)) and set(roles) == set(protocol["roles"]) - set(protocol["base_roles"]),
+            "stock_supplement_roles_differ")
+
+
 def form_stock_study(study, strategy, matrix, source_file, resolve, files, target, output, binary, timer, *,
                      report_passives=False):
     roles = strategy["roles"]
@@ -143,6 +174,14 @@ def form_stock_study(study, strategy, matrix, source_file, resolve, files, targe
     require(all(protocol.get(k) == market.get(k) for k in SUPPLEMENTS), "stock_supplement_protocol_differs")
     require(signals.board_scope(protocol) == signals.board_scope(market), "stock_boards_protocol_differs")
     source_hashes = {}
+    if "supplement_bindings" in protocol:
+        ref = protocol["supplement_manifest_ref"]
+        path = resolve(ref)
+        raw = path.read_bytes()
+        from hashlib import sha256
+        require(ref == dict(bytes=len(raw), sha256=sha256(raw).hexdigest()), "stock_supplement_manifest_bytes")
+        verify_supplement_bindings(protocol, parse_json(raw))
+        source_hashes[path] = ref["sha256"]
     packs = supplement_packs(market, resolve, source_hashes)
     files.update(source_hashes)
     if functions or any("function" in rule for rule in protocol.get("roles", {}).values()):
@@ -364,17 +403,49 @@ def freeze_study(inputs, client, spec, cohort, market, strategy, grids, *, repor
     )
 
 
-def _form_cohort(archive, folder, spec, cohort, audit_round):
+def observe_world(prepare, observer, world_name, *args, **kwargs):
+    """Bind a selector observer in private globals. Other client and service calls retain their own globals."""
+    if observer is None:
+        return prepare(*args, **kwargs)
+    from copy import deepcopy
+    from types import FunctionType
+    from functools import wraps
+
+    view = observer.world(world_name)
+
+    def registered(configs):
+        def wrap(role, fn):
+            @wraps(fn)
+            def select(**panels):
+                snapshot = deepcopy(panels)
+                view.observe_inputs(role, snapshot)
+                selected = list(fn(**panels))
+                view.observe_selection(role, snapshot, tuple(selected))
+                return selected
+            return select
+        return {role: wrap(role, fn) for role, fn in signals.stock_functions(configs).items()}
+
+    kernel = prepare.__wrapped__
+    private = FunctionType(kernel.__code__, dict(kernel.__globals__, stock_functions=registered),
+                           kernel.__name__, kernel.__defaults__, kernel.__closure__)
+    private.__kwdefaults__ = kernel.__kwdefaults__
+    result = signals._own_packet(private)(*args, **kwargs)
+    view.verify_grid(deepcopy(result[1]), list(result[2]), dict(kwargs["factor_trace"]))
+    return result
+
+
+def _form_cohort(archive, folder, spec, cohort, audit_round, identity_observer=None):
     from .dynamic_etf_round import measured
     packet_ref = spec["packet"]
     first, last = spec["periods"][cohort]
+    observer = identity_observer(archive, spec, cohort) if identity_observer else None
     prefixes, theory, factor_trace = {}, {}, {}
     physical = bool(spec.get("full_physical_prefixes") and not spec.get("supplement"))
     cutoff_factors = {} if physical else None
     _, grids, dates = measured(
         folder.parent,
         "formation/" + cohort + "/normal",
-        signals.prepare_cohort,
+        observe_world, signals.prepare_cohort, observer, "normal",
         archive,
         packet_ref,
         None,
@@ -395,7 +466,7 @@ def _form_cohort(archive, folder, spec, cohort, audit_round):
             _, other, calendar = measured(
                 folder.parent,
                 "formation/" + cohort + "/" + world,
-                signals.prepare_cohort,
+                observe_world, signals.prepare_cohort, observer, world,
                 archive,
                 packet_ref,
                 None,
@@ -437,19 +508,76 @@ def _form_cohort(archive, folder, spec, cohort, audit_round):
             require(not factor_trace or factor["sha256"] == cutoff_factors[cutoff],
                     "stock_truncated_factor_differs_" + cutoff)
     immutable(folder / (cohort + "-grid.json"), grids)
+    if observer is not None:
+        from copy import deepcopy
+        evidence = observer.finish(deepcopy(grids), list(dates))
+        immutable(folder / (cohort + "-identity.json"), dict(
+            protocol=canonical_hash(spec), program=program_identity(), build=spec["build_sha256"],
+            cohort=cohort, grid=execution.file_reference(folder / (cohort + "-grid.json")),
+            factor=execution.file_reference(folder / (cohort + "-factor.json")),
+            dependencies=identity_observer.dependencies(), evidence=evidence))
     return dates
 
 
-def _initialize_reader(entries, scratch):
+def verify_identity_proof(folder, spec, cohort, factory):
+    proof = parse_json((folder / (cohort + "-identity.json")).read_bytes())
+    expected = dict(protocol=canonical_hash(spec), program=program_identity(), build=spec["build_sha256"],
+                    cohort=cohort, grid=execution.file_reference(folder / (cohort + "-grid.json")),
+                    factor=execution.file_reference(folder / (cohort + "-factor.json")),
+                    dependencies=factory.dependencies())
+    if any(proof[k] != value for k, value in expected.items()):
+        raise ValueError("Stale stock identity proof")
+    factory.verify_evidence(proof["evidence"], spec, cohort)
+
+
+def verify_identity_batch(inputs, client, spec, protocol_ref, studies, factory, index_ref):
+    """Authenticate an already formed batch against its original immutable index."""
+    folder = inputs.root
+    require(client.settings["build_sha256"] == spec["build_sha256"] and program_identity() == spec["program"],
+            "stock_identity_program_differs")
+    refs = [protocol_ref, spec["packet"], *(spec[k] for k in SUPPLEMENTS if k in spec)]
+    sizes = {ref["sha256"]: ref["bytes"] for ref in refs}
+    sources = inputs.service.resolve_many(sizes, expected_sizes=sizes)
+    protocol = parse_json(sources[protocol_ref["sha256"]].read_bytes())
+    require(dict(protocol, roles=role_rules(protocol)) == dict(spec, roles=role_rules(spec)),
+            "stock_identity_protocol_differs")
+    if "face_values_ref" in spec:
+        # The stock service consumes inline face values. The source pack that
+        # attests those values belongs to the input resolver's archive.
+        ref = spec["face_values_ref"]
+        raw = inputs.resolve(ref).read_bytes()
+        from hashlib import sha256
+        require(ref == dict(bytes=len(raw), sha256=sha256(raw).hexdigest())
+                and parse_json(raw)["face_values"] == spec["face_values"], "stock_identity_face_values_differ")
+    signals.stock_functions(spec["roles"])
+    path = folder / "identity-index.json"
+    require(execution.file_reference(path) == index_ref, "stock_identity_index_differs")
+    index = parse_json(path.read_bytes())
+    require(index["protocol"] == protocol_ref and index["studies"] == studies
+            and set(index["proofs"]) == set(studies) == set(spec["periods"]), "stock_identity_scope_differs")
+    spec = dict(spec, roles=role_rules(spec))
+    for cohort, proof in index["proofs"].items():
+        require(execution.file_reference(folder / (cohort + "-identity.json")) == proof
+                and execution.file_reference(folder / (cohort + "-study.json")) == studies[cohort],
+                "stock_identity_evidence_differs")
+        study = parse_json((folder / (cohort + "-study.json")).read_bytes())
+        require(study["market_ref"] == execution.file_reference(folder / (cohort + "-market.json")),
+                "stock_identity_market_differs")
+        verify_identity_proof(folder, spec, cohort, factory)
+
+
+def _initialize_reader(entries, scratch, identity_observer=None):
     governor.background_worker()
     cache = signals.PacketCache(scratch)
     cache.entries = entries
+    cache.identity_observer = identity_observer
     signals._batch_cache.set(cache)
 
 
 def _form_in_worker(packet, packs, folder, spec, cohort, audit_round):
+    identity_observer = signals._batch_cache.get().identity_observer
     with signals.verified_packet(packet, spec["packet"], **packs) as archive:
-        return _form_cohort(archive, folder, spec, cohort, audit_round)
+        return _form_cohort(archive, folder, spec, cohort, audit_round, identity_observer)
 
 
 @contextmanager
@@ -462,7 +590,26 @@ def stock_batch_cache():
         yield cache
 
 
-def prepare_batch(client, inputs, spec, protocol_ref, *, report_passives=False):
+def dispatch_capacity(root, stage, count, memory, ceiling):
+    host = governor.sample_host()
+    decision = governor.decide_workers(host, min(count, ceiling, 4), memory)
+    available = host.avail_ram_bytes if host else 0
+    reserve = max(8 * governor.GIB, decision["reserve_ram_bytes"])
+    capacity = min(4, ceiling, count, decision["workers"], max(0, available - reserve) // memory)
+    with (root / "worker-dispatch.jsonl").open("a", encoding="utf8") as stream:
+        print(json.dumps(dict(**decision, stage=stage, capacity=capacity, reserved_bytes=reserve,
+                              bytes_per_worker=memory)), file=stream)
+    if host is None:
+        raise RuntimeError("Available RAM telemetry unavailable for stock dispatch")
+    return capacity
+
+
+def wait_for_capacity(root, stage, memory):
+    while not dispatch_capacity(root, stage, 1, memory, 1):
+        time.sleep(1)
+
+
+def prepare_batch(client, inputs, spec, protocol_ref, *, report_passives=False, identity_observer=None):
     """Freeze one independently reproducible study per cohort before dispatch."""
     packet_ref = spec["packet"]
     require(
@@ -488,6 +635,10 @@ def prepare_batch(client, inputs, spec, protocol_ref, *, report_passives=False):
     functions = signals.stock_functions(spec["roles"])
     audit_round = bool(functions) or "signals" in spec or bool(spec.get("full_physical_prefixes"))
 
+    if identity_observer and not (audit_round and spec.get("full_physical_prefixes") and not spec.get("supplement")):
+        raise ValueError("Identity observer requires four worlds with physical prefixes")
+    if identity_observer and (spec["build_sha256"] != client.settings["build_sha256"] or spec["program"] != program_identity()):
+        raise ValueError("Stock observer program or native build differs")
     for role, fn in functions.items():
         ref = inputs.pin(Path(inspect.getfile(fn)))
         require(ref["sha256"] == spec["roles"][role]["source_sha256"], "stock_signal_source_differs")
@@ -514,27 +665,32 @@ def prepare_batch(client, inputs, spec, protocol_ref, *, report_passives=False):
         # inputs and temporary numeric panels can coexist during a formation.
         width = len({row["entity_id"] for row in archive.intervals})
         lookback = 1 + max(rule["lookback"] for rule in spec["roles"].values())
-        memory = max(governor.GIB, (governor.GIB // 2) + 4 * width * lookback * 9 * 8)
+        memory = (identity_observer.memory_bytes if identity_observer else 0) + max(governor.GIB, (governor.GIB // 2) + 4 * width * lookback * 9 * 8)
         workers = stack.enter_context(governor.governed_batch(inputs.root.parent, "prepare_batch", len(labels), memory))
+        workers = max(1, dispatch_capacity(inputs.root.parent, "prepare_batch", len(labels), memory, workers))
         def form_serial():
             for cohort in labels:
-                yield cohort, _form_cohort(archive, inputs.root, spec, cohort, audit_round)
+                wait_for_capacity(inputs.root.parent, "prepare_batch", memory)
+                yield cohort, _form_cohort(archive, inputs.root, spec, cohort, audit_round, identity_observer)
 
         def form_parallel():
             signals.prewarm_packet(archive, spec)
             with ProcessPoolExecutor(max_workers=workers, mp_context=get_context("spawn"),
-                                     initializer=_initialize_reader, initargs=(cache.entries, cache.root)) as pool:
+                                     initializer=_initialize_reader, initargs=(cache.entries, cache.root, identity_observer)) as pool:
                 pending = {}
                 remaining = iter(labels)
                 submitted = 0
                 while submitted < len(labels) or pending:
-                    cap = governor.dispatch_limit(inputs.root.parent, "prepare_batch", len(labels)-submitted+len(pending),
-                                                  memory, workers)
-                    while len(pending) < cap and submitted < len(labels):
+                    while submitted < len(labels) and len(pending) < dispatch_capacity(
+                        inputs.root.parent, "prepare_batch", len(labels)-submitted+len(pending), memory, workers
+                    ):
                         c = next(remaining)
                         job = pool.submit(_form_in_worker, packet, packs, inputs.root, spec, c, audit_round)
                         pending[job] = c
                         submitted += 1
+                    if not pending:
+                        time.sleep(1)
+                        continue
                     completed, _ = wait(pending, return_when=FIRST_COMPLETED)
                     for job in completed:
                         yield pending.pop(job), job.result()
@@ -559,6 +715,10 @@ def prepare_batch(client, inputs, spec, protocol_ref, *, report_passives=False):
             studies[cohort] = freeze_study(inputs, client, spec, cohort, market, strategy, grids, report_passives=report_passives)
     studies = {c: studies[c] for c in spec["periods"]}
     inputs.save("studies", studies)
+    if identity_observer:
+        proofs = {c: inputs.pin(inputs.root / (c + "-identity.json")) for c in studies}
+        index = inputs.save("identity-index", dict(protocol=protocol_ref, studies=studies, proofs=proofs))
+        verify_identity_batch(inputs, client, spec, protocol_ref, studies, identity_observer, index)
     return studies, counts
 
 
@@ -574,12 +734,13 @@ def fund_batch(client, root, round_id, studies, session_counts, *, prepare_study
 
     admission = Condition()
     active = 0
+    native_active = False
 
     def prepare(cohort):
         nonlocal active
         with admission:
-            while active >= governor.dispatch_limit(root, "fund_batch", len(studies), 2*governor.GIB, workers):
-                admission.wait()
+            while native_active or active >= dispatch_capacity(root, "fund_batch", len(studies), 2*governor.GIB, workers):
+                admission.wait(timeout=1)
             active += 1
         try:
             return measured(root, "prepare/" + cohort, prepare_study or form_study,
@@ -590,20 +751,34 @@ def fund_batch(client, root, round_id, studies, session_counts, *, prepare_study
                 admission.notify_all()
 
     def submit(cohort, formed):
-        return measured(root, "submit/" + cohort, submit_study, client, folder(cohort), formed)
+        nonlocal native_active
+        # One installed service replay may consume all four worker slots.
+        # Finish admitted preparations and hold new ones until native verification ends.
+        with admission:
+            native_active = True
+            while active:
+                admission.wait()
+        try:
+            wait_for_capacity(root, "submit", 2 * governor.GIB)
+            return measured(root, "submit/" + cohort, submit_study, client, folder(cohort), formed)
+        except BaseException:
+            release_native()
+            raise
+
+    def release_native():
+        nonlocal native_active
+        with admission:
+            native_active = False
+            admission.notify_all()
 
     def verify(cohort, submitted):
-        with ServiceClient(client.release) as reader:
-            return measured(
-                root,
-                "wait_verify/" + cohort,
-                verify_study,
-                reader,
-                folder(cohort),
-                studies[cohort],
-                round_id + "-" + cohort,
-                submitted,
-            )
+        try:
+            with ServiceClient(client.release) as reader:
+                return measured(
+                    root, "wait_verify/" + cohort, verify_study, reader, folder(cohort), studies[cohort],
+                    round_id + "-" + cohort, submitted)
+        finally:
+            release_native()
 
     def measure_account(account):
         values = account_results({"accounts": [account]}, table_reader=book)
