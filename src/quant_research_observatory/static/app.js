@@ -13,6 +13,7 @@ const state = {
   benchmark: 'csi300',
   tablePage: 0,
   comparisonGroup: 'all',
+  windowFilter: 'all',
   sortMode: 'flat',
   query: '',
   usabilityFilter: 'all',
@@ -173,6 +174,7 @@ async function changeScope(value) {
   state.filter = 'all';
   state.tablePage = 0;
   state.comparisonGroup = 'all';
+  state.windowFilter = 'all';
   state.cohort = 'continuous';
   clearTimeout(pollTimer);
   if (dialog.open) dialog.close();
@@ -686,10 +688,26 @@ function contextCell(row) {
   return `<span class="comparison-group-badge">${esc(groupLabel(context.id))}</span><span class="comparison-window">${formatWindowLines(context.windows)}</span><span class="comparison-capital">${esc(context.capital)} · ${esc(context.scenario)}</span>`;
 }
 
+function rowWindowKey(row) {
+  const ctx = comparisonContext(row);
+  return ctx.windows && ctx.windows.length ? ctx.windows[0] : null;
+}
+
+function windowsForLane() {
+  const counts = new Map();
+  for (const row of list(state.lane?.strategies)) {
+    const win = rowWindowKey(row);
+    if (win) counts.set(win, (counts.get(win) || 0) + 1);
+  }
+  return [...counts.entries()].sort((a, b) => b[1] - a[1] || b[0].localeCompare(a[0]));
+}
+
 function groupControls() {
   const groups = groupsForLane().filter(id => list(state.lane?.strategies).some(row => comparisonGroup(row) === id));
+  const windows = windowsForLane();
   return `<div class="comparison-context">
     <label class="select-wrap"><span>比较组</span><select id="comparison-group"><option value="all">全部 · ${state.sortMode === 'grouped' ? '分组排序' : '全局排序'}</option>${groups.map(id => `<option value="${esc(id)}" ${state.comparisonGroup === id ? 'selected' : ''}>${esc(groupLabel(id))} · ${esc(id.slice(0, 8))}</option>`).join('')}<option value="unknown" ${state.comparisonGroup === 'unknown' ? 'selected' : ''}>比较组未确认</option></select></label>
+    ${windows.length > 1 ? `<label class="select-wrap"><span>时间窗口</span><select id="window-filter"><option value="all">全部窗口 (${windows.length})</option>${windows.map(([win, cnt]) => `<option value="${esc(win)}" ${state.windowFilter === win ? 'selected' : ''}>${esc(win)} (${cnt})</option>`).join('')}</select></label>` : ''}
     <div class="segmented" role="group" aria-label="排序模式">
       <button type="button" data-sort-mode="flat" aria-pressed="${state.sortMode === 'flat'}" title="按所选列数值全局排序，直观对比各候选">全局数值排序</button>
       <button type="button" data-sort-mode="grouped" aria-pressed="${state.sortMode === 'grouped'}" title="仅在相同日期、资金和 Base 的比较组内分别排序">按比较组分段</button>
@@ -791,6 +809,7 @@ function renderTable() {
   const queryLower = state.query.trim().toLocaleLowerCase();
   const rows = list(state.lane.strategies).filter(row => {
     if (state.comparisonGroup !== 'all' && (state.comparisonGroup === 'unknown' ? comparisonGroup(row) !== null : comparisonGroup(row) !== state.comparisonGroup)) return false;
+    if (state.windowFilter !== 'all' && rowWindowKey(row) !== state.windowFilter) return false;
     if (queryLower) {
       const hay = `${strategyName(row)} ${strategyId(row)} ${row.item_id || ''} ${row.round_label || ''} ${row.lookahead?.badge || ''} ${row.lookahead?.short_reason || ''}`.toLocaleLowerCase();
       if (!hay.includes(queryLower)) return false;
@@ -845,7 +864,7 @@ function renderTable() {
   if (groupCountEl) {
     const totalGroups = Number(groupCountEl.dataset.totalGroups || 0);
     const visibleGroups = new Set(rows.map(comparisonGroup).filter(Boolean)).size;
-    const isFiltered = state.query.trim() || state.usabilityFilter !== 'all' || state.filter !== 'all' || state.comparisonGroup !== 'all';
+    const isFiltered = state.query.trim() || state.usabilityFilter !== 'all' || state.filter !== 'all' || state.comparisonGroup !== 'all' || state.windowFilter !== 'all';
     groupCountEl.textContent = isFiltered && totalGroups > 0
       ? `当前筛选涉及 ${visibleGroups} / ${totalGroups} 个独立比较组`
       : `${totalGroups} 个独立比较组`;
@@ -1494,6 +1513,7 @@ async function route() {
     state.pendingUsability = null;
     state.tablePage = 0;
     state.comparisonGroup = 'all';
+    state.windowFilter = 'all';
     state.cohort = 'continuous';
   }
   state.view = isLiveDaily ? 'live_daily' : nextLane ? 'lane' : 'overview';
@@ -1665,6 +1685,7 @@ async function changeCohort(value, detail = false) {
   state.cohort = value;
   state.tablePage = 0;
   state.comparisonGroup = 'all';
+  state.windowFilter = 'all';
   clearTimeout(pollTimer);
   if (state.lane) {
     renderLane();
@@ -1766,6 +1787,7 @@ document.addEventListener('input', event => {
 
 document.addEventListener('change', event => {
   if (event.target.id === 'comparison-group') { state.comparisonGroup = event.target.value; state.tablePage = 0; renderTable(); }
+  if (event.target.id === 'window-filter') { state.windowFilter = event.target.value; state.tablePage = 0; renderTable(); }
   if (event.target.id === 'strategy-filter') { state.filter = event.target.value; state.tablePage = 0; renderTable(); }
   if (event.target.dataset.control === 'cohort') changeCohort(event.target.value, event.target.dataset.detail === 'true');
   if (event.target.id === 'benchmark-select') { state.benchmark = event.target.value; changeCohort(state.cohort); }
