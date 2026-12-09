@@ -31,7 +31,19 @@ def declared_cohorts(task, standard, workspace):
     return windows
 
 
-def bind_delivery(ledger, index_ref, protocol_ref, target_event_ref):
+def _period_link(ref, workspace, period, protocol, *, period_ref, protocol_ref, index_ref, event_ref):
+    link = document(ref, workspace)
+    require(link.get('schema') == 'formed_period_evidence_link_v1'
+            and link.get('period_plan_ref') == period_ref and link.get('protocol_ref') == protocol_ref
+            and link.get('study_index_ref') == index_ref and link.get('target_event_ref') == event_ref
+            and link.get('task_id') == protocol['task_id'] and link.get('authorization')
+            and protocol.get('period_plan') == period and period['strategy_ids'] == protocol['candidate_roles']
+            and any(all(protocol['proposal_ref'].get(k) == r[k] for k in ('path','sha256'))
+                    for r in period['data_admission_refs']),
+            'formed publication link differs from the original period, proposal or evidence')
+
+
+def bind_delivery(ledger, index_ref, protocol_ref, target_event_ref, *, period_link_ref=None):
     """Append an operator-selected formed study scope to the existing task at the current time."""
     from .session import load_session, _save
     task,path,revision = load_session(ledger,materialize_accounts=False)
@@ -41,19 +53,41 @@ def bind_delivery(ledger, index_ref, protocol_ref, target_event_ref):
     require(task['status']=='active' and task['scope']=='research' and task['lane']=='trend_following'
             and task['run_id']==event['root_run_id']==event['run_id']==protocol['task_id']
             and task['round_number']==protocol['round_number']
-            and index_ref in period['data_admission_refs'] and protocol_ref in period['data_admission_refs']
             and event['event']=='evidence_available' and event['evidence_kind']=='targets'
             and index_ref in event['evidence_refs'], 'formed delivery scope lacks the original central target evidence')
     scope=dict(index_ref=index_ref,protocol_ref=protocol_ref,target_event_ref=target_event_ref,
                period_plan_ref=task['period_plan_ref'])
     existing=task.get('formed_service_delivery')
+    period_link_ref = period_link_ref or (existing or {}).get('period_link_ref')
+    if period_link_ref:
+        _period_link(period_link_ref, ledger.workspace, period, protocol, period_ref=task['period_plan_ref'],
+                     protocol_ref=protocol_ref,index_ref=index_ref,event_ref=target_event_ref)
+        index = document(index_ref,ledger.workspace)
+        require(set(index) == set(protocol['periods']) and
+                datetime.fromisoformat(protocol['freeze_ts']) <= datetime.fromisoformat(event['at']),
+                'formed study inventory or original freeze time differs')
+        for cohort, study_ref in index.items():
+            study = read_json(ledger.store.resolve(study_ref['sha256']))
+            strategy = read_json(ledger.store.resolve(study['strategy_ref']['sha256']))
+            market = read_json(ledger.store.resolve(study['market_ref']['sha256']))
+            require(study['task_id'] == task['run_id'] and study['source_execution']['cohort'] == cohort
+                    and strategy['protocol_ref']['sha256'] == protocol_ref['sha256']
+                    and [market['sessions'][0],market['sessions'][-1]] == protocol['periods'][cohort],
+                    'target-clock study does not bind the original protocol and cohort')
+        scope['period_link_ref'] = period_link_ref
+    else:
+        require(index_ref in period['data_admission_refs'] and protocol_ref in period['data_admission_refs'],
+                'formed delivery scope lacks the original central target evidence')
     if existing:
         require(all(existing[k]==v for k,v in scope.items()), 'formed delivery scope is already bound')
         return existing
     with Path(task['timing_path']).open('rb') as log:
         require(any(json.loads(line)==event for line in log if line.strip()), 'original target clock entry is absent')
     scope['registered_at']=datetime.now(timezone.utc).isoformat()
-    ledger.store.archive_evidence([index_ref,protocol_ref,target_event_ref],ledger.workspace)
+    refs = [index_ref,protocol_ref,target_event_ref]
+    if period_link_ref:
+        refs.append(period_link_ref)
+    ledger.store.archive_evidence(refs,ledger.workspace)
     task['formed_service_delivery']=scope
     _save(ledger,task,path,expected=revision)
     return scope
@@ -65,9 +99,13 @@ def comparison_spec(state, plan_ref, workload_ref, account_root, workspace):
     work = document(workload_ref,workspace)
     period = document(p['period_plan_ref'],workspace)
     bindings = period['data_admission_refs']
-    require(p['study_index_ref'] in bindings and p['protocol_ref'] in bindings,
-            'formed campaign is absent from the central period plan')
     protocol = document(p['protocol_ref'],workspace)
+    if p.get('period_link_ref'):
+        _period_link(p['period_link_ref'],workspace,period,protocol,period_ref=p['period_plan_ref'],
+                     protocol_ref=p['protocol_ref'],index_ref=p['study_index_ref'],event_ref=p['target_event_ref'])
+    else:
+        require(p['study_index_ref'] in bindings and p['protocol_ref'] in bindings,
+                'formed campaign is absent from the central period plan')
     index = document(p['study_index_ref'],workspace)
     cohort = p['cohort']
     require(index[cohort]['sha256']==p['study_ref']['sha256'],'formed cohort differs from the registered index')
@@ -118,7 +156,8 @@ def comparison_spec(state, plan_ref, workload_ref, account_root, workspace):
     if stock and role in protocol.get('signals', {}):
         # The stock proposal labels each table row with its full bold role ID.
         declared = protocol['signals'][role]['formula']
-        if declared.startswith('| **' + role + '**，'):
+        paired = declared.startswith(f'| **{role} / {role}C** ') and strategy['controls'][role] == [role+'-control']
+        if declared.startswith('| **' + role + '**，') or paired:
             formulas.add(declared)
     require(any(ref['sha256']==p['proposal_ref']['sha256'] for ref in protocol['contracts'])
             and row['formula'] in lines
@@ -193,6 +232,7 @@ def inventory(spec, task, state, workspace):
     require(task['scope']=='research' and task['run_id']==p['task_id'] and task['round_number']==p['round_number']
             and task['period_plan_ref']==p['period_plan_ref'] and task['mandate_sha256']==p['mandate_sha256']
             and scope.get('index_ref')==p['study_index_ref'] and scope.get('protocol_ref')==p['protocol_ref']
+            and scope.get('period_link_ref')==p.get('period_link_ref')
             and scope.get('target_event_ref')==p['target_event_ref'],
             'formed campaign belongs to another central task or period plan')
     event = document(p['target_event_ref'],workspace)

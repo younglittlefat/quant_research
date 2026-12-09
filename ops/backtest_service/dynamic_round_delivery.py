@@ -48,7 +48,7 @@ def collect(root, cohorts, *, task_root=None):
     events = [json.loads(line) for line in Path(task['timing_path']).read_bytes().splitlines()]
     target_event = next(e for e in events if e.get('evidence_kind')=='targets' and index in e['evidence_refs'])
     immutable(dest/'target-event.json',target_event)
-    bind_delivery(ledger,index,reference(root/'protocol-freeze.json'),reference(dest/'target-event.json'))
+    scope = bind_delivery(ledger,index,reference(root/'protocol-freeze.json'),reference(dest/'target-event.json'))
     proposal = Path(protocol['proposal_ref']['path'])
     mechanisms = set(proposal.read_text(encoding='utf8').splitlines())
     stock = protocol.get('formation_contract')=='trend_stock_round_v1'
@@ -85,6 +85,8 @@ def collect(root, cohorts, *, task_root=None):
                         study_index_ref=index,proposal_ref=reference(proposal),protocol_ref=reference(root/'protocol-freeze.json'),
                         study_ref=reference(prefix/(cohort+'-study.json')),market_ref=reference(prefix/(cohort+'-market.json')),
                         formation_ref=reference(prefix/(cohort+'-targets.json')),strategy_ref=reference(prefix/'strategy.json'))
+            if scope and scope.get('period_link_ref'):
+                plan['period_link_ref'] = scope['period_link_ref']
             immutable(folder/'plan.json',plan)
             plan_ref=reference(folder/'plan.json')
             ledger.store.archive_evidence([v for v in plan.values() if isinstance(v,dict) and 'path' in v],Path.cwd())
