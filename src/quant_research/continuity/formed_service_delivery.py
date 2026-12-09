@@ -13,6 +13,16 @@ def document(ref, workspace):
     return read_json(verify_ref(ref, workspace))
 
 
+def _stock_pair_row(line, role, controls):
+    cells = line.split('|')
+    if len(cells) < 3 or cells[0].strip():
+        return False
+    label = cells[1].strip()
+    if line.startswith(f'| **{role} / {role}C** '):
+        return controls == [role+'-control']
+    return label == f'{role} / {role}C' and controls == [role+'C']
+
+
 def declared_cohorts(task, standard, workspace):
     """Retain the standard funded periods and require every additional frozen study window."""
     from ..adapters.central import CentralStore
@@ -154,9 +164,8 @@ def comparison_spec(state, plan_ref, workload_ref, account_root, workspace):
         if section == [role] and line.startswith('**公式**'):
             formulas.add(line)
     if stock and role in protocol.get('signals', {}):
-        # The stock proposal labels each table row with its full bold role ID.
         declared = protocol['signals'][role]['formula']
-        paired = declared.startswith(f'| **{role} / {role}C** ') and strategy['controls'][role] == [role+'-control']
+        paired = _stock_pair_row(declared, role, strategy['controls'][role])
         if declared.startswith('| **' + role + '**，') or paired:
             formulas.add(declared)
     require(any(ref['sha256']==p['proposal_ref']['sha256'] for ref in protocol['contracts'])
