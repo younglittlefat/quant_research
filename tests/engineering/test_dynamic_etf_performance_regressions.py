@@ -4,6 +4,7 @@ from datetime import date, timedelta
 from hashlib import sha256
 from io import BytesIO
 import json
+import os
 from pathlib import Path
 import random
 import subprocess
@@ -440,13 +441,21 @@ def test_p7_projection_rechecks_changed_cas_bytes(tmp_path, monkeypatch):
         for _ in range(3):
             store.stage_object(source, digest)
         assert observed[target] == 1
-        target.write_bytes(b'changed archive')
+        stamp = target.stat()
+        target.write_bytes(b'Original bytes')
+        os.utime(target, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
         with pytest.raises(EvidenceError,match='archive object is corrupt'):
+            store.stage_object(source, digest)
+        stamp = source.stat()
+        source.write_bytes(b'Original bytes')
+        os.utime(source, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+        with pytest.raises(EvidenceError, match='source hash differs'):
             store.stage_object(source, digest)
     assert observed[target] == 2
 
 
-def test_p7_collector_registers_all_nine_groups_together(tmp_path, monkeypatch):
+@pytest.mark.parametrize("stock", [False, True])
+def test_p7_collector_registers_all_nine_groups_together(tmp_path, monkeypatch, stock):
     from types import SimpleNamespace
     from ops.backtest_service import dynamic_round_delivery as delivery
     from quant_research.adapters.central import CentralStore
@@ -464,7 +473,8 @@ def test_p7_collector_registers_all_nine_groups_together(tmp_path, monkeypatch):
     proposal = root/'proposal.md'
     proposal.write_text('formula',encoding='utf8')
     save(root/'protocol-freeze.json', dict(proposal_ref=reference(proposal),candidate_ids=roles,round_number=1,
-         source_sha256='source',signals={r:dict(formula='formula',mechanism=r) for r in roles}))
+         source_sha256='source',signals={r:dict(formula='formula',mechanism=r) for r in roles},
+         **(dict(formation_contract='trend_stock_round_v1',candidate_roles=roles) if stock else {})))
     timing = root/'timing.jsonl'
     save(timing, dict(evidence_kind='targets',evidence_refs=[index],at='2020'))
     save(studies/'strategy.json', {})

@@ -70,13 +70,13 @@ def publish_spec(release, output, admission, rows):
     return result
 
 
-def prepare(args, *, timer=None):
+def prepare(args, *, timer=None, store=None, stock_report_passives=False):
     mark = ResearchTiming.mark()
     require(token(args.order_trial), 'invalid_order_trial_id')
     source, target, output = (path.resolve() for path in (args.source_release, args.release, args.output))
     settings = parse_json((target / 'installation.json').read_bytes())
     old = parse_json((source / 'installation.json').read_bytes())
-    store = store_for(settings)
+    store = store if store is not None else store_for(settings)
     original = store if target == source else store_for(old)
     binary = target / 'qr-backtest.exe'
     require(reference(binary)['sha256'] == settings['build_sha256'], 'installed_order_binary_differs')
@@ -85,7 +85,8 @@ def prepare(args, *, timer=None):
         from .formed_research_orders import external_study
         require(not (args.trial_id or args.definition_sha256 or args.candidate or args.cohort),
                 'formed_study_selects_its_own_matrix')
-        study, proof_ref, cutoff, rows = external_study(original, store, formed_study, output / 'formation', binary, trial=args.order_trial, observed_start=mark, timer=timer)
+        study, proof_ref, cutoff, rows = external_study(original, store, formed_study, output / 'formation', binary, trial=args.order_trial, observed_start=mark, timer=timer,
+                                                       **({"stock_report_passives": True} if stock_report_passives else {}))
         admission = {k: study[k] for k in ('formation_contract', 'task_id', 'lane', 'strategy_ref', 'market_ref', 'accounts')}
         if 'source_execution' in study:
             admission['source_execution'] = study['source_execution']

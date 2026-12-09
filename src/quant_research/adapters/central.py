@@ -1,7 +1,7 @@
 """Shared research authority. SQL and archive I/O stay outside the core."""
 from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -110,6 +110,28 @@ def artifact_file_identity(path):
             hash_value.update(block)
             size += len(block)
     return {'sha256': hash_value.hexdigest(), 'bytes': size}
+
+
+def _cas_file_stamp(path):
+    if os.name == 'nt':
+        import ctypes
+        import msvcrt
+
+        # Windows stat exposes creation time. FileBasicInfo also returns the
+        # change time, which advances even if LastWriteTime is restored.
+        with path.open('rb') as stream:
+            info = os.fstat(stream.fileno())
+            handle = ctypes.c_void_p(msvcrt.get_osfhandle(stream.fileno()))
+            basic = (ctypes.c_int64 * 5)()
+            if not ctypes.windll.kernel32.GetFileInformationByHandleEx(
+                handle, 0, ctypes.byref(basic), ctypes.sizeof(basic)
+            ):
+                raise ctypes.WinError()
+            changed = basic[3]
+    else:
+        info = path.stat()
+        changed = info.st_ctime_ns
+    return path, info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, changed
 
 
 class CentralStore:
@@ -339,20 +361,25 @@ class CentralStore:
         cache = getattr(self, '_verified_cas', None)
         if cache is None:
             return artifact_file_identity(path)
-        def signature():
-            s = path.stat()
-            return (path, s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns)
-        key = signature()
-        if key not in cache:
-            identity = artifact_file_identity(path)
-            check(key == signature(), 'archive object changed during verification')
-            cache[key] = identity
-        return cache[key]
+        key = _cas_file_stamp(path)
+        pending = Future()
+        verified = cache.setdefault(key, pending)
+        if verified is pending:
+            try:
+                identity = artifact_file_identity(path)
+                check(key == _cas_file_stamp(path), 'archive object changed during verification')
+                pending.set_result(identity)
+            except BaseException as error:
+                pending.set_exception(error)
+                cache.pop(key, None)
+                raise
+        return verified.result()
 
     def stage_object(self, source, expected=None):
         started = time.perf_counter()
         source = Path(source)
-        digest = file_hash(source)
+        digest = (self._cas_identity(source)['sha256'] if getattr(self, '_verified_cas', None) is not None
+                  else file_hash(source))
         check(expected is None or digest == expected, 'source hash differs from registered evidence')
         item = self._stage_known_object(source, digest, self.measurements, prepare_directory=True)
         self.measurements['stage_files'] += 1

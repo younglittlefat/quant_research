@@ -1,6 +1,10 @@
 """Re-form stock targets from the frozen full source before native account sizing."""
 
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
+from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
+from threading import Condition
+from multiprocessing import get_context
+from quant_research_signal_runtime import resource_governor as governor
 import inspect
 import subprocess
 from pathlib import Path
@@ -14,7 +18,7 @@ from quant_research_signal_runtime import (
     dynamic_stock_round as signals,
 )
 
-from .admit_research_orders import immutable
+from .admit_research_orders import immutable, store_for
 from quant_research.core.experiment import canonical_hash
 from .formed_research_orders import AXES, study_matrix
 
@@ -81,7 +85,7 @@ def blind_ledger_check(binary, source, market, rules, dates, parent, *, rebuild_
             packed = folder / "market.zip"
             shared, grids, projected = signals.prepare_cohort(
                 packet, market["packet"], packed, start=dates[0], end=dates[-1],
-                roles=rules, face_values=market["face_values"], world=world,
+                roles=rules, face_values=market["face_values"], world=world, **signals.board_scope(market),
                 rebuild_membership=rebuild_membership and world != "normal",
             )
             bindings = [
@@ -115,7 +119,8 @@ def blind_ledger_check(binary, source, market, rules, dates, parent, *, rebuild_
     return dict(start=dates[0], end=dates[-1], scenario="normal", worlds=results)
 
 
-def form_stock_study(study, strategy, matrix, source_file, resolve, files, target, output, binary, timer):
+def form_stock_study(study, strategy, matrix, source_file, resolve, files, target, output, binary, timer, *,
+                     report_passives=False):
     roles = strategy["roles"]
     functions = signals.stock_functions(roles)
     groups = [set(strategy[k]) for k in ("candidate_roles", "base_roles", "control_roles")]
@@ -136,6 +141,7 @@ def form_stock_study(study, strategy, matrix, source_file, resolve, files, targe
     market = parse_json(resolve(study["market_ref"]).read_bytes())
     protocol = parse_json(resolve(strategy["protocol_ref"]).read_bytes())
     require(all(protocol.get(k) == market.get(k) for k in SUPPLEMENTS), "stock_supplement_protocol_differs")
+    require(signals.board_scope(protocol) == signals.board_scope(market), "stock_boards_protocol_differs")
     source_hashes = {}
     packs = supplement_packs(market, resolve, source_hashes)
     files.update(source_hashes)
@@ -166,7 +172,8 @@ def form_stock_study(study, strategy, matrix, source_file, resolve, files, targe
                 end=market["end"],
                 roles=roles,
                 face_values=market["face_values"],
-                workers=2,
+                workers=1,
+                **signals.board_scope(market),
                 excluded_symbol=market.get("excluded_symbol"),
             )
         require(
@@ -188,6 +195,16 @@ def form_stock_study(study, strategy, matrix, source_file, resolve, files, targe
             and all(roles[r].get("signal") in ("equal", "liquidity") for r in groups[1]),
             "stock_reference_role_differs",
         )
+    selection = {}
+    account_rows = study["accounts"]
+    if report_passives:
+        require(not passive and groups[1] and all(roles[r].get("signal") in ("equal", "liquidity") for r in groups[1]),
+                "invalid_stock_engineering_account_selection")
+        # The full frozen study and all independently re-formed target streams
+        # have been checked above. Only these selected rows incur new accounts.
+        matrix = [r for r in matrix if r["role"] not in groups[1]]
+        account_rows = [r for r in account_rows if r["role"] not in groups[1]]
+        selection["engineering_report_only_passives"] = sorted(groups[1])
     grids = {r: target_rows(grid) for r, grid in grids.items()}
     inputs = []
     for r in matrix:
@@ -205,6 +222,8 @@ def form_stock_study(study, strategy, matrix, source_file, resolve, files, targe
                 [binary, "form-stock-trend-batch", packed, batch, execution.file_reference(batch)["sha256"]]
             )
         )
+    source_hashes[packed] = shared["sha256"]
+    source_hashes[packet.source_path] = market["packet"]["sha256"]
     files.add(packed)
     source_hashes.update({Path(inspect.getfile(fn)): roles[r]["source_sha256"] for r, fn in functions.items()})
     files.update(source_hashes)
@@ -215,10 +234,12 @@ def form_stock_study(study, strategy, matrix, source_file, resolve, files, targe
         path = output / name
         immutable(path, value)
         files.add(path)
-        return execution.file_reference(path)
+        ref = execution.file_reference(path)
+        source_hashes[path] = ref["sha256"]
+        return ref
 
     bindings, rows = [], []
-    for i, (row, account, orders) in enumerate(zip(study["accounts"], inputs, orders, strict=True)):
+    for i, (row, account, orders) in enumerate(zip(account_rows, inputs, orders, strict=True)):
         require(set(row) <= set(AXES) | {"input_ref", "orders_ref"}, "invalid_stock_formed_axes")
         iref = save(f"input-{i:03}.json", account)
         oref = save(f"orders-{i:03}.json", orders)
@@ -267,7 +288,9 @@ def form_stock_study(study, strategy, matrix, source_file, resolve, files, targe
                 definition_ref=study["strategy_ref"],
                 runtime_ref=study["market_ref"],
                 shared_market_ref=shared,
+                **signals.board_scope(market),
                 **blind_check,
+                **selection,
             ),
             order_formation_build=execution.file_reference(binary)["sha256"],
         ),
@@ -283,7 +306,7 @@ def form_stock_study(study, strategy, matrix, source_file, resolve, files, targe
     return dict(study, accounts=bindings), proof, dates[-1], rows
 
 
-def freeze_study(inputs, client, spec, cohort, market, strategy, grids):
+def freeze_study(inputs, client, spec, cohort, market, strategy, grids, *, report_passives=False):
     """Use the same study/receipt layout consumed by funded_pipeline and batch delivery."""
     from .dynamic_etf_round import verified_passives
 
@@ -294,7 +317,7 @@ def freeze_study(inputs, client, spec, cohort, market, strategy, grids):
         if frozen.exists()
         else spec.get("passive_references", {}).get(cohort)
     )
-    reused = verified_passives(
+    reused = None if report_passives else verified_passives(
         client, inputs, parent, cohort, market, grids, groups[1], stock_roles=spec["roles"]
     )
     if frozen.exists() and parent and (not reused or reused[0] != parent):
@@ -339,17 +362,119 @@ def freeze_study(inputs, client, spec, cohort, market, strategy, grids):
     )
 
 
-def prepare_batch(client, inputs, spec, protocol_ref):
-    """Freeze one independently reproducible study per cohort before dispatch."""
+def _form_cohort(archive, folder, spec, cohort, audit_round):
     from .dynamic_etf_round import measured
+    packet_ref = spec["packet"]
+    first, last = spec["periods"][cohort]
+    prefixes, theory, factor_trace = {}, {}, {}
+    physical = bool(spec.get("full_physical_prefixes") and not spec.get("supplement"))
+    cutoff_factors = {} if physical else None
+    _, grids, dates = measured(
+        folder.parent,
+        "formation/" + cohort + "/normal",
+        signals.prepare_cohort,
+        archive,
+        packet_ref,
+        None,
+        start=first,
+        end=last,
+        roles=spec["roles"],
+        face_values=spec["face_values"],
+        workers=1,
+        **signals.board_scope(spec), excluded_symbol=spec.get("excluded_symbol"),
+        prefix_days=spec.get("prefix_days", {}).get(cohort, "all") if audit_round else (),
+        audit=prefixes,
+        theory=theory if audit_round else None,
+        factor_trace=factor_trace, cutoff_factors=cutoff_factors,
+    )
+    if audit_round:
+        for world in ("prefix", "u6", "u7"):
+            transformed_factor = {}
+            _, other, calendar = measured(
+                folder.parent,
+                "formation/" + cohort + "/" + world,
+                signals.prepare_cohort,
+                archive,
+                packet_ref,
+                None,
+                start=first,
+                end=last,
+                roles=spec["roles"],
+                face_values=spec["face_values"],
+                workers=1,
+                world=world,
+                rebuild_membership=bool(spec.get("full_physical_prefixes")) and world in ("u6", "u7"),
+                **signals.board_scope(spec), excluded_symbol=spec.get("excluded_symbol"),
+                prefix_days="all" if physical else spec.get("prefix_days", {}).get(cohort, "all"),
+                audit=prefixes if world == "prefix" else None,
+                factor_trace=transformed_factor,
+                physical_targets=grids if physical and world == "prefix" else None,
+                expected_factors=cutoff_factors if physical and world == "prefix" else None,
+            )
+            if other != grids or calendar != dates or transformed_factor != factor_trace:
+                raise ValueError(f"{cohort} stock targets differ in {world}")
+            del other
+        immutable(folder / (cohort + "-prefixes.json"), prefixes)
+        immutable(folder / (cohort + "-theory.json"), theory)
+        immutable(folder / (cohort + "-factor.json"), factor_trace)
+        if physical and cutoff_factors:
+            cutoffs = sorted(cutoff_factors)
+            # Restart through the first complete cadence of the slowest
+            # role, exercising prior-seat progression for every role.
+            slow_step = max(rule["step"] for rule in spec["roles"].values())
+            cutoff = dates[slow_step] if slow_step < len(dates) - 1 else cutoffs[-1]
+            factor = {}
+            _, truncated, _ = signals.prepare_cohort(
+                archive, packet_ref, None, start=first, end=cutoff, roles=spec["roles"],
+                face_values=spec["face_values"], workers=1, world="prefix", terminal_formation=True,
+                **signals.board_scope(spec), excluded_symbol=spec.get("excluded_symbol"), factor_trace=factor,
+            )
+            for role, grid in grids.items():
+                require(truncated[role] == {d: w for d, w in grid.items() if d <= cutoff},
+                        "stock_truncated_targets_differ_" + cutoff)
+            require(not factor_trace or factor["sha256"] == cutoff_factors[cutoff],
+                    "stock_truncated_factor_differs_" + cutoff)
+    immutable(folder / (cohort + "-grid.json"), grids)
+    return dates
 
+
+def _initialize_reader(entries, scratch):
+    governor.background_worker()
+    cache = signals.PacketCache(scratch)
+    cache.entries = entries
+    signals._batch_cache.set(cache)
+
+
+def _form_in_worker(packet, packs, folder, spec, cohort, audit_round):
+    with signals.verified_packet(packet, spec["packet"], **packs) as archive:
+        return _form_cohort(archive, folder, spec, cohort, audit_round)
+
+
+@contextmanager
+def stock_batch_cache():
+    cache = signals._batch_cache.get()
+    if cache is None:
+        with signals.packet_cache() as cache:
+            yield cache
+    else:
+        yield cache
+
+
+def prepare_batch(client, inputs, spec, protocol_ref, *, report_passives=False):
+    """Freeze one independently reproducible study per cohort before dispatch."""
     packet_ref = spec["packet"]
     require(
         spec["formation_contract"] == "trend_stock_round_v1"
         and packet_ref["sha256"] == spec["source_sha256"],
         "stock_protocol_market_differs",
     )
-    packet = inputs.resolve(packet_ref)
+    # A round-scoped cache reads the same immutable service object in both
+    # phases. Standalone formation still accepts a caller-provided source.
+    if signals._batch_cache.get() is not None and hasattr(inputs, "service"):
+        sizes = {packet_ref["sha256"]: packet_ref["bytes"]}
+        packet = inputs.service.resolve_many(sizes, expected_sizes=sizes)[packet_ref["sha256"]]
+    else:
+        packet = inputs.resolve(packet_ref)
     groups = {k: spec[k] for k in ("candidate_roles", "control_roles", "base_roles")}
     controls = spec["controls"]
     require(
@@ -378,82 +503,50 @@ def prepare_batch(client, inputs, spec, protocol_ref):
     )
     studies, counts = {}, {}
     packs = supplement_packs(spec, inputs.resolve, {})
-    with signals.verified_packet(packet, packet_ref, **packs) as archive:
-        for cohort, (first, last) in spec["periods"].items():
-            prefixes, theory, factor_trace = {}, {}, {}
-            physical = bool(spec.get("full_physical_prefixes") and not spec.get("supplement"))
-            cutoff_factors = {} if physical else None
-            _, grids, dates = measured(
-                inputs.root.parent,
-                "formation/" + cohort + "/normal",
-                signals.prepare_cohort,
-                archive,
-                packet_ref,
-                None,
-                start=first,
-                end=last,
-                roles=spec["roles"],
-                face_values=spec["face_values"],
-                workers=2,
-                excluded_symbol=spec.get("excluded_symbol"),
-                prefix_days=spec.get("prefix_days", {}).get(cohort, "all") if audit_round else (),
-                audit=prefixes,
-                theory=theory if audit_round else None,
-                factor_trace=factor_trace, cutoff_factors=cutoff_factors,
-            )
-            if audit_round:
-                for world in ("prefix", "u6", "u7"):
-                    transformed_factor = {}
-                    _, other, calendar = measured(
-                        inputs.root.parent,
-                        "formation/" + cohort + "/" + world,
-                        signals.prepare_cohort,
-                        archive,
-                        packet_ref,
-                        None,
-                        start=first,
-                        end=last,
-                        roles=spec["roles"],
-                        face_values=spec["face_values"],
-                        workers=2,
-                        world=world,
-                        rebuild_membership=bool(spec.get("full_physical_prefixes")) and world in ("u6", "u7"),
-                        excluded_symbol=spec.get("excluded_symbol"),
-                        prefix_days="all" if physical else spec.get("prefix_days", {}).get(cohort, "all"),
-                        audit=prefixes if world == "prefix" else None,
-                        factor_trace=transformed_factor,
-                        physical_targets=grids if physical and world == "prefix" else None,
-                        expected_factors=cutoff_factors if physical and world == "prefix" else None,
-                    )
-                    if other != grids or calendar != dates or transformed_factor != factor_trace:
-                        raise ValueError(f"{cohort} stock targets differ in {world}")
-                    del other
-                immutable(inputs.root / (cohort + "-prefixes.json"), prefixes)
-                immutable(inputs.root / (cohort + "-theory.json"), theory)
-                immutable(inputs.root / (cohort + "-factor.json"), factor_trace)
-                if physical and cutoff_factors:
-                    cutoffs = sorted(cutoff_factors)
-                    # Restart through the first complete cadence of the slowest
-                    # role, exercising prior-seat progression for every role.
-                    slow_step = max(rule["step"] for rule in spec["roles"].values())
-                    cutoff = dates[slow_step] if slow_step < len(dates) - 1 else cutoffs[-1]
-                    factor = {}
-                    _, truncated, _ = signals.prepare_cohort(
-                        archive, packet_ref, None, start=first, end=cutoff, roles=spec["roles"],
-                        face_values=spec["face_values"], workers=2, world="prefix", terminal_formation=True,
-                        excluded_symbol=spec.get("excluded_symbol"), factor_trace=factor,
-                    )
-                    for role, grid in grids.items():
-                        require(truncated[role] == {d: w for d, w in grid.items() if d <= cutoff},
-                                "stock_truncated_targets_differ_" + cutoff)
-                    require(not functions or factor["sha256"] == cutoff_factors[cutoff],
-                            "stock_truncated_factor_differs_" + cutoff)
+    with ExitStack() as stack:
+        cache = stack.enter_context(stock_batch_cache())
+        archive = stack.enter_context(signals.verified_packet(packet, packet_ref, **packs))
+        labels = sorted(spec["periods"], key=lambda c: archive.calendar.index(spec["periods"][c][1])
+                        - archive.calendar.index(spec["periods"][c][0]), reverse=True)
+        # Two chronological rings (normal and physical prefix), sliced signal
+        # inputs and temporary numeric panels can coexist during a formation.
+        width = len({row["entity_id"] for row in archive.intervals})
+        lookback = 1 + max(rule["lookback"] for rule in spec["roles"].values())
+        memory = max(governor.GIB, (governor.GIB // 2) + 4 * width * lookback * 9 * 8)
+        workers = stack.enter_context(governor.governed_batch(inputs.root.parent, "prepare_batch", len(labels), memory))
+        def form_serial():
+            for cohort in labels:
+                yield cohort, _form_cohort(archive, inputs.root, spec, cohort, audit_round)
+
+        def form_parallel():
+            signals.prewarm_packet(archive, spec)
+            with ProcessPoolExecutor(max_workers=workers, mp_context=get_context("spawn"),
+                                     initializer=_initialize_reader, initargs=(cache.entries, cache.root)) as pool:
+                pending = {}
+                remaining = iter(labels)
+                submitted = 0
+                while submitted < len(labels) or pending:
+                    cap = governor.dispatch_limit(inputs.root.parent, "prepare_batch", len(labels)-submitted+len(pending),
+                                                  memory, workers)
+                    while len(pending) < cap and submitted < len(labels):
+                        c = next(remaining)
+                        job = pool.submit(_form_in_worker, packet, packs, inputs.root, spec, c, audit_round)
+                        pending[job] = c
+                        submitted += 1
+                    completed, _ = wait(pending, return_when=FIRST_COMPLETED)
+                    for job in completed:
+                        yield pending.pop(job), job.result()
+
+        for cohort, dates in (form_parallel() if workers > 1 else form_serial()):
+            first, last = spec["periods"][cohort]
+            grids = parse_json((inputs.root / (cohort + "-grid.json")).read_bytes())
             market = inputs.save(
                 cohort + "-market",
                 dict(
                     start=first,
                     end=last,
                     sessions=dates,
+                    **signals.board_scope(spec),
                     packet=packet_ref,
                     **{k: spec[k] for k in SUPPLEMENTS if k in spec},
                     face_values=spec["face_values"],
@@ -461,12 +554,13 @@ def prepare_batch(client, inputs, spec, protocol_ref):
                 ),
             )
             counts[cohort] = len(dates)
-            studies[cohort] = freeze_study(inputs, client, spec, cohort, market, strategy, grids)
+            studies[cohort] = freeze_study(inputs, client, spec, cohort, market, strategy, grids, report_passives=report_passives)
+    studies = {c: studies[c] for c in spec["periods"]}
     inputs.save("studies", studies)
     return studies, counts
 
 
-def fund_batch(client, root, round_id, studies, session_counts):
+def fund_batch(client, root, round_id, studies, session_counts, *, prepare_study=None, read_comparison=None):
     """Run the shared LPT submission path and read original and referenced stock books."""
     from quant_research_signal_runtime.dynamic_etf_round import funded_pipeline, account_results
     from .dynamic_etf_round import form_study, submit_study, verify_study, comparison_books, measured
@@ -476,16 +570,22 @@ def fund_batch(client, root, round_id, studies, session_counts):
     def folder(cohort):
         return root / "service" / cohort
 
+    admission = Condition()
+    active = 0
+
     def prepare(cohort):
-        return measured(
-            root,
-            "prepare/" + cohort,
-            form_study,
-            client,
-            folder(cohort),
-            studies[cohort],
-            round_id + "-" + cohort,
-        )
+        nonlocal active
+        with admission:
+            while active >= governor.dispatch_limit(root, "fund_batch", len(studies), 2*governor.GIB, workers):
+                admission.wait()
+            active += 1
+        try:
+            return measured(root, "prepare/" + cohort, prepare_study or form_study,
+                            client, folder(cohort), studies[cohort], round_id + "-" + cohort, store=store)
+        finally:
+            with admission:
+                active -= 1
+                admission.notify_all()
 
     def submit(cohort, formed):
         return measured(root, "submit/" + cohort, submit_study, client, folder(cohort), formed)
@@ -530,23 +630,28 @@ def fund_batch(client, root, round_id, studies, session_counts):
         return values
 
     results = {}
-    for cohort, receipt in funded_pipeline(
-        studies, prepare, submit, verify, session_counts=session_counts, prepare_workers=2
-    ):
-        combined = comparison_books(folder(cohort), receipt)
-        accounts = {}
-        for account in combined["accounts"]:
-            token = _books.set({})
-            try:
-                accounts.update(
-                    measured(
-                        root,
-                        "read_books/" + cohort + "/" + account["role"] + "/" + account["scenario"],
-                        measure_account,
-                        account,
+    with ExitStack() as stack:
+        stack.enter_context(stock_batch_cache())
+        store = store_for(client.settings)
+        stack.enter_context(store.verified_cas_scope())
+        workers = stack.enter_context(governor.governed_batch(root, "fund_batch", len(studies), 2 * governor.GIB))
+        for cohort, receipt in funded_pipeline(
+            studies, prepare, submit, verify, session_counts=session_counts, prepare_workers=workers
+        ):
+            combined = (read_comparison or comparison_books)(folder(cohort), receipt)
+            accounts = {}
+            for account in combined["accounts"]:
+                token = _books.set({})
+                try:
+                    accounts.update(
+                        measured(
+                            root,
+                            "read_books/" + cohort + "/" + account["role"] + "/" + account["scenario"],
+                            measure_account,
+                            account,
+                        )
                     )
-                )
-            finally:
-                _books.reset(token)
-        results[cohort] = accounts
+                finally:
+                    _books.reset(token)
+            results[cohort] = accounts
     return results

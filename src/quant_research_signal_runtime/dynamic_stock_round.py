@@ -1,9 +1,12 @@
 """Read qr-stock-source-v1 monthly panels and form anonymous close-target grids."""
 
 from collections import OrderedDict, deque
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
+from contextvars import ContextVar
+from threading import RLock
+import os
 from datetime import date
-from functools import cached_property
+from functools import cached_property, wraps
 from tempfile import TemporaryDirectory
 from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
@@ -235,6 +238,19 @@ def close_buy_blocked(frame):
     return ~(np.isfinite(frame.close) & frame.close.gt(0) & (native | exempt))
 
 
+class _FloatSignalPanel(pd.DataFrame):
+    """Vectorized column median for strict float64 windows in frozen R95 declarations."""
+    @property
+    def _constructor(self):
+        return _FloatSignalPanel
+
+    def median(self, axis=0, skipna=True, numeric_only=False, **kwargs):
+        values = self.to_numpy(copy=False)
+        if axis in (0, "index") and skipna is False and not kwargs and values.dtype == np.float64 and len(self):
+            return pd.Series(np.median(values, axis=0), index=self.columns)
+        return super().median(axis=axis, skipna=skipna, numeric_only=numeric_only, **kwargs)
+
+
 class SignalWindow:
     """One bounded, chronological ring shared by all declarations in a world."""
 
@@ -245,9 +261,12 @@ class SignalWindow:
         self.size = size
         self.count = 0
         self.fields = {}
+        self.options = {}
         for name, fn in functions.items():
             args = signature(fn).parameters
             all_inputs = any(p.kind == Parameter.VAR_KEYWORD for p in args.values())
+            self.options[name] = {k for k in ("eligible", "buy_blocked_limit_up", "control", "prior", "slots")
+                                  if k in args or (all_inputs and k != "slots")}
             self.fields[name] = [k for k in _PANELS if k in args or all_inputs]
         fields = {"price"}.union(*self.fields.values())
         self.values = {k: np.empty((size, len(names))) for k in fields}
@@ -305,8 +324,12 @@ class SignalWindow:
         mask = self.members[rows[-1]]
         keep = np.flatnonzero(mask | self.columns.isin(prior))
         dates, cols = pd.DatetimeIndex(self.days[rows]), self.columns[keep]
+        # Other registered callables retain vanilla pandas containers. This frozen
+        # module uses strict column medians on plain double-precision panels.
+        panel = (_FloatSignalPanel if rule.get("source_sha256") ==
+                 "e309d1acc9e74421dfadcb9aeac41fa02cba052501cfe936425ef8b2ea03aa40" else pd.DataFrame)
         args = {
-            k: pd.DataFrame(self.values[k][np.ix_(rows, keep)], index=dates, columns=cols)
+            k: panel(self.values[k][np.ix_(rows, keep)], index=dates, columns=cols)
             for k in self.fields[role]
         }
         if rule.get("market_factor"):
@@ -319,19 +342,16 @@ class SignalWindow:
                 if not np.array_equal(factors, self.factors[rows[1:]], equal_nan=True):
                     raise ValueError("Physical prefix market factor differs")
             args["market_factor"] = pd.Series(factors, index=dates[1:])
-        from inspect import Parameter, signature
-
-        params = signature(fn).parameters
         options = dict(
             eligible=pd.Series(mask[keep], index=cols),
             buy_blocked_limit_up=pd.Series(self.blocked[keep], index=cols),
             control=rule.get("control", False),
             prior=prior,
         )
-        if "slots" in params:
+        if "slots" in self.options[role]:
             options["slots"] = rule["slots"]
         for key, value in options.items():
-            if key in params or any(p.kind == Parameter.VAR_KEYWORD for p in params.values()):
+            if key in self.options[role]:
                 args[key] = value
         selected = list(fn(**args, **rule.get("parameters", {})))
         allowed = self.columns[mask & (~self.blocked | self.columns.isin(prior))]
@@ -379,7 +399,7 @@ def _opening_events(day, read, entities):
 
 
 def _opening_status(states, day, read, entities, events_for=None):
-    status = states.map({"no_event": 0, "resumption": 0, "full_day": 2}).fillna(3).astype("uint8")
+    status = states.map({"no_event": 0, "resumption": 0, "full_day": 2}).astype(float).fillna(3).astype("uint8")
     timed = set(states.index[states.isin(["timed_halt", "timed_resumption"])])
     if timed:
         events = _opening_events(day, read, entities) if events_for is None else events_for(day, entities)
@@ -410,7 +430,7 @@ class FractionalPassive:
                 self.delisting_marks.append((day, symbol))
                 self.units.at[symbol] = 0.0
         held = self.units.ne(0)
-        aligned = frame.reindex(self.units.index)
+        aligned = frame if frame.index.equals(self.units.index) else frame.reindex(self.units.index)
         adj = aligned.adj_factor.where(aligned.adj_factor.gt(0))
         opening = aligned.open.where(aligned.open.gt(0)) * adj
         closing = aligned.close.where(aligned.close.gt(0)) * adj
@@ -465,6 +485,7 @@ class _VerifiedPacket:
         self.scratch = Path(scratch)
         self.month_offsets = {}
         self.frames = OrderedDict()
+        self.aligned_frames = OrderedDict()
         self.open_events = {}
         self.action_entries = []
         self.halts = {}
@@ -506,9 +527,13 @@ class _VerifiedPacket:
     def dividends(self):
         return pd.read_parquet(BytesIO(self.read("implemented_dividends.parquet"))).reset_index(drop=True)
 
+    @cached_property
+    def ticker_entities(self):
+        return {r["ticker"]:r["entity_id"] for r in self.intervals}
+
     def opening_events(self, day, entities):
         if day not in self.open_events:
-            self.open_events[day] = _opening_events(day, self.read, entities)
+            self.open_events[day] = _opening_events(day, self.read, self.ticker_entities)
         return self.open_events[day]
 
     def load_actions(self, pack):
@@ -558,7 +583,7 @@ class _VerifiedPacket:
                 "ordinary_share", "vol", "action_terms_known", "st_state",
             }
             parquet = pq.ParquetFile(BytesIO(self.read(f"market/{month}.parquet")))
-            table = parquet.read(columns=sorted(columns.intersection(parquet.schema.names)))
+            table = parquet.read(columns=sorted(columns.intersection(parquet.schema.names)), use_threads=False)
             if not table["trade_date"].to_pandas().is_monotonic_increasing:
                 table = table.sort_by([("trade_date", "ascending")])
             sizes = table["trade_date"].to_pandas().value_counts(sort=False).sort_index()
@@ -575,10 +600,95 @@ class _VerifiedPacket:
             self.month_offsets[month] = offsets
         return path, self.month_offsets[month]
 
+    def aligned_month(self, month, names, scope):
+        """Encode the reconciled projection once. The monthly IPC numeric columns are mmap-backed."""
+        import pyarrow as pa
+        cache_key = (month, *scope)
+        if cache_key in self.aligned_frames:
+            self.aligned_frames.move_to_end(cache_key)
+            return self.aligned_frames[cache_key]
+        key = ("aligned", *scope)
+        with self.lock:
+            index = self.pools.setdefault(key, {})
+            if month not in index:
+                days = [d for d in self.calendar if d[:7].replace("-", "") == month]
+                path = self.scratch / f"aligned-{list(self.pools).index(key)}-{month}.arrow"
+                batches = []
+                for _, raw in self.days([month], days[0], days[-1]):
+                    batches.append(raw.drop(columns="trade_date", errors="ignore").reindex(names).reset_index(drop=True))
+                frame = pd.concat(batches, ignore_index=True)
+                for field in ("suspend_state", "limit_state", "limit_evidence"):
+                    if field in frame:
+                        frame[field] = frame[field].astype("category")
+                table = pa.Table.from_pandas(frame, preserve_index=False)
+                with pa.OSFile(str(path), "wb") as out, pa.ipc.new_file(out, table.schema) as writer:
+                    writer.write_table(table)
+                index[month] = path, days
+            path, days = index[month]
+        with pa.memory_map(str(path), "r") as source:
+            frame = pa.ipc.open_file(source).read_all().to_pandas(split_blocks=True, use_threads=False)
+        self.aligned_frames[cache_key] = frame, days
+        if len(self.aligned_frames) > 2:
+            self.aligned_frames.popitem(last=False)
+        return frame, days
+
+    def aligned_days(self, months, first, last, names, scope):
+        for month in months:
+            if not first[:7].replace("-", "") <= month <= last[:7].replace("-", ""):
+                continue
+            frame, days = self.aligned_month(month, names, scope)
+            for i, day in enumerate(days):
+                if first <= day <= last:
+                    row = frame.iloc[i * len(names):(i + 1) * len(names)]
+                    row.index = names
+                    yield day, row
+
+    def rebuilt_month(self, month, names, maturity, listings, calendar_positions, key):
+        """Compute each trailing window in calendar order on the projected entity axis."""
+        with self.lock:
+            index = self.pools.setdefault(key, {})
+            if month not in index:
+                first = next(i for i, d in enumerate(self.calendar) if d[:7].replace("-", "") == month)
+                days = [d for d in self.calendar[first:] if d[:7].replace("-", "") == month]
+                history = self.calendar[max(0, first - 19):first] + days
+                months = sorted({d[:7].replace("-", "") for d in history})
+                amounts = np.empty((len(history), len(names)))
+                qualified = np.empty((len(days), len(names)), dtype=bool)
+                for i, (day, source) in enumerate(self.aligned_days(months, history[0], days[-1], names, key[:2])):
+                    frame = source
+                    listed = frame.listed.eq(True).to_numpy()
+                    amounts[i] = np.where(frame.suspend_state.eq("full_day"), 0.,
+                                          np.where(listed, frame.amount.to_numpy(float) * 1000, np.nan))
+                    if day >= days[0]:
+                        qualified[i + len(days) - len(history)] = (
+                            listed & frame.ordinary_share.eq(True) & frame.vol.gt(0)
+                            & frame.close.gt(0) & frame.amount.gt(0) & frame.action_terms_known.eq(True)
+                            & frame.st_state.eq(0) & frame.suspend_state.isin(["no_event", "resumption"])
+                            & (calendar_positions[day] - listings + 1 >= maturity)
+                        )
+                fields = np.dtype([("median", "<f8"), ("eligible", "?")])
+                path = self.scratch / f"pool-{list(self.pools).index(key)}-{month}.npy"
+                result = np.lib.format.open_memmap(path, mode="w+", dtype=fields, shape=qualified.shape)
+                offset = len(history) - len(days)
+                windows = np.lib.stride_tricks.sliding_window_view(amounts, 20, axis=0) if len(history) >= 20 else ()
+                for i, day in enumerate(days):
+                    stop = offset + i + 1
+                    window = amounts[:stop].T if stop < 20 else windows[stop - 20]
+                    median = np.median(window, axis=1)
+                    valid = qualified[i] & (stop >= 20) & np.isfinite(window).all(1) & ((window > 0).sum(1) >= 18)
+                    threshold = max(20_000_000., np.quantile(median[valid], .2)) if valid.any() else 20_000_000.
+                    result[i]["median"] = median
+                    result[i]["eligible"] = valid & (median >= threshold)
+                del result
+                index[month] = path, {d: i for i, d in enumerate(days)}
+            path, positions = index[month]
+        return np.load(path, mmap_mode="r"), positions
+
     def days(self, months, first, last):
         import pyarrow as pa
         for month in months:
-            path, offsets = self.month(month)
+            with self.lock:
+                path, offsets = self.month(month)
             with pa.memory_map(str(path), "r") as source:
                 table = None
                 for day, (offset, size) in offsets.items():
@@ -598,9 +708,101 @@ class _VerifiedPacket:
                             if np.isnan(quotes).all():
                                 frame.at[symbol, "suspend_state"] = "full_day"
                     self.frames[day] = frame
-                    if len(self.frames) > 500:
+                    if len(self.frames) > 32:
                         self.frames.popitem(last=False)
                     yield day, frame
+
+
+_ALL_BOARDS = object()
+
+
+def board_scope(declaration):
+    if "boards" not in declaration:
+        return {}
+    if declaration["boards"] != ["main"]:
+        raise ValueError("Unsupported stock boards")
+    return {"boards": ["main"]}
+
+
+def projected_intervals(intervals, boards):
+    if boards is _ALL_BOARDS:
+        return intervals
+    board_scope({"boards": boards})
+    by_entity = {}
+    for row in intervals:
+        board = row.get("board")
+        if board not in ("main", "star", "chinext") or by_entity.setdefault(row["entity_id"], board) != board:
+            raise ValueError("Unknown or inconsistent reconciled stock board")
+    return [row for row in intervals if row["board"] in boards]
+
+
+def _signature(stream):
+    stat = os.fstat(stream.fileno())
+    changed = stat.st_ctime_ns
+    if os.name == "nt":
+        # Windows st_ctime is creation time. NT ChangeTime also advances after
+        # an in-place edit followed by restoration of the old LastWriteTime.
+        import ctypes
+        import msvcrt
+        basic = (ctypes.c_longlong * 5)()
+        handle = ctypes.c_void_p(msvcrt.get_osfhandle(stream.fileno()))
+        if not ctypes.windll.kernel32.GetFileInformationByHandleEx(handle, 0, ctypes.byref(basic), ctypes.sizeof(basic)):
+            raise ctypes.WinError()
+        changed = basic[3]
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, changed
+
+
+def _path_signature(path):
+    with path.open("rb") as stream:
+        return _signature(stream)
+
+
+
+def _verify_stream(stream, reference):
+    digest = sha256()
+    for chunk in iter(lambda: stream.read(1 << 20), b""):
+        digest.update(chunk)
+    if {"sha256": digest.hexdigest(), "bytes": stream.tell()} != reference:
+        raise ValueError("Frozen stock source digest differs")
+
+
+class PacketCache:
+    """Private, batch-scoped decoded files. Workers receive only completed indexes."""
+    def __init__(self, root):
+        self.root = Path(root)
+        self.entries = {}
+        self.lock = RLock()
+
+    def attach(self, path, reference, stream, packs):
+        stamp = _signature(stream)
+        key = (str(path.resolve()), reference["sha256"], reference["bytes"], stamp)
+        supplement_key = tuple(sha256(json.dumps(p, sort_keys=True).encode()).digest() for p in packs)
+        with self.lock:
+            if key not in self.entries:
+                _verify_stream(stream, reference)
+                if stamp != _path_signature(path):
+                    raise ValueError("Frozen stock source changed during verification")
+                self.entries[key] = {}
+            versions = self.entries[key]
+            if supplement_key not in versions:
+                folder = self.root / str(list(self.entries).index(key)) / str(len(versions))
+                folder.mkdir(parents=True)
+                versions[supplement_key] = (folder, {}, {})
+            return versions[supplement_key]
+
+
+_batch_cache = ContextVar("stock_packet_cache", default=None)
+
+
+@contextmanager
+def packet_cache():
+    with TemporaryDirectory() as root:
+        cache = PacketCache(root)
+        token = _batch_cache.set(cache)
+        try:
+            yield cache
+        finally:
+            _batch_cache.reset(token)
 
 
 @contextmanager
@@ -610,18 +812,142 @@ def verified_packet(path, reference, *, action_adjudications=None, halt_adjudica
             raise ValueError("Cannot replace verified packet supplements")
         if reference != {"bytes": path.size, "sha256": path.sha256}:
             raise ValueError("Frozen stock source digest differs")
+        if _path_signature(path.source_path) != path.source_stamp:
+            with path.source_path.open("rb") as stream:
+                _verify_stream(stream, reference)
+            raise ValueError("Frozen stock source changed during formation")
         yield path
         return
-    with Path(path).open("rb") as stream:
-        digest = sha256()
-        for chunk in iter(lambda: stream.read(1 << 20), b""):
-            digest.update(chunk)
-        if {"sha256": digest.hexdigest(), "bytes": stream.tell()} != reference:
-            raise ValueError("Frozen stock source digest differs")
-        with ZipFile(stream) as archive, TemporaryDirectory() as scratch:
-            yield _VerifiedPacket(archive, reference, scratch, action_adjudications, halt_adjudications)
+    path = Path(path)
+    cache = _batch_cache.get()
+    if cache is None:
+        with packet_cache(), verified_packet(path, reference, action_adjudications=action_adjudications,
+                                             halt_adjudications=halt_adjudications) as packet:
+            yield packet
+        return
+    with path.open("rb") as stream:
+        folder, offsets, pools = cache.attach(path, reference, stream, (action_adjudications, halt_adjudications))
+        with ZipFile(stream) as archive:
+            packet = _VerifiedPacket(archive, reference, folder, action_adjudications, halt_adjudications)
+            packet.month_offsets, packet.pools, packet.lock = offsets, pools, cache.lock
+            packet.source_path, packet.source_stamp = path, _signature(stream)
+            try:
+                yield packet
+            except BaseException as error:
+                # Windows cannot unlink a mapped IPC file held by an unwound traceback.
+                from traceback import clear_frames
+                clear_frames(error.__traceback__)
+                raise
+            finally:
+                packet.aligned_frames.clear()
+                packet.frames.clear()
+            if _path_signature(path) != packet.source_stamp:
+                raise ValueError("Frozen stock source changed during formation")
 
 
+def listing_positions(packet, directory, names):
+    from bisect import bisect_left
+
+    full = packet.prior_calendar
+    listings = [bisect_left(full, iso(directory[s]["listing"])) if directory[s].get("listing")
+                else len(full) for s in names]
+    return np.asarray(listings), {d: i for i, d in enumerate(full)}
+
+
+def prewarm_packet(packet, spec):
+    """Finish the private mmap inventory before handing it to spawned readers."""
+    boards = board_scope(spec)
+    intervals = projected_intervals(packet.intervals, boards.get("boards", _ALL_BOARDS))
+    directory = {r["entity_id"]: r for r in intervals}
+    excluded = spec.get("excluded_symbol")
+    names = pd.Index([s for s in directory if s != excluded])
+    maturity, = {r.get("listing_sessions", 100) for r in spec["roles"].values()}
+    rebuild = bool(boards or excluded or maturity != 100 or packet.halts or spec.get("full_physical_prefixes"))
+    if rebuild:
+        listings, positions = listing_positions(packet, directory, names)
+    warm = max(20, max(rule["lookback"] for rule in spec["roles"].values()))
+    months = set()
+    for start, end in spec["periods"].values():
+        first = packet.calendar[max(0, packet.calendar.index(start) - warm)]
+        months.update(d[:7].replace("-", "") for d in packet.calendar if first[:7] <= d[:7] <= end[:7])
+    for month in sorted(months):
+        packet.month(month)
+        if rebuild:
+            packet.rebuilt_month(month, names, maturity, listings, positions, (bool(boards), excluded, maturity))
+
+
+def _pack_aligned_quotes(packet, months, names, scope, symbols, dates, matrix):
+    """Fill the native layout from the verified monthly columns in execution order."""
+    columns = names.get_indexer(symbols)
+    if np.any(columns < 0):
+        raise ValueError("Execution union contains an unknown stock")
+    prior = np.empty((0, len(symbols)), dtype=float)
+    output_rows = {day: i for i, day in enumerate(dates)}
+    evidence = {}
+    for month in months:
+        frame, days = packet.aligned_month(month, names, scope)
+        shape = (len(days), len(names))
+
+        def select(values):
+            return np.ascontiguousarray(values.reshape(shape)[:, columns])
+
+        def numeric(field):
+            return select(frame[field].to_numpy(float))
+
+        listed = select(frame.listed.eq(True).to_numpy(bool))
+        halt = select(frame.suspend_state.eq("full_day").to_numpy(bool))
+        amounts = np.where(halt, 0., np.where(listed, numeric("amount") * 1000, np.nan))
+        history = np.concatenate((prior, amounts))
+        rows = [j for j, day in enumerate(days) if day in output_rows]
+        if rows:
+            first, last = rows[0], rows[-1]
+            section = slice(first, last + 1)
+            dest = matrix[output_rows[days[first]]:output_rows[days[last]] + 1]
+            for field in ("open", "high", "low", "close", "pre_close", "up_limit", "down_limit"):
+                dest[field] = np.where(listed[section], numeric(field)[section], np.nan)
+            dest["volume"] = numeric("vol")[section] * 100
+            limits = select(frame.limit_state.map({"unrestricted": 2, "native": 1, "missing": 0}).to_numpy(float))
+            if np.any(select(frame.limit_state.notna().to_numpy())[section] & np.isnan(limits[section])):
+                raise ValueError("Unsupported source limit state")
+            status = np.where(listed[section] & np.isfinite(limits[section]), limits[section], 0)
+            dest["limit_status"] = status
+            unrestricted = np.argwhere(status == 2)
+            if len(unrestricted):
+                reasons = select(frame.limit_evidence.to_numpy())[section]
+                for j, k in unrestricted:
+                    reason = reasons[j, k]
+                    if reason not in ("ipo_first_five", "winddown_first"):
+                        raise ValueError("Unsubstantiated unlimited stock session")
+                    evidence.setdefault(symbols[k], {})[days[first+j]] = reason
+            opening = select(frame.suspend_state.map({"no_event":0,"resumption":0,"full_day":2}).to_numpy(float))
+            opening = np.where(np.isfinite(opening), opening, 3).astype("uint8")
+            timed = select(frame.suspend_state.isin(["timed_halt","timed_resumption"]).to_numpy(bool))
+            for j in rows:
+                day = days[j]
+                until = len(prior) + j
+                # Keep the original C-contiguous 20 x entity reduction and its rounding.
+                dest["adv20"][j-first] = history[until-20:until].mean(axis=0) if until >= 20 else np.nan
+                if timed[j].any():
+                    events = packet.opening_events(day, {})
+                    for k in np.flatnonzero(timed[j]):
+                        if symbols[k] in events:
+                            opening[j,k] = 0 if all(events[symbols[k]]) else 1
+            dest["halt_status"] = opening[section]
+        prior = history[-20:].copy()
+    return evidence
+
+
+def _own_packet(call):
+    @wraps(call)
+    def prepare(packet, source_ref, output, **kwargs):
+        # Let all daily array views leave the formation frame before releasing
+        # the owning mmap directory (mandatory for Windows file sharing).
+        with verified_packet(packet, source_ref) as archive:
+            return call(archive, source_ref, output, **kwargs)
+    return prepare
+
+
+@_own_packet
 def prepare_cohort(
     packet,
     source_ref,
@@ -634,6 +960,7 @@ def prepare_cohort(
     workers=1,
     world="normal",
     excluded_symbol=None,
+    boards=_ALL_BOARDS,
     prefix_days=(),
     audit=None,
     theory=None,
@@ -658,9 +985,9 @@ def prepare_cohort(
         # A newly evidenced zero can qualify a resumed name under the 18/20
         # liquidity rule, changing the percentile threshold for other stocks.
         # The frozen eligible column predates the supplement in every world.
-        rebuild_pool = excluded_symbol is not None or maturity != 100 or rebuild_membership or bool(verified.halts)
+        rebuild_pool = boards is not _ALL_BOARDS or excluded_symbol is not None or maturity != 100 or rebuild_membership or bool(verified.halts)
         read = verified.read
-        intervals = verified.intervals
+        intervals = projected_intervals(verified.intervals, boards)
         directory = {r["entity_id"]: r for r in intervals}
         entities = {r["ticker"]: r["entity_id"] for r in intervals}
         ticker_starts = {r["ticker"]: r.get("valid_from", r.get("listing", "")) for r in intervals}
@@ -693,22 +1020,12 @@ def prepare_cohort(
             }
         )
 
+        pool_names = pd.Index(list(reversed(names)) if world == "u6" else names)
+        pool_key = (boards is not _ALL_BOARDS, excluded_symbol, maturity)
         if rebuild_pool:
             # The changed cross-section changes the percentile boundary as well as the factor.
-            from bisect import bisect_left
-
-            full_calendar = verified.prior_calendar
-            calendar_positions = {d: i for i, d in enumerate(full_calendar)}
-            listings = np.array(
-                [
-                    bisect_left(
-                        full_calendar,
-                        iso(directory[s]["listing"]) if directory[s].get("listing") else "9999-12-31",
-                    )
-                    for s in names
-                ]
-            )
-            amounts = deque(maxlen=20)
+            listings, calendar_positions = listing_positions(verified, directory, pool_names)
+            pool_month = None
 
         window = SignalWindow(labels, warm + 1, functions) if functions else None
         factor_hash = sha256()
@@ -735,14 +1052,19 @@ def prepare_cohort(
         cutoffs = [day for i, day in enumerate(dates[:-1]) if any(i % step == 0 for step in steps)]
         cutoff_set = set(cutoffs)
 
+        def source_days(segment, first, last):
+            if rebuild_pool:
+                return verified.aligned_days(segment, max(first, calendar[first_signal]), last, pool_names, pool_key[:2])
+            return verified.days(segment, first, last)
+
         def formation_days():
             if physical_targets is None:
-                yield from verified.days(months, calendar[0], end)
+                yield from source_days(months, calendar[first_signal] if rebuild_pool else calendar[0], end)
                 return
             lower = calendar[0]
             for cutoff in [*cutoffs, end]:
                 segment = [m for m in months if lower[:7].replace("-", "") <= m <= cutoff[:7].replace("-", "")]
-                yield from verified.days(segment, lower, cutoff)
+                yield from source_days(segment, lower, cutoff)
                 if cutoff in cutoff_set:
                     for role in roles:
                         if grids[role].get(cutoff) != physical_targets[role].get(cutoff):
@@ -751,43 +1073,30 @@ def prepare_cohort(
                         raise ValueError("Physical prefix factors differ: " + cutoff)
                 lower = iso(pd.Timestamp(cutoff) + pd.Timedelta(days=1))
 
-        with ThreadPoolExecutor(max_workers=workers) as pool:
+        with (ThreadPoolExecutor(max_workers=workers) if workers > 1 else nullcontext()) as pool:
             for day, frame in formation_days():
                 if rebuild_pool:
-                    frame = frame.reindex(name_index)
-                    actual_amount = (1000 * frame.amount).where(frame.listed.eq(True))
-                    amounts.append(
-                        actual_amount.mask(frame.suspend_state.eq("full_day"), 0.0).to_numpy(float)
-                    )
-                    qualified = (
-                        frame.listed.eq(True)
-                        & frame.ordinary_share.eq(True)
-                        & frame.vol.gt(0)
-                        & frame.close.gt(0)
-                        & frame.amount.gt(0)
-                        & frame.action_terms_known.eq(True)
-                        & frame.st_state.eq(0)
-                        & frame.suspend_state.isin(["no_event", "resumption"])
-                        & (calendar_positions[day] - listings + 1 >= maturity)
-                    )
-                    valid = np.array(amounts)
-                    qualified &= (
-                        (len(valid) == 20)
-                        & np.isfinite(valid).all(axis=0)
-                        & ((valid > 0).sum(axis=0) >= 18)
-                    )
-                    median = pd.Series(np.median(valid, axis=0), index=frame.index)
-                    if verified.halts:
-                        frame["median_amount20_cny"] = median
-                    threshold = median[qualified].quantile(0.2)
-                    frame["eligible"] = qualified & median.ge(max(20_000_000.0, threshold))
-                    frame = frame.loc[frame.listed.notna()]
                     if day < calendar[first_signal]:
                         continue
-                if world == "u6":
-                    frame = frame.iloc[::-1]
+                    month = day[:7].replace("-", "")
+                    if month != pool_month:
+                        pooled, positions = verified.rebuilt_month(month, pool_names, maturity, listings,
+                                                                   calendar_positions, pool_key)
+                        pool_month = month
+                    values = pooled[positions[day]]
+                    update = {"eligible": values["eligible"]}
+                    if verified.halts or boards is not _ALL_BOARDS:
+                        update["median_amount20_cny"] = values["median"]
+                    frame = frame.copy(deep=False)
+                    for field, column in update.items():
+                        frame[field] = column
+                    aligned = frame.iloc[::-1] if world == "u6" else frame
+                else:
+                    if world == "u6":
+                        frame = frame.iloc[::-1]
+                    aligned = frame.reindex(name_index) if window else None
                 if window:
-                    window.append((pd.Timestamp(day) + offset).date(), frame.reindex(name_index))
+                    window.append((pd.Timestamp(day) + offset).date(), aligned)
                     if factor_trace is not None or cutoff_factors is not None or expected_factors is not None:
                         factor_hash.update(
                             window.factors[(window.count - 1) % window.size].astype("<f8").tobytes()
@@ -842,7 +1151,11 @@ def prepare_cohort(
 
                 previous = prior_seats.copy()
                 if day in cutoff_set or terminal_formation and day == end:
-                    list(pool.map(form, roles.items()))
+                    if pool is None:
+                        for item in roles.items():
+                            form(item)
+                    else:
+                        list(pool.map(form, roles.items()))
                 for role, rule in roles.items():
                     if rule.get("override_day") == day:
                         peer = rule["override_role"]
@@ -942,34 +1255,12 @@ def prepare_cohort(
             matrix = np.memmap(
                 Path(scratch) / "quotes.bin", mode="w+", dtype=ROW, shape=(len(dates), len(symbols))
             )
-            prior = deque(maxlen=20)
-            evidence = {}
             try:
                 execution_months = sorted(
                     {d[:7].replace("-", "") for d in calendar[max(0, begin - 20) : calendar.index(end) + 1]}
                 )
-                for day, frame in verified.days(execution_months, calendar[0], end):
-                    f = frame.reindex(symbols)
-                    amount = (1000 * f.amount).where(f.listed.eq(True))
-                    amount = amount.mask(f.suspend_state.eq("full_day"), 0.0)
-                    if day >= start:
-                        row = matrix[dates.index(day)]
-                        for key in ("open", "high", "low", "close", "pre_close", "up_limit", "down_limit"):
-                            row[key] = f[key].where(f.listed.eq(True)).to_numpy(float)
-                        row["volume"] = f.vol.to_numpy(float) * 100
-                        row["adv20"] = np.mean(prior, axis=0) if len(prior) == 20 else np.nan
-                        state = f.limit_state.map({"unrestricted": 2, "native": 1, "missing": 0})
-                        if (f.limit_state.notna() & state.isna()).any():
-                            raise ValueError("Unsupported source limit state")
-                        state = state.where(f.listed.eq(True), 0)
-                        row["limit_status"] = state.fillna(0)
-                        for symbol in f.index[state.eq(2)]:
-                            reason = f.at[symbol, "limit_evidence"]
-                            if reason not in ("ipo_first_five", "winddown_first"):
-                                raise ValueError("Unsubstantiated unlimited stock session")
-                            evidence.setdefault(symbol, {})[day] = reason
-                        row["halt_status"] = _opening_status(f.suspend_state, day, read, entities, verified.opening_events)
-                    prior.append(amount.to_numpy(float))
+                evidence = _pack_aligned_quotes(verified, execution_months, pool_names, pool_key[:2],
+                                                symbols, dates, matrix)
                 if world in ("u6", "u7"):
                     # Carry entity-bound ledger order, lot sizes and exchange with each renamed column.
                     aliases = dict(zip(names, labels))

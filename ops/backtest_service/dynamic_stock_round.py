@@ -15,12 +15,13 @@ from quant_research.core.evaluation import metrics
 from quant_research.core.live_selection import nomination_decision_v2
 from quant_research_signal_runtime.dynamic_etf_round import supplemental_purposes
 from quant_research_signal_runtime.dynamic_stock_execution import file_reference
+from quant_research_signal_runtime.dynamic_stock_round import board_scope
 
 from .admit_research_orders import immutable
 from .dynamic_etf_round import RoundInputs, target_states, measured, read, review_and_deliver, search_scores
 from .dynamic_round_delivery import collect
 from .dynamic_round_report import _books, daily, table
-from .dynamic_stock_orders import SUPPLEMENTS, prepare_batch, fund_batch
+from .dynamic_stock_orders import SUPPLEMENTS, prepare_batch, fund_batch, stock_batch_cache
 from .service_client import ServiceClient
 
 
@@ -73,8 +74,9 @@ def supplement(client, root, spec, label, updates, *, excluded=None):
     inputs = RoundInputs(
         folder / "studies", MySQLResearchLedger("trend_following", workspace=Path.cwd()), client
     )
-    studies, counts = prepare_batch(client, inputs, variant, inputs.pin(folder / "protocol-freeze.json"))
-    result = fund_batch(client, folder, spec["round_id"] + "-" + label, studies, counts)[CONT]
+    with stock_batch_cache():
+        studies, counts = prepare_batch(client, inputs, variant, inputs.pin(folder / "protocol-freeze.json"))
+        result = fund_batch(client, folder, spec["round_id"] + "-" + label, studies, counts)[CONT]
     receipt = read(folder / "service" / CONT / "verified.json")
     return result, dict(
         run_id=receipt["run_id"],
@@ -130,6 +132,8 @@ def diagnostics(root, spec, results, inputs, client):
         plan["source_execution"]["runtime_ref"] != market_ref
         or proof["runtime_ref"] != market_ref
         or market["packet"] != spec["packet"]
+        or board_scope(proof) != board_scope(spec)
+        or board_scope(market) != board_scope(spec)
         or set(proof["roles"]) != set(spec["roles"])
         or any(
             binding["account_identity"]["identity"]["shared_market_ref"] != shared
@@ -508,25 +512,26 @@ def run(spec_file, *, revise_opening_valuation=False):
         for key in SUPPLEMENTS:
             if key in spec and inputs.pin(inputs.resolve(spec[key])) != spec[key]:
                 raise ValueError("Frozen stock supplement differs: " + key)
-        studies, counts = measured(
-            root, "prepare_stock_studies", prepare_batch, client, inputs, spec, protocol
-        )
-        index = session.reference(inputs.root / "studies.json")
-        prefixes = {c: read(inputs.root / (c + "-prefixes.json")) for c in studies}
-        immutable(root / "prefixes.json", prefixes)
-        period = dict(
-            spec["period_plan"],
-            strategy_ids=roles,
-            data_admission_refs=[session.reference(root / "protocol-freeze.json"), index],
-        )
-        immutable(root / "period-plan.json", period)
-        session.record_period_plan(ledger, plan_ref=session.reference(root / "period-plan.json"))
-        events = [json.loads(line) for line in Path(task["timing_path"]).read_bytes().splitlines()]
-        if not any(e.get("evidence_kind") == "targets" and index in e["evidence_refs"] for e in events):
-            session.record_evidence(ledger, evidence_kind="targets", evidence_refs=[index])
-        results = measured(
-            root, "fund_stock_studies", fund_batch, client, root, spec["round_id"], studies, counts
-        )
+        with stock_batch_cache():
+            studies, counts = measured(
+                root, "prepare_stock_studies", prepare_batch, client, inputs, spec, protocol
+            )
+            index = session.reference(inputs.root / "studies.json")
+            prefixes = {c: read(inputs.root / (c + "-prefixes.json")) for c in studies}
+            immutable(root / "prefixes.json", prefixes)
+            period = dict(
+                spec["period_plan"],
+                strategy_ids=roles,
+                data_admission_refs=[session.reference(root / "protocol-freeze.json"), index],
+            )
+            immutable(root / "period-plan.json", period)
+            session.record_period_plan(ledger, plan_ref=session.reference(root / "period-plan.json"))
+            events = [json.loads(line) for line in Path(task["timing_path"]).read_bytes().splitlines()]
+            if not any(e.get("evidence_kind") == "targets" and index in e["evidence_refs"] for e in events):
+                session.record_evidence(ledger, evidence_kind="targets", evidence_refs=[index])
+            results = measured(
+                root, "fund_stock_studies", fund_batch, client, root, spec["round_id"], studies, counts
+            )
         grades = measured(root, "diagnostics", diagnostics, root, view, results, inputs, client)
         immutable(root / "diagnostics.json", grades)
         measured(root, "write_report", write_report, root, view, results, grades, report)

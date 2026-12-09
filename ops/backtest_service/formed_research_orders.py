@@ -153,7 +153,8 @@ def check_stock_targets(account, table, role, *, dividend):
     pd.testing.assert_frame_equal(compare(actual), compare(table), check_exact=True, check_dtype=False)
 
 
-def external_study(source, target, digest_value, output, binary, *, trial=None, observed_start=None, timer=None):
+def external_study(source, target, digest_value, output, binary, *, trial=None, observed_start=None, timer=None,
+                   stock_report_passives=False):
     require(digest(digest_value), 'invalid_formed_study_sha256')
     source_file = source.resolve(digest_value)
     study = parse_json(source_file.read_bytes())
@@ -163,7 +164,7 @@ def external_study(source, target, digest_value, output, binary, *, trial=None, 
             and study['schema'] == 'qr-formed-research-study-v1', 'invalid_formed_research_study')
     timer = timer or task_timer(study['task_id'], study['lane'], trial)
     with stage(timer, 'order_form', observed_start=observed_start):
-        return _form(source, target, study, source_file, output, binary, timer)
+        return _form(source, target, study, source_file, output, binary, timer, stock_report_passives=stock_report_passives)
 
 
 def _trend_input_cutoff(path, ref, cutoffs):
@@ -173,7 +174,7 @@ def _trend_input_cutoff(path, ref, cutoffs):
     return cutoffs[key]
 
 
-def _form(source, target, study, source_file, output, binary, timer):
+def _form(source, target, study, source_file, output, binary, timer, *, stock_report_passives=False):
     from .admit_research_orders import immutable, reference
     files = {source_file}
     resolved = {}
@@ -189,7 +190,9 @@ def _form(source, target, study, source_file, output, binary, timer):
     strategy = parse_json(resolve(study['strategy_ref']).read_bytes())
     if study["formation_contract"] == "trend_stock_round_v1":
         from .dynamic_stock_orders import form_stock_study
-        return form_stock_study(study,strategy,matrix,source_file,resolve,files,target,output,binary,timer)
+        return form_stock_study(study,strategy,matrix,source_file,resolve,files,target,output,binary,timer,
+                                report_passives=stock_report_passives)
+    require(not stock_report_passives, 'report_passives_requires_stock')
     dynamic = strategy.get('schema') == 'dynamic_etf_formed_trend_v1'
     if dynamic:
         from .dynamic_trend_orders import form_dynamic_study

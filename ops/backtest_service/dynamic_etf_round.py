@@ -47,13 +47,13 @@ def measured(root, phase, call, *args, **kwargs):
             stream.write(json.dumps(entry)+'\n')
 
 
-def form_study(client, root, study, trial):
+def form_study(client, root, study, trial, *, store=None):
     root.mkdir(parents=True,exist_ok=True)
     spec = root/'formation/admitted-spec.json'
     if not spec.exists():
         prepare(Namespace(source_release=client.release,release=client.release,output=root,
                           order_trial=trial,formed_study_sha256=study['sha256'],trial_id=None,
-                          definition_sha256=None,candidate=None,cohort=None))
+                          definition_sha256=None,candidate=None,cohort=None), **({"store": store} if store is not None else {}))
     if read(root/'formation/formation.json')['formed_study_ref'] != study:
         raise ValueError('prepared formation differs from frozen study')
     return spec
