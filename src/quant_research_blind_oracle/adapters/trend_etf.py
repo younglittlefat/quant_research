@@ -7,7 +7,7 @@ from zipfile import ZipFile
 import pandas as pd
 
 from quant_research.adapters.etf_source_capture import read_pages
-from .market import MarketAdapter, verified
+from .market import MarketAdapter, source_identity, verified
 
 ETF = "987da1b89c5035e95672e6fc120ba20dd46689c4a915435939d4212268a81bad"
 OPENING = "0b9f08ae69ae87e62ca951080e7db9d7f42e9477e1eeec6306acd11327531cc9"
@@ -16,6 +16,10 @@ OPENING = "0b9f08ae69ae87e62ca951080e7db9d7f42e9477e1eeec6306acd11327531cc9"
 class TrendETF(MarketAdapter):
     name = "trend_etf"
     tags = dict(asset_class="etf", market="cn_etf", universe_type="cross_sectional")
+
+    def panel_sources(self, vault):
+        if type(self) is TrendETF and "bars" not in vars(self) and "symbols" not in vars(self):
+            return source_identity(ETF), source_identity(OPENING)
 
     def symbols(self, vault):
         with ZipFile(verified(ETF)) as packet:

@@ -2,7 +2,10 @@
 from hashlib import sha256
 from contextlib import ExitStack
 import json
+import os
 from pathlib import Path
+from shutil import copyfile
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 
 import numpy as np
@@ -10,7 +13,8 @@ import pandas as pd
 
 from ops.backtest_service.admit_research_orders import immutable, publish_spec, reference, store_for
 from ops.backtest_service.dynamic_stock_orders import form_stock_books
-from quant_research_blind_oracle.adapters.market import verified
+from quant_research_blind_oracle.adapters.market import source_identity, verified
+from quant_research_blind_oracle import panel_cache
 from quant_research_blind_oracle.adapters.trend_mainboard import HALTS_EARLY, STOCK
 from quant_research_backtest_service.protocol import canonical_bytes
 from quant_research_signal_runtime import dynamic_stock_round as stock, dynamic_stock_execution as execution
@@ -79,15 +83,38 @@ def packed_market(output, dates, symbols, market, supplement, runtime, inventory
     universe = tuple(symbols if len(symbols) == 1 or supplement is not None else sorted(inventory))
     key = (runtime["sha256"], tuple(dates), universe)
     cache = targets.cache
+    if cache.get("stock_narrow_required") == key:
+        universe = tuple(symbols)
+        key = (runtime["sha256"], tuple(dates), universe)
     zip_key = (key, tuple(symbols))
     if cache.get("stock_zip_key") == zip_key:
-        raw, ref = cache["stock_zip"]
-        output.write_bytes(raw)
+        path, ref = cache["stock_zip"]
+        try:
+            os.link(path, output)
+        except OSError:
+            copyfile(path, output)
         return ref.copy()
     if cache.get("stock_key") != key:
-        packet_path = targets.adapter.stock_path()
+        def load_panel(universe):
+            inputs = [source_identity(market[k]["sha256"]) for k in
+                      ("packet", "halt_adjudications_ref", "action_adjudications_ref")]
+            if supplement is not None:
+                inputs.extend([source_identity(market["supplement_ref"]["sha256"], supplement),
+                               source_identity(market["early_halts_ref"]["sha256"]),
+                               source_identity(market["early_action_adjudications_ref"]["sha256"])])
+            path = panel_cache.entry("stock-market", runtime["sha256"], inputs, panel_cache.digest(dates),
+                                     panel_cache.digest(universe))
+            stored = panel_cache.load(path)
+            if stored is not None:
+                directory, actions, issues, exits, evidence = json.loads(stored["metadata"].tobytes())
+                return directory, stored["matrix"], actions, issues, exits, evidence
+            panel = market_panel(dates, universe, market, supplement, targets.adapter.stock_path())
+            directory, matrix, actions, issues, exits, evidence = panel
+            metadata = canonical_bytes([directory, actions, issues, exits, evidence])
+            panel_cache.publish(path, dict(matrix=matrix, metadata=np.frombuffer(metadata, dtype="u1")))
+            return panel
         try:
-            panel = market_panel(dates, universe, market, supplement, packet_path)
+            panel = load_panel(universe)
         except ValueError as error:
             if universe == tuple(symbols) or str(error) not in {
                 "Unsupported source limit state", "Unsubstantiated unlimited stock session"
@@ -95,9 +122,10 @@ def packed_market(output, dates, symbols, market, supplement, runtime, inventory
                 raise
             # An unrelated instrument may lack evidence. Validate every quote
             # in the actual execution union using the same frozen decoder.
+            cache["stock_narrow_required"] = key
             universe = tuple(symbols)
             key = (runtime["sha256"], tuple(dates), universe)
-            panel = market_panel(dates, universe, market, supplement, packet_path)
+            panel = load_panel(universe)
         cache["stock_panel"] = panel
         cache["stock_key"] = key
     directory, matrix, actions, issues, exits, evidence = cache["stock_panel"]
@@ -115,13 +143,22 @@ def packed_market(output, dates, symbols, market, supplement, runtime, inventory
         instruments.append(dict(ledger_id=int.from_bytes(sha256(s.encode()).digest()[:8],"big"),
                                 exchange="SSE" if sh else "SZSE", face_value=face or 1., board_lot_rule="main"))
     ref = execution.pack_market(output, sessions=dates, codes=symbols, instruments=instruments,
-                                read_shard=lambda i,j: matrix[:,columns[i:j]], source_ref=runtime if supplement else market["packet"],
+                                read_shard=lambda i,j: matrix.take(columns[i:j], axis=1), source_ref=runtime if supplement else market["packet"],
                                 actions=[r for r in actions if r["ts_code"] in selected],
                                 action_issues=[r for r in issues if r["ts_code"] in selected],
                                 delisted={s:exits[s] for s in symbols if s in exits},
                                 unlimited_evidence={s:evidence[s] for s in symbols if s in evidence})
-    cache["stock_zip"] = output.read_bytes(), ref.copy()
-    cache["stock_zip_key"] = zip_key
+    # Keep one immutable pack across the per-query TemporaryDirectories. The
+    # native binder and archive still verify the declared digest on consumption.
+    directory = TemporaryDirectory(dir=output.parent.parent)
+    path = Path(directory.name) / "stock-market.zip"
+    try:
+        os.link(output, path)
+    except OSError:
+        copyfile(output, path)
+    cache["stock_zip_dir"] = directory
+    cache["stock_zip"] = path, ref.copy()
+    cache["stock_zip_key"] = key, tuple(symbols)
     return ref
 
 
@@ -131,11 +168,14 @@ def prepare_stock(client, folder, campaign, targets, *, vault=None):
     if execution.file_reference(binary)["sha256"] != client.settings["build_sha256"]:
         raise ValueError("Installed order binary differs")
     files = set()
+    hashes = {}
     def freeze(name, data):
         path = folder / (name + ".json")
         immutable(path, data)
         files.add(path)
-        return reference(path)
+        ref = reference(path)
+        hashes[path] = ref["sha256"]
+        return ref
 
     dates = targets.returns.index.tolist()
     grids = dict(candidate=targets.grid, base=targets.base, neighbor=targets.neighbor)
@@ -189,7 +229,7 @@ def prepare_stock(client, folder, campaign, targets, *, vault=None):
     with store.batch_connections(), store.verified_cas_scope():
         formed, proof, cutoff, rows = form_stock_books(
             study, strategy, market, dict(targets=grid), grids, shared, dates, matrix, matrix, folder/"study.json",
-            files, {}, store, folder, binary, None, {}, io_workers=4)
+            files, hashes, store, folder, binary, None, {}, io_workers=4)
     trial = "blind-stock-" + study_ref["sha256"][:40]
     admission = {k: formed[k] for k in ("formation_contract","task_id","lane","accounts","strategy_ref",
                                          "market_ref","source_execution")}

@@ -1,4 +1,5 @@
 import json
+from hashlib import sha256
 import os
 from pathlib import Path
 import subprocess
@@ -53,6 +54,17 @@ def test_feedback_only_quantized_aggregate_diagnostics():
     body["metrics"]["excess_sharpe"][0] = .234567
     with pytest.raises(OracleError, match="^FEEDBACK_LEAK$"):
         public_report(body)
+
+
+@pytest.mark.parametrize("seed,expected", [
+    (0, "61a3a76cb027b687241bd75c862bbf2d7aabf066af57c56225576e7e73f4b67c"),
+    (57, "4274742a1ccd60acabbfaf1fed1ead5ceee1e283ca5113dd4e4b9bad1f9b047f"),
+    (211, "5a5aba27d534f916b0157bb5a30930941ca5c289753e5dfd2b1693a98ea9da07"),
+])
+def test_vectorized_feedback_matches_reference_loop_bytes(seed, expected):
+    # Entire serialized outputs of the scalar 128-draw loop at 232bc4752.
+    report = feedback(observations(), SUBMIT["regime_prediction"], seed)
+    assert sha256(report.serialized.encode()).hexdigest() == expected
 
 
 @pytest.mark.parametrize("direction", ["high>low", "low>high"])
@@ -172,6 +184,32 @@ def test_mechanical_finalists_ties_and_holm_failure(oracle_scratch):
     ledger.store.close()
 
 
+@pytest.mark.parametrize("rank_by,expected", [
+    ("excess_cagr_band", [1, 2]), ("excess_sharpe", [0, 1]), (None, [0, 1]),
+])
+def test_campaign_rank_precedence_and_historical_default(oracle_scratch, rank_by, expected):
+    oracle = factory(oracle_scratch / "rank.sqlite")
+    cfg = config() | {"budgets": {"V1": 4, "V2": 4}}
+    with pytest.raises(OracleError):
+        oracle.init_campaign(CAMPAIGN, **cfg, finalist_rank_by="raw_returns")
+    oracle.init_campaign(CAMPAIGN, **cfg, finalist_rank_by=rank_by or "excess_sharpe")
+    ledger = oracle.ledger
+    if rank_by is None:
+        with ledger.locked(CAMPAIGN) as (state, _):
+            del state["config"]["finalist_rank_by"]
+    ids = []
+    for i, (sharpe, cagr) in enumerate(((3, 0), (2, .1), (1, .1), (4, 1.))):
+        spec = dict(SUBMIT, hypothesis=f"Different hypothesis {i}")
+        tid = ledger.reserve(CAMPAIGN, "V1", spec)
+        ids.append(tid)
+        metrics = dict(excess_sharpe=[sharpe, 0, 0], excess_cagr_band=[cagr, cagr+.05, 0, 0])
+        ledger.finish(CAMPAIGN, tid, status="done", feedback={"metrics": metrics})
+        tid = ledger.reserve(CAMPAIGN, "V2", spec)
+        ledger.finish(CAMPAIGN, tid, status="done", feedback={"threshold": "pass" if i < 3 else "fail"})
+    assert oracle.seal_finalists(CAMPAIGN) == [ids[i] for i in expected]
+    ledger.store.close()
+
+
 def test_mcp_four_tools_across_real_stdio(oracle_scratch):
     root = Path(__file__).resolve().parents[3]
     db = oracle_scratch / "mcp.sqlite"
@@ -198,13 +236,21 @@ def test_mcp_four_tools_across_real_stdio(oracle_scratch):
         try:
             assert rpc("initialize", {"protocolVersion": "2025-06-18"})["result"]["capabilities"] == {"tools": {}}
             tools = rpc("tools/list", {})["result"]["tools"]
-            assert {t["name"] for t in tools} == {"oracle_"+n for n in ("describe_schema", "submit", "get_feedback", "budget_status")}
+            assert [t["name"] for t in tools] == ["oracle_"+n for n in (
+                "describe_schema", "submit", "get_feedback", "budget_status", "submit_wave")]
             def value(response):
                 return json.loads(response["result"]["content"][0]["text"])
             assert value(call("describe_schema"))["features"] == ["return_rank"]
             tid = value(call("submit", **SUBMIT))["trial_id"]
             assert "metrics" in value(call("get_feedback", trial_id=tid))
             assert value(call("budget_status"))["C5"] == 20
+            wave = value(call("submit_wave", submissions=[{}, SUBMIT, SUBMIT]))["results"]
+            assert wave[0] == {"index": 0, "error": "INVALID_SUBMISSION"}
+            assert wave[1]["index"] == 1
+            assert wave[1]["feedback"] == value(call("get_feedback", trial_id=wave[1]["trial_id"]))
+            assert wave[2] == {"index": 2, "error": "BUDGET_EXHAUSTED"}
+            assert call("submit_wave", submissions=[SUBMIT] * 6)["result"]["isError"]
+            assert value(call("budget_status"))["C5"] == 21
             assert call("unseal_v3")["error"]["code"] == -32602
             assert call("submit", **SUBMIT, vault="V3-Early")["result"]["isError"]
             assert "error" in rpc("tools/call", {"name": "oracle_budget_status", "arguments": {"campaign_id": "other"}})
@@ -212,5 +258,5 @@ def test_mcp_four_tools_across_real_stdio(oracle_scratch):
             p.stdin.close()
             p.wait(timeout=10)
         assert p.returncode == 0 and not p.stderr.read()
-    assert json.loads(cli("budget-status").stdout)["C5"] == 20
+    assert json.loads(cli("budget-status").stdout)["C5"] == 21
     assert "fixture://secret" in cli("audit-export").stdout

@@ -1,4 +1,5 @@
 """Trusted evaluation through the standard engineering client and verified account tables."""
+from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
@@ -9,6 +10,7 @@ import pandas as pd
 from scipy.stats import ttest_1samp
 
 from .schema import REGIMES, require
+from .feedback import rank_ic
 
 
 class RustEvaluator:
@@ -36,20 +38,35 @@ class RustEvaluator:
     def __call__(self, campaign, vault, targets):
         return observations(self.run(campaign, targets, vault=vault.name), targets, vault=vault.name)
 
+    def evaluate_v1(self, campaign, vault, targets):
+        # The sandbox has exited and targets are fixed. IC needs only those scores
+        # and the adapter's returns. Release both results after full Rust verification.
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            diagnostic = pool.submit(rank_ic, targets.scores.to_numpy(), targets.returns,
+                                     tuple(targets.returns.columns), cache=targets.cache)
+            data = self(campaign, vault, targets)
+            return data, diagnostic.result()
+
+
+def verified_table(account, name, columns=None):
+    t, = [t for t in account["tables"] if t["name"] == name+".parquet"]
+    raw = Path(t["path"]).read_bytes()
+    require(len(raw)==t["bytes"] and sha256(raw).hexdigest()==t["sha256"], "VERIFIED_RECEIPT_REQUIRED")
+    return pd.read_parquet(BytesIO(raw), columns=columns)
+
 
 def observations(receipt, target, *, vault=None):
     dates, entities = target.returns.axes
     rows = {(r["role"],r["scenario"]):r for r in receipt["accounts"]}
-    def table(role, scenario, name):
-        t, = [t for t in rows[role,scenario]["tables"] if t["name"] == name+".parquet"]
-        raw = Path(t["path"]).read_bytes()
-        require(len(raw)==t["bytes"] and sha256(raw).hexdigest()==t["sha256"], "VERIFIED_RECEIPT_REQUIRED")
-        df = pd.read_parquet(BytesIO(raw))
-        df["trade_date"] = pd.to_datetime(df.trade_date).dt.strftime("%Y-%m-%d")
+    def table(role, scenario, name, columns=None):
+        df = verified_table(rows[role,scenario], name, columns)
+        unique, inverse = np.unique(df.trade_date.to_numpy(), return_inverse=True)
+        df["trade_date"] = pd.to_datetime(unique).strftime("%Y-%m-%d").take(inverse.ravel())
         return df
 
     def daily(role, scenario):
-        frame = table(role, scenario, "daily_equity").set_index("trade_date")
+        columns = None if (role, scenario) == ("candidate", "normal") else ["trade_date", "daily_return"]
+        frame = table(role, scenario, "daily_equity", columns).set_index("trade_date")
         require(frame.index.equals(dates), "ACCOUNT_CALENDAR_DIFFERS")
         return frame
 
@@ -113,8 +130,8 @@ def observations(receipt, target, *, vault=None):
                 slippage=slippage, commission_tax=fee, turnover=turnover,
                 limit_rejection=sum_daily(limit)/n, halt_fraction=sum_daily(halt)/n, t1_retention=sum_daily(retained)/n,
                 holding_age=ages, holding_hhi=(pos**2).sum(axis=1),
-                top5_weight=np.sort(pos.to_numpy(), axis=1)[:,-5:].sum(axis=1),
-                asset_returns={s:target.returns[s].to_numpy() for s in entities}, p_value=float(p),
+                top5_weight=np.sort(np.partition(values, -min(5,len(entities)), axis=1)[:,-5:], axis=1).sum(axis=1),
+                asset_returns=target.returns, p_value=float(p),
                 receipt=result["receipt"])
     for r in REGIMES:
         data[r] = target.features[r+"_percentile"][:,0]

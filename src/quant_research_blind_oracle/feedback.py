@@ -38,7 +38,10 @@ def future_ranks(daily):
 def rank_ic(scores, asset_returns, entities, *, cache=None):
     """Spearman IC pairs scores at t with compounded verified returns over (t,t+h]."""
     require(set(asset_returns) == set(entities), "INVALID_DIAGNOSTIC")
-    daily = pd.DataFrame({e: asset_returns[e] for e in entities})
+    if isinstance(asset_returns, pd.DataFrame) and tuple(asset_returns) == tuple(entities):
+        daily = asset_returns
+    else:
+        daily = pd.DataFrame({e: asset_returns[e] for e in entities})
     require(daily.shape == scores.shape, "INVALID_DIAGNOSTIC")
     identity = (tuple(entities), daily.shape, sha256(np.ascontiguousarray(daily, dtype=float)).digest()) if cache is not None else None
     if cache is not None and cache.get("ic_key") == identity:
@@ -164,47 +167,61 @@ def feedback(data, prediction, seed, *, value_certified=False):
         a["holding_age"] = seats
 
     def summarize(ix):
-        net = a["net"][ix]
+        # Each row is one unchanged chronological resample. Reduce only along its session axis.
         active = excess[ix]
-        gross_active = a["gross"][ix] - a["base"][ix]
         log_growth = np.log1p(np.maximum(active, -.9999))
-        log_nav = log_growth.cumsum()
-        dd = -np.expm1(log_nav - np.maximum.accumulate(np.r_[0., log_nav])[1:])
-        underwater = dd > 0
-        edges = np.diff(np.r_[False, underwater, False].astype(int))
-        lengths = np.flatnonzero(edges == -1) - np.flatnonzero(edges == 1)
-        duration = lengths.max(initial=0)
-        cagr = np.expm1(252*log_growth.mean())
+        log_nav = log_growth.cumsum(axis=1)
+        peak = np.maximum.accumulate(np.maximum(0., log_nav), axis=1)
+        dd = -np.expm1(log_nav - peak)
+        edges = np.diff(np.pad(dd > 0, ((0, 0), (1, 1))).astype(np.int8), axis=1)
+        rows, starts = np.nonzero(edges == 1)
+        lengths = np.nonzero(edges == -1)[1] - starts
+        duration = np.zeros(len(ix), dtype=int)
+        np.maximum.at(duration, rows, lengths)
+
+        def sharpes(values):
+            variable = np.ptp(values, axis=1) != 0
+            result = np.where(values[:, 0] == 0, 0., np.nan)
+            sample = values[variable]
+            result[variable] = sample.mean(axis=1) / sample.std(axis=1, ddof=1) * np.sqrt(252)
+            return result
+
         with np.errstate(invalid="ignore"):
-            out = {k: np.nanmean(a[k][ix]) for k in diagnostics}
+            out = {k: np.nanmean(a[k][ix], axis=1) for k in diagnostics}
             for r, bucket in buckets.items():
+                labels = bucket[ix]
                 for i, label in enumerate(("low", "mid", "high")):
-                    selected = ix[bucket[ix] == i]
-                    out[f"{r}_{label}"] = 252*excess[selected].mean() if len(selected) else np.nan
+                    # Preserve NumPy's pairwise reduction of each compact selected group.
+                    out[f"{r}_{label}"] = np.array([252 * row[mask].mean() if mask.any() else np.nan
+                                                    for row, mask in zip(active, labels == i)])
         out["turnover"] *= 252
-        out.update(excess_sharpe=active_sharpe(active), excess_gross_sharpe=active_sharpe(gross_active),
-                   excess_cagr_band=cagr, excess_max_dd=dd.max(), excess_dd_duration_frac=duration/n,
-                   double_cost_delta=252*(a["double_cost"][ix]-net).mean(),
-                   delay_delta=252*(a["delayed"][ix]-net).mean())
+        net = a["net"][ix]
+        out.update(excess_sharpe=sharpes(active), excess_gross_sharpe=sharpes(a["gross"][ix] - a["base"][ix]),
+                   excess_cagr_band=np.expm1(252 * log_growth.mean(axis=1)), excess_max_dd=dd.max(axis=1),
+                   excess_dd_duration_frac=duration/n, double_cost_delta=252*(a["double_cost"][ix]-net).mean(axis=1),
+                   delay_delta=252*(a["delayed"][ix]-net).mean(axis=1))
         for k, valid in zip(("underwater_1_5", "underwater_6_20", "underwater_21_plus"),
                             (lengths <= 5, (lengths > 5) & (lengths <= 20), lengths > 20)):
-            out[k] = lengths[valid].sum()/n
-        for q, value in zip((25, 50, 75), np.nanpercentile(a["holding_age"][ix], [25, 50, 75])):
-            out[f"holding_p{q}"] = value
+            out[k] = np.bincount(rows[valid], weights=lengths[valid], minlength=len(ix))/n
+        ages = a["holding_age"][ix].reshape(len(ix), -1)
+        for q, values in zip((25, 50, 75), np.nanpercentile(ages, [25, 50, 75], axis=1)):
+            out[f"holding_p{q}"] = values
         return out
 
-    observed = summarize(np.arange(n))
-    require(all(np.isfinite(list(observed.values()))), "INSUFFICIENT_DIAGNOSTIC")
     rng = np.random.default_rng(seed)
-    samples = []
     block = min(20, max(1, n//3))
-    for _ in range(128):
-        starts = rng.integers(n, size=(n+block-1)//block)
-        ix = ((starts[:, None]+np.arange(block)) % n).ravel()[:n]
-        samples.append(summarize(ix))
+    starts = np.stack([rng.integers(n, size=(n+block-1)//block) for _ in range(128)])
+    samples = ((starts[:, :, None] + np.arange(block)) % n).reshape(128, -1)[:, :n]
+    indices = np.vstack((np.arange(n), samples))
+    # Bound the temporary 3-D seat buffer for larger custom constructions.
+    chunk = max(1, min(32, 2**20 // a["holding_age"].size))
+    batches = [summarize(indices[i:i+chunk]) for i in range(0, len(indices), chunk)]
     result = {}
-    for k, estimate in observed.items():
-        lo, hi = np.nanquantile([s[k] for s in samples], [.025, .975])
+    for k in batches[0]:
+        values = np.concatenate([batch[k] for batch in batches])
+        estimate = values[0]
+        require(np.isfinite(estimate), "INSUFFICIENT_DIAGNOSTIC")
+        lo, hi = np.nanquantile(values[1:], [.025, .975])
         step = quantum(k)
         if k == "excess_cagr_band":
             band = np.floor(estimate/.05)*.05

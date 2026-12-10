@@ -1,6 +1,7 @@
 """Shared close-time construction for the three cash-account adapters."""
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, fields
 from functools import lru_cache
+from hashlib import sha256
 import os
 from pathlib import Path
 import re
@@ -11,8 +12,10 @@ import numpy as np
 import pandas as pd
 
 from ..anonymizer import blind, regime_percentile, trailing_clusters
+from .. import panel_cache
 from ..schema import ConstructionMenu, MARKET_FEATURES, REGIMES, VAULTS, require
 from quant_research_signal_runtime.dynamic_stock_execution import file_reference
+from quant_research.adapters.central import _cas_file_stamp
 
 WINDOWS = {"V1": ("2018-01-02", "2024-12-31"), "V2": ("2018-01-02", "2024-12-31"),
            "V3-Early": ("2015-01-05", "2017-12-29"), "V3-Recent": ("2025-01-02", "2026-12-07")}
@@ -26,7 +29,14 @@ def cas_path(digest):
     return Path(os.environ["BT_ARCHIVE_ROOT"]) / "quant_research/objects/sha256" / digest[:2] / digest[2:4] / digest
 
 
-@lru_cache(maxsize=8)
+def source_identity(sha, path=None):
+    # Replacing a frozen object invalidates the local derivation even if its
+    # path, byte length and modification time are reused.
+    actual, *stamp = _cas_file_stamp(path or cas_path(sha))
+    return sha, str(actual), *stamp
+
+
+@lru_cache(maxsize=64)
 def _verified(path, sha, stamp, size):
     require(file_reference(path) == {"sha256": sha, "bytes": size}, "SOURCE_DIFFERS")
     return path
@@ -34,8 +44,8 @@ def _verified(path, sha, stamp, size):
 
 def verified(sha):
     path = cas_path(sha)
-    stat = path.stat()
-    return _verified(path, sha, stat.st_mtime_ns, stat.st_size)
+    identity = source_identity(sha, path)
+    return _verified(path, sha, identity, path.stat().st_size)
 
 
 @dataclass
@@ -117,11 +127,12 @@ class MarketAdapter:
             return "2010-01-04", WINDOWS[vault.name][1]
         return WINDOWS.get(vault.name)
 
-    def config(self, *, asset_split=None, **campaign):
+    def config(self, *, asset_split=None, menu=None, **campaign):
         if asset_split is None:
             asset_split = self.tags["asset_class"] == "equity"
         require(type(asset_split) is bool and (asset_split or self.tags["asset_class"]=="etf"), "ASSET_SPLIT_REQUIRED")
-        return dict(adapter=self.name, tags=self.tags, features=list(FIELDS), menu=asdict(ConstructionMenu()),
+        choices = ConstructionMenu() if menu is None else ConstructionMenu(**menu)
+        return dict(adapter=self.name, tags=self.tags, features=list(FIELDS), menu=asdict(choices),
                     vaults=[dict(name=v, view=self.early_view if v=="V3-Early" else "",
                                  exposure_status="synthetic" if v=="V0" else "contaminated_retest")
                             for v in VAULTS], asset_split=asset_split, **campaign)
@@ -130,7 +141,19 @@ class MarketAdapter:
         self.window(vault)
         if vault.name == "V0":
             return tuple(f"synthetic-{i}" for i in range(16))
-        return self.symbols(vault)
+        sources = self.panel_sources(vault)
+        if sources is None:
+            return self.symbols(vault)
+        path = panel_cache.entry("universe", self.name, sources)
+        cached = panel_cache.load(path)
+        if cached is None:
+            symbols = self.symbols(vault)
+            panel_cache.publish(path, {"entities": np.asarray(symbols)})
+            return symbols
+        return tuple(cached["entities"].tolist())
+
+    def panel_sources(self, vault):
+        return None
 
     def features(self, campaign, vault, entities, seed):
         window = self.window(vault)
@@ -138,6 +161,24 @@ class MarketAdapter:
         key = (campaign, vault, entities, seed, window, os.getenv("BT_ARCHIVE_ROOT"), source_view)
         if key == getattr(self._session, "key", None):
             return self._session.raw
+        sources = self.panel_sources(vault) if window else None
+        path = None
+        if sources is not None:
+            path = panel_cache.entry("features", self.name, sources, window, campaign, vault.name, vault.view,
+                                     panel_cache.digest(entities), sha256(seed).hexdigest())
+            arrays = panel_cache.load(path)
+            if arrays is not None:
+                index = arrays.pop("sessions").tolist()
+                last = [pd.DataFrame(arrays.pop(k), index=index, columns=entities, copy=False)
+                        for k in ("returns", "vol")]
+                size = None
+                if "size" in arrays:
+                    size = pd.DataFrame(arrays.pop("size"), index=arrays.pop("size_sessions").tolist(),
+                                        columns=entities, copy=False)
+                self._session.last = (*last, size)
+                raw = MappingProxyType(arrays)
+                self._session.key, self._session.raw, self._session.cache = key, raw, {}
+                return raw
         if window is None:
             rng = np.random.default_rng(109)
             price = pd.DataFrame(np.exp(rng.normal(0, .02, (100, len(entities))).cumsum(axis=0)), columns=entities)
@@ -177,6 +218,13 @@ class MarketAdapter:
             cache["source_amount"] = frozen_frame(bars["amount"])
         self._session.last = (frozen_frame(returns.loc[index]), frozen_frame(vol.loc[index]),
                               frozen_frame(bars["size"]) if bars.get("size") is not None else None)
+        if path is not None:
+            daily, volatility, size = self._session.last
+            arrays = dict(raw, sessions=np.asarray(index.tolist()), returns=daily.to_numpy(),
+                          vol=volatility.to_numpy())
+            if size is not None:
+                arrays.update(size=size.to_numpy(), size_sessions=np.asarray(size.index.tolist()))
+            panel_cache.publish(path, arrays)
         self._session.key, self._session.raw, self._session.cache = key, raw, cache
         return raw
 
@@ -189,7 +237,9 @@ class MarketAdapter:
         return cache["blind"]
 
     def target_weights(self, campaign, vault, entities, scores, construction):
-        ConstructionMenu().validate(construction)
+        # submit() checks membership in the frozen campaign menu before reserving a trial.
+        require(set(construction) == {f.name for f in fields(ConstructionMenu)}, "INVALID_CONSTRUCTION")
+        ConstructionMenu(**{k: (v,) for k, v in construction.items()})
         returns, vol, size = self._session.last
         features = self._session.raw
         require(vault.name != "V0" and self._session.key[:3] == (campaign, vault, entities)

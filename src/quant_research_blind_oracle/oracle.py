@@ -9,6 +9,7 @@ from quant_research.core.evaluation import holm
 from .anonymizer import asset_halves, blind, keyed, real_scores
 from .adapters.market import FIELDS, MarketAdapter, Targets
 from .feedback import feedback, public_report, rank_ic, threshold_report
+from .evaluator import RustEvaluator
 from .ledger import identity
 from .sandbox import run_signal
 from .schema import (ConstructionMenu, FUNDAMENTALS, MARKET_FEATURES, OracleError, PREDICTIONS, SubmissionSpec,
@@ -22,9 +23,10 @@ class BlindOracle:
 
     def init_campaign(self, campaign_id, *, adapter, tags, features, menu, vaults, budgets,
                       finalist_limit, threshold, noise_scale, c5_baseline, asset_split=True,
-                      pit_evidence=None):
+                      pit_evidence=None, finalist_rank_by="excess_sharpe"):
         self.adapters.resolve(adapter)
         fields_ok(features)
+        require(finalist_rank_by in ("excess_sharpe", "excess_cagr_band"), "INVALID_FINALIST_RANK")
         require(len(set(features)) == len(features), "DUPLICATE_FEATURE")
         choices = {"asset_class": ("equity", "etf", "futures"),
                    "market": ("cn_a_main", "cn_etf", "us_eq", "hk_eq", "cn_fut"),
@@ -44,6 +46,7 @@ class BlindOracle:
                 all(not v["view"] for v in vaults if not v["name"].startswith("V3")), "INVALID_VAULTS")
         config = dict(adapter=adapter, tags=tags, features=sorted(features), menu=asdict(ConstructionMenu(**menu)),
                       vaults=vaults, budgets=budgets, finalist_limit=finalist_limit, threshold=threshold,
+                      finalist_rank_by=finalist_rank_by,
                       noise_scale=noise_scale, c5_baseline=c5_baseline, asset_split=asset_split,
                       pit_evidence=pit_evidence, key_id=keyed(self.key, "identity", campaign_id).hex())
         self.ledger.initialize(campaign_id, config)
@@ -90,7 +93,11 @@ class BlindOracle:
             return {"feedback": public_report({"status": "valid"}).public()}
         canonical = real_scores(scores, order)
         weights = adapter.target_weights(cid, vault, entities, canonical, dict(spec.construction))
-        data = self.evaluate(cid, vault, weights)
+        ic = None
+        if vault.name == "V1" and type(self.evaluate) is RustEvaluator and isinstance(weights, Targets):
+            data, ic = self.evaluate.evaluate_v1(cid, vault, weights)
+        else:
+            data = self.evaluate(cid, vault, weights)
         require(isinstance(data.get("receipt"), str) and data["receipt"].strip(), "VERIFIED_RECEIPT_REQUIRED")
         result = {"receipt": data["receipt"]}
         if vault.name == "V2":
@@ -102,8 +109,9 @@ class BlindOracle:
             return dict(result, p_value=p)
         else:
             require("asset_returns" in data, "MISSING_DIAGNOSTIC")
-            ic = rank_ic(canonical, data["asset_returns"], entities,
-                         cache=weights.cache if isinstance(weights, Targets) else None)
+            if ic is None:
+                ic = rank_ic(canonical, data["asset_returns"], entities,
+                             cache=weights.cache if isinstance(weights, Targets) else None)
             report = feedback({**data, **ic}, spec.regime_prediction, number("bootstrap"),
                               value_certified="value_rank" in c["features"])
         return dict(result, feedback=report.public())

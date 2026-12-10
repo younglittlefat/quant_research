@@ -70,9 +70,20 @@ def prepare_etf(client, folder, campaign, targets, *, vault=None):
             path = inputs.resolve(study_ref)
             study = json.loads(path.read_bytes())
             files = set(inputs.paths.values())
+            # Reuse only external source objects staged by this session in this destination.
+            # Recheck the live catalog and object bytes; locally formed files still go through admission.
+            destination = (str(store.archive_root), store.prefix)
+            staged = targets.cache.get("etf_source_objects", {}).get(destination, {})
+            resolved = store.resolve_many(staged, expected_sizes=staged, io_workers=4) if staged else {}
+            external = {}
             def resolve(ref):
+                digest = ref["sha256"]
+                if digest in resolved and digest not in inputs.paths and staged[digest] == ref["bytes"]:
+                    return resolved[digest]
                 path = inputs.resolve(ref)
                 files.add(path)
+                if digest not in inputs.paths:
+                    external[digest] = ref["bytes"]
                 return path
             market_sha = canonical_hash(market)
             def pack(*args, scopes, cash_scopes):
@@ -85,6 +96,7 @@ def prepare_etf(client, folder, campaign, targets, *, vault=None):
             study, proof, cutoff, rows = form_dynamic_study(
                 study,json.loads(resolve(strategy).read_bytes()),study["accounts"],path,resolve,files,
                 store,folder/"formation",binary,None,market_packer=pack,io_workers=4)
+            targets.cache["etf_source_objects"] = {destination: staged | external}
     admission = {k:study[k] for k in ("task_id","lane","formation_contract","strategy_ref","market_ref",
                                         "source_execution","accounts") if k in study}
     trial = "blind-etf-"+proof["sha256"][:40]

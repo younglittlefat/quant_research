@@ -11,7 +11,7 @@ from zipfile import ZipFile, is_zipfile
 import pandas as pd
 
 from quant_research_signal_runtime.dynamic_stock_round import projected_intervals
-from .market import MarketAdapter, verified, _verified
+from .market import MarketAdapter, source_identity, verified, _verified
 from ..schema import require
 
 STOCK = "2cc6eb64fef6e5990c81ed652fcb07ada05ece163bd42aff78fcd0f6f5de1fb3"
@@ -80,6 +80,13 @@ class TrendMainboard(MarketAdapter):
             with ZipFile(path) as packet:
                 names.update(main_directory(packet))
         return tuple(sorted(names))
+
+    def panel_sources(self, vault):
+        if type(self) is TrendMainboard and "bars" not in vars(self) and "symbols" not in vars(self):
+            sources = [source_identity(STOCK), source_identity(HALTS)]
+            if vault.name == "V3-Early" and self.supplement_ref:
+                sources.extend([source_identity(self.early_view, self.supplement), source_identity(HALTS_EARLY)])
+            return sources
 
     def bars(self, entities, start, end):
         numeric = ("price","size","amount","open","high","low","close","pre_close","factor")

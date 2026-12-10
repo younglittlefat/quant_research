@@ -276,6 +276,42 @@ def test_seed_invariant_targets(cls):
     assert not left & right and left | right == set(entities) and abs(len(left)-len(right))<=1
 
 
+def test_disk_panel_scope_integrity_and_aggressive_construction(tmp_path, monkeypatch):
+    monkeypatch.setenv("BLIND_ORACLE_CACHE_DIR", str(tmp_path))
+    lane = fixture_lane(TrendMainboard)
+    lane.panel_sources = lambda vault: ("fixture-ohlcv",)
+    entities = lane.symbols(None)
+    vault = VaultSpec("V1", "contaminated_retest")
+    raw = lane.features("one", vault, entities, b"a"*32)
+    other = fixture_lane(TrendMainboard)
+    other.panel_sources = lane.panel_sources
+    def miss(*args):
+        raise AssertionError("cold build")
+    other.bars = miss
+    hit = other.features("one", vault, entities, b"a"*32)
+    for key in raw:
+        assert raw[key].tobytes() == hit[key].tobytes()
+        with pytest.raises(ValueError):
+            hit[key].flags.writeable = True
+    aggressive = dict(CONSTRUCTION, top_k=3, volatility_target=1., weight_cap=.35)
+    menu = other.config(menu={k:[v] for k,v in aggressive.items()})["menu"]
+    assert menu["top_k"] == (3,)
+    t = other.target_weights("one", vault, entities, hit["turnover_rank"], aggressive)
+    assert any(len(w) == 3 for w in t.grid.values())
+    for campaign, v, cols, seed in (("two", vault, entities, b"a"*32), ("one", vault, entities, b"b"*32),
+                                    ("one", vault, entities[::-1], b"a"*32),
+                                    ("one", VaultSpec("V2", "contaminated_retest"), entities, b"a"*32)):
+        with pytest.raises(AssertionError, match="cold build"):
+            other.features(campaign, v, cols, seed)
+    panel, = (tmp_path / "features").glob("*/panel.npz")
+    panel.chmod(0o600)
+    with panel.open("r+b") as f:
+        f.write(b"X")
+    lane._session.key = None
+    with pytest.raises(OracleError, match="SOURCE_DIFFERS"):
+        lane.features("one", vault, entities, b"a"*32)
+
+
 @pytest.mark.parametrize("cls",LANES)
 def test_stdio_lifecycle(cls,tmp_path,monkeypatch):
     lane = fixture_lane(cls)
@@ -349,6 +385,8 @@ def test_stock_supplement_seam(tmp_path,monkeypatch):
     monkeypatch.setattr(stock, "SUPPLEMENT", digest)
     paths = {stock.HALTS_EARLY:early_halts,stock.HALTS:halts,stock.STOCK:orig,digest:extra}
     monkeypatch.setattr(stock,"verified",paths.__getitem__)
+    monkeypatch.setattr("quant_research_blind_oracle.adapters.market.cas_path", paths.__getitem__)
+    monkeypatch.setenv("BLIND_ORACLE_CACHE_DIR", str(tmp_path / "cache"))
     assert TrendMainboard(str(manifest)).supplement == TrendMainboard(digest).supplement == extra
     lane=TrendMainboard(str(extra))
     vault=VaultSpec("V3-Early","contaminated_retest")

@@ -22,6 +22,32 @@ TOOLS = [{"name": "oracle_"+name, "description": desc, "inputSchema": {"type": "
              "Read anonymous fields and construction choices.", "Evaluate a pure signal on an open vault.",
              "Read a trial's public feedback.", "Read remaining budgets and C5."))]
 
+ITEM = {k: v for k, v in SUBMIT.items() if k != "vault"}
+TOOLS.append({"name": "oracle_submit_wave", "description": "Evaluate up to five submissions sequentially.",
+              "inputSchema": {"type": "object", "required": ["campaign_id", "submissions"],
+                              "additionalProperties": False, "properties": {
+                                  "campaign_id": STRING, "vault": SUBMIT["vault"],
+                                  "submissions": {"type": "array", "minItems": 1, "maxItems": 5,
+                                                  "items": {"type": "object", "properties": ITEM,
+                                                            "required": list(ITEM), "additionalProperties": False}}}}})
+
+
+def submit_wave(oracle, campaign_id, submissions, vault="V1"):
+    if not isinstance(submissions, list) or not 1 <= len(submissions) <= 5:
+        raise OracleError("INVALID_SUBMISSION")
+    results = []
+    for index, item in enumerate(submissions):
+        try:
+            if not isinstance(item, dict) or item.keys() != ITEM.keys():
+                raise OracleError("INVALID_SUBMISSION")
+            trial = oracle.submit(campaign_id, **item, vault=vault)
+            report = oracle.get_feedback(campaign_id, trial["trial_id"])
+            results.append(dict(index=index, trial_id=trial["trial_id"], feedback=report))
+        except Exception as exc:
+            code = exc.public_code() if isinstance(exc, OracleError) else "ORACLE_FAILURE"
+            results.append(dict(index=index, error=code))
+    return {"results": results}
+
 
 def rpc_error(rid, code, message):
     return dict(jsonrpc="2.0", id=rid, error=dict(code=code, message=message))
@@ -65,7 +91,10 @@ def serve(oracle, campaign, reader, writer):
                 if not set(schema["required"]) <= set(args) <= set(schema["properties"]) or args["campaign_id"] != campaign:
                     raise ValueError()
                 try:
-                    value = getattr(oracle, name[len("oracle_"):])(**args)
+                    if name == "oracle_submit_wave":
+                        value = submit_wave(oracle, **args)
+                    else:
+                        value = getattr(oracle, name[len("oracle_"):])(**args)
                     result = {"content": [{"type": "text", "text": json.dumps(value, allow_nan=False)}]}
                 except Exception as exc:
                     error = exc.public_code() if isinstance(exc, OracleError) else "ORACLE_FAILURE"

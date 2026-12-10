@@ -1,6 +1,6 @@
 # Blind research oracle
 
-From the repository root, bind the operator's persistent private key file (at least 32 raw bytes), the archive root and the current checkout. The bundled factory uses the daily Rust installation's engineering MySQL namespace for campaign state. Run it under the trusted operator identity. Give the fresh Proposer only the stdio transport and its four tools. Keep the factory, root CLI, repository, environment, seed store and service credentials outside the Proposer's workspace.
+From the repository root, bind the operator's persistent private key file (at least 32 raw bytes), the archive root and the current checkout. The bundled factory uses the daily Rust installation's engineering MySQL namespace for campaign state. Run it under the trusted operator identity. Give the fresh Proposer only the stdio transport and its five tools. Keep the factory, root CLI, repository, environment, seed store and service credentials outside the Proposer's workspace.
 
 ```powershell
 $env:PYTHONPATH = (Resolve-Path src).Path
@@ -19,6 +19,8 @@ For the bundled factory, the operator supplies the following campaign inputs. Se
 ```json
 {"adapter":"trend_mainboard","budgets":{"V1":40,"V2":8},"finalist_limit":3,"threshold":0.5,"noise_scale":0.1,"c5_baseline":0}
 ```
+
+An optional `menu` object freezes campaign-specific construction choices. Set `finalist_rank_by` to `excess_cagr_band` to rank on the V1 lower band edge, then excess Sharpe. Existing campaigns default to Sharpe.
 
 The factory binds the feature names, market tags, construction menu and vault labels. Choose `trend_mainboard`, `trend_etf` or `aer_etf`. Stocks use disjoint keyed halves. ETFs default to the full pool and accept `"asset_split":true`. All real windows are contaminated retests. V0 uses synthetic data. V3-Early starts in 2015 with the original packets. For stocks, `BLIND_ORACLE_SUPPLEMENT_REF` attaches the pre-2014 stock packet and extends the window to 2010. Supply a CAS digest, a zip path, or the [M0b freeze manifest](../../reports/blind-oracle-m0b-freeze-20261210/manifest.json) carrying the verified `zip_object` reference. The current service treats a documented historical first-session IPO exemption as unavailable for execution because it has no corresponding auction rule. Retain the same input and key across operator and MCP launches.
 
@@ -55,14 +57,18 @@ V1 compares each verified daily return with the funded Base on the same session.
 
 Other V1 arrays report the estimate followed by its moving-block bootstrap 95% interval. `excess_max_dd` measures peak-to-trough loss on the active curve, including the initial equity. `excess_dd_duration_frac` divides the longest underwater spell by the window length. Its estimate and interval endpoints use 0.05 steps bounded to [0.05, 0.90]. Each underwater bin gives the fraction of all sessions in spells of the specified length, rounded to 0.05 and capped at 0.90. Holding-age percentiles (`holding_p25`, `holding_p50`, `holding_p75`) use 1-session steps capped at [1, 120] so buy-and-hold signals cannot leak window length. Halt, limit rejection and T+1 retention use 0.05 steps. A regime prediction hits only when the published high and low estimates strictly satisfy the predicted ordering. All rounded zeros serialize as positive zero. Stress deltas and regime buckets use annualized mean daily return differences. V2 returns the outcome of comparing net Sharpe with the frozen threshold plus secret Laplace noise. Repeating an identical submission reproduces its noise.
 
+`oracle_submit_wave(campaign_id, submissions, vault="V1")` accepts one to five ordinary submission objects with a shared vault. Results follow input order and include either the trial ID and public feedback or the public error code. Each item uses normal admission and budget accounting.
+
 ## Root operations
 
 Run the following subcommands with the same factory and campaign arguments as above.
 
 - `budget-status` reads the remaining limits and cumulative C5. Admission of a V1 or V2 trial spends one query even when its canary or evaluator fails.
-- `seal-finalists` freezes up to the declared limit of distinct definitions with a matching V2 pass, ordered by descending quantized V1 excess Sharpe, then ascending definition digest. Pending trials block sealing.
+- `seal-finalists` freezes up to the declared limit of distinct definitions with a matching V2 pass, ordered by the frozen ranking rule, then ascending definition digest and trial ID. Pending trials block sealing.
 - `unseal-v3` reserves the entire finalist × frozen V3 view family atomically. Each reserved evaluation counts toward C5. A failed evaluation contributes p=1 to the family’s Holm adjustment. Durable reservations prevent duplicate evaluation after interruption.
 - `break-glass "reason"` records each disclosure in the campaign contamination history.
 - `audit-export` writes the private campaign and trial records to stdout, including the exposure labels, receipts, contamination history and Holm results. Keep this output with the auditor.
+
+Run `python -m ops.blind_oracle.closeout_batch --campaign CID --out DIRECTORY` to seal an open batch, run its one-time V3 family and export the audit and verified account summary. Rerunning a completed closeout reads existing receipts. The trusted adapter stores immutable derived panels under `%LOCALAPPDATA%/QuantResearch/BlindOracleCache` or `BLIND_ORACLE_CACHE_DIR`. The feature key includes the frozen sources, window, campaign, entity order and seed.
 
 Run `python -m pytest tests/engineering/blind_oracle -v` for the isolated engineering suite. With BT_ARCHIVE_ROOT configured, the suite also submits representative accounts to the engineering service and verifies the NAS books. With that variable unset, it runs the isolated fixtures.

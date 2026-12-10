@@ -109,10 +109,17 @@ class Ledger:
             require(s["phase"] == "open", "CAMPAIGN_SEALED")
             trials = self._trials(sql, cid)
             require(all(t["status"] != "pending" for t in trials), "TRIAL_PENDING")
-            passed = {t["definition"] for t in trials if t.get("feedback") == {"threshold": "pass"}}
+            passed = {t["definition"] for t in trials if t["vault"] == "V2" and t["status"] == "done"
+                      and t.get("feedback") == {"threshold": "pass"}}
+            def rank(t):
+                metrics = t["feedback"]["metrics"]
+                tie = (-metrics["excess_sharpe"][0], t["definition"], t["id"])
+                if s["config"].get("finalist_rank_by", "excess_sharpe") == "excess_cagr_band":
+                    return (-metrics["excess_cagr_band"][0], *tie)
+                return tie
             ranked = sorted((t for t in trials if t["vault"] == "V1" and t["status"] == "done"
                              and t["definition"] in passed and "excess_sharpe" in t["feedback"]["metrics"]),
-                            key=lambda t: (-t["feedback"]["metrics"]["excess_sharpe"][0], t["definition"], t["id"]))
+                            key=rank)
             unique = {}
             for t in ranked:
                 unique.setdefault(t["definition"], t["id"])
