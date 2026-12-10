@@ -36,18 +36,18 @@ flowchart TD
   - Never poll running delegates (`task_status`, `sleep`, watchers); rely on event-driven wakeup.
   - Never run a financial backtest concurrently with a delegated write owner.
 
-### B. Gate-1 Proposer (Read-Only Research Specialist)
+### B. Mode A Gate-1 Proposer (Read-Only Research Specialist)
 - **Isolation**: Always `isolation: "worktree"`.
-- **Model Routing**: Can be routed to a cost-effective high-reasoning model (e.g., `opencode / kk-vibe/gpt-6.2-sol`, `variant: "xhigh"`) because **Root audits every factual claim and SHA before sign-off**.
+- **Model Routing**: Honor user-specified provider/model; otherwise use a high-reasoning model because **Root audits every factual claim and SHA before sign-off**.
 - **Allowed Output**: ONLY `reports/<round-draft-dir>/proposal.md` and `reports/<round-draft-dir>/feature-audit.json` inside its worktree.
 - **Forbidden**:
   - Zero edits to `src/`, `rust/`, `ops/`, `tests/`, `docs/`.
   - Zero funded accounts, theory accounts, market packs, forward return calculations, MySQL writes, or Git commits.
   - Close-only audits must use `output=None, theory=None` and return empty seat lists so native runtime grids stay `{}`.
 
-### C. Gate-2 Executor (Single Production Write Owner)
+### C. Mode A Gate-2 Executor (Single Production Write Owner)
 - **Isolation**: `isolation: "shared"` (the main checkout, starting from a clean committed Gate-1 sign-off `HEAD`).
-- **Model Routing**: High-reliability engineering/execution model (e.g., `codex / gpt-6.2-astra`, `reasoningEffort: "high"`).
+- **Model Routing**: High-reliability engineering/execution model as authorized by the user (e.g., `codex / gpt-6.2-astra` `xhigh`).
 - **Allowed Output**: Pure lane selector module (`src/quant_research_signals/...`), pre-registration unit tests, independent identity observer, central task execution + default Rust service runs + 100% economic reviews + central closeout + NAS readback + `reports/<task_id>/` + `D:\cleanup\<task_id>`.
 - **Forbidden**:
   - Never modify protected `program_identity()` files or Rust builds unless explicitly authorized in a separate engineering sprint.
@@ -55,18 +55,27 @@ flowchart TD
   - Never run `precommitment.py` without Root Gate-2 verification (even on an apparent target hit).
   - Never kill or disturb external host processes; pause cleanly and ask Root via `t3_pending_request` if a contract conflict or RAM headroom breach occurs.
 
-### D. Performance Auditor / Cross-Lane Engineer (On-Demand Specialist)
+### D. Mode B Blind-Box MCP Proposer (Parallel Orthogonal Explorer, `R104+`)
+- **Isolation**: Always `isolation: "worktree"`, paired with a dedicated temporary MCP server (`blind-<cid>`) bound to one campaign ID and one random 32-byte key stored outside the repo.
+- **Model Routing**: Mix providers across parallel tracks when authorized (e.g., `2 × Codex Astra xhigh + 2 × OpenCode Astra xhigh` across 4 orthogonal tracks) to maximize throughput and avoid single-provider throttling.
+- **Allowed Output**: ONLY `reports/<round-dir>/<cid>-proposer-log.md` inside its worktree, plus strictly blind MCP calls (`oracle_describe_schema`, `oracle_budget_status`, `oracle_submit`, `oracle_get_feedback`, `oracle_submit_wave`).
+- **Forbidden**:
+  - Zero calls to any other track's `blind-*` MCP server.
+  - Zero shell commands, zero repository/git/database/env reads, zero calendar/ticker inference, zero Git commits.
+
+### E. Performance Auditor / Cross-Lane Engineer (On-Demand Specialist)
 - Triggered only when the per-round wallclock check identifies a genuine multi-fold (ideally 3×–10×) **cross-lane reusable** speedup opportunity.
 - **Read-only audit** may run in an isolated `worktree` (even while another research step is idle); **implementation** runs as a pure engineering task (NO central research task, NO production research MySQL writes) in `shared` with zero concurrent research writers.
 
 ## 3. Concurrency & Worktree Rules
 
-1. **Sequential Gate-1 → Gate-2 per lane**: Never start Gate-2 before Gate-1 is signed off and committed on `main`.
-2. **At most one writer in `shared`**: Never have two agents editing files or running `ops/verify_gate.ps1` / `git commit` simultaneously in `shared`.
-3. **Always commit before spawning a `worktree`**: `isolation: "worktree"` branches from `HEAD`; commit the just-closed round on `main` first so the next round's Proposer sees the latest reports and docs immediately.
-4. **Clean up every `worktree` immediately**:
-   - On completion: copy approved deliverables, verify SHA-256, run `git worktree remove --force <path>` and `git branch -D <branch>`, verify `git worktree list` shows ONLY the main checkout.
-   - On failure/cancellation: remove the empty/partial worktree and branch immediately so stale checkouts never accumulate.
-5. **Handling `t3_pending_request` interruptions**:
+1. **Mode A Sequential Gate-1 → Gate-2 per lane**: Never start Gate-2 before Gate-1 is signed off and committed on `main`.
+2. **Mode B Parallel Blind Tracks (`2–4` concurrent)**: Up to 4 orthogonal blind Proposers may run simultaneously in separate worktrees, each bound to its own campaign ID, key file, and `blind-<cid>` MCP server, sharing the single local Rust queue while keeping free host RAM `>= 6.00 GiB` (verify headroom before launch: ~1.2 GiB per Main-Board MCP process, ~0.8 GiB per 1,878-ETF process, ~0.2 GiB per 17-ETF process).
+3. **At most one writer in `shared`**: Never have two agents editing files or running `ops/verify_gate.ps1` / `git commit` simultaneously in `shared`.
+4. **Always commit before spawning a `worktree`**: `isolation: "worktree"` branches from `HEAD`; commit baseline fixes/docs on `main` first so child worktrees inherit the exact code.
+5. **Clean up every `worktree` and temporary MCP server immediately**:
+   - On completion: unregister temporary `blind-<cid>` MCP via `t3_mcp_server_update(server=null)`, copy approved deliverables, verify SHA-256, run `git worktree remove --force <path>` and `git branch -D <branch>`, verify `git worktree list` shows ONLY the main checkout.
+   - On failure/cancellation: remove the partial worktree, branch, and any unused MCP server immediately.
+6. **Handling `t3_pending_request` interruptions**:
    - Read both `t3_pending_request(action="read")` AND `t3_thread_read(threadId=...)` in parallel to see full technical context.
    - Answer directly via `t3_pending_request(action="respond")` when the decision is within Root's Gate-1/Gate-2 scope (e.g., written amendment for same-window warmup disclosure); escalate concisely to the user when it involves external host processes, user policy changes, or scope pivots.

@@ -312,6 +312,25 @@ def test_disk_panel_scope_integrity_and_aggressive_construction(tmp_path, monkey
         lane.features("one", vault, entities, b"a"*32)
 
 
+def test_broad_liquid_20_base_is_invariant_to_candidate_step_and_top_k(tmp_path, monkeypatch):
+    monkeypatch.setenv("BLIND_ORACLE_CACHE_DIR", str(tmp_path))
+    lane = fixture_lane(TrendMainboard)
+    entities = lane.symbols(None)
+    vault = VaultSpec("V1", "contaminated_retest")
+    raw = lane.features("r105-base-check", vault, entities, b"b"*32)
+    t_fast = lane.target_weights("r105-base-check", vault, entities, raw["return_rank"],
+                                 dict(top_k=3, volatility_target=0.95, rebalance_step=1, weight_cap=0.35, mode="long_only"),
+                                 base_policy="broad_liquid_20")
+    t_slow = lane.target_weights("r105-base-check", vault, entities, raw["return_rank"],
+                                 dict(top_k=10, volatility_target=0.5, rebalance_step=20, weight_cap=0.2, mode="long_only"),
+                                 base_policy="broad_liquid_20")
+    assert t_fast.base == t_slow.base
+    assert len(t_fast.base) == len(t_slow.grid) and len(t_fast.base) < len(t_fast.grid)
+    assert t_fast.grid != t_slow.grid
+    with pytest.raises(OracleError, match="INVALID_BASE_POLICY"):
+        lane.target_weights("r105-base-check", vault, entities, raw["return_rank"], CONSTRUCTION, base_policy="bad")
+
+
 @pytest.mark.parametrize("cls",LANES)
 def test_stdio_lifecycle(cls,tmp_path,monkeypatch):
     lane = fixture_lane(cls)

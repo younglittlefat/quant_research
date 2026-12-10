@@ -61,3 +61,24 @@ Run these checks in **one parallel batch** after the single production write own
 - [ ] Verify `ops/verify_gate.ps1` passed cleanly under **default environment** (no leaked custom concurrency env vars!).
 - [ ] Update spiral progress doc + cross-round wallclock ledger, commit cleanly via `ops/githooks/pre-commit` (`ops/verify_gate.ps1`, **never** `--no-verify`).
 - [ ] **Prospective pre-commitment gate**: If (and ONLY if) a candidate passes all target criteria after Root's independent audit, register via `src/quant_research/core/precommitment.py` bound to the committed Git SHA and MySQL timestamp, and stop the spiral.
+
+---
+
+## Mode B: Blind-Box MCP Spiral Pre-Launch & Closeout Checklist (`R104+` Lessons)
+
+Every item below prevents a concrete failure caught during R104 (`r104a–d`):
+
+### 1. Pre-Launch Checklist (Before Dispatching Any Blind Proposer)
+- [ ] **Independent external keys**: Generate one 32-byte random key per campaign strictly **outside** the Git repository (`scratch/<round>_keys/<cid>.key`).
+- [ ] **Decoupled benchmark (`R104-A/B` lesson)**: Freeze `"base_policy": "broad_liquid_20"` for Main-Board and Broad-ETF campaigns so the engineering `Base` stays fixed at `step=20, top_k=min(50, N)` and can NEVER be gamed into a `-30%/yr` strawman by high-turnover candidates.
+- [ ] **Carry-forward `C5` & early supplement**: Set honest `c5_baseline` from prior lane total, and bind `BLIND_ORACLE_SUPPLEMENT_REF` (M0b manifest) for all Main-Board campaigns so V3-Early covers `2010–2017` with M0c/M0d adjudications.
+- [ ] **Env-sanitized MCP `--preflight` (`R104-A/C` Codex lesson)**: Register temporary `blind-<cid>` MCP servers with explicit `${MYSQL_HOST}`, `${MYSQL_PORT}`, `${MYSQL_USER}`, `${MYSQL_PASSWORD}`, `${MYSQL_DATABASE}`, `${MYSQL_CHARSET}` placeholders (NEVER plaintext secrets!) and verify `python -m ops.blind_oracle.mcp_server --campaign <cid> --preflight` exits `0` before dispatching any Proposer.
+- [ ] **Exact sandbox grammar & negative-score guard in brief (`R104-B` lesson)**: Include exact `sandbox.py` ops, explicit `fillna(..., -999)` (or positive offset) warning for negative/reversal scores so missing features never tie at `0.0` and drop the portfolio to `0.9%` exposure, and explicit V2 deduplication check.
+- [ ] **Live lockbox check**: Confirm new open campaigns render on `http://127.0.0.1:8788/api/blind-research/batches` as `phase: "open"` with zero leaked `market`, `vaults`, `menu`, or `receipt` fields.
+
+### 2. Post-Completion Closeout & Audit Checklist
+- [ ] **Immediate MCP & worktree teardown**: Unregister each finished `blind-<cid>` via `t3_mcp_server_update(server=null)`, copy its proposer log to `reports/<round-dir>/`, and remove its worktree + `t3/*` branch.
+- [ ] **Automated verified closeout (`>= 1` finalist)**: Run `python -m ops.blind_oracle.closeout_batch --campaign <cid> --out reports/<round-dir>/<cid>` and verify `CLOSEOUT_EC == 0`, `formation_authenticated == true`, `scope == "engineering"`, and exact `V1 / V3-Early / V3-Recent` Rust metrics.
+- [ ] **Real-account diagnostic for `0`-finalist batches (`R104-A/B` lesson)**: Export `audit-export.json` and read verified Rust `daily_equity` for all V1/V2 pairs, explicitly checking **`average_exposure` (`1 - cash_cny / nav_cny`)** and **`base` CAGR** to separate true alpha falsifications from cash-tie or Base-coupling bugs.
+- [ ] **Observatory & terminology verification**: Confirm all unsealed batches + proposer logs display cleanly in `http://127.0.0.1:8788/#blind-research`, and keep `test_observatory_blind_ui_uses_institutional_terminology_only` green (zero `战役/决赛者/封榜/拆封/黑箱/神谕`).
+- [ ] **Regression-lock every new incident**: Before launching the next spiral round, fix any newly discovered structural trap in `src/`/`ops/` and add a pytest regression test so it cannot recur.

@@ -6,7 +6,7 @@ Fill in the `<ANGLE_BRACKET>` fields from the active lane contract, `main` HEAD,
 
 ## Template A — Gate-1 Read-Only Proposal & Close-Only Feature Audit
 
-**Recommended settings**: `isolation: "worktree"`, `mode: "async"`, `role: "research"`, cost-effective high-reasoning model (user-specified or e.g. `opencode / kk-vibe/gpt-6.2-sol`, `variant: "xhigh"`).
+**Recommended settings**: `isolation: "worktree"`, `mode: "async"`, user-authorized high-reasoning model (e.g., `codex / gpt-6.2-astra` or `opencode / kk-vibe/gpt-6.2-astra` `xhigh`).
 
 ```markdown
 Draft the **R<N> <LANE_SCOPE> Gate-1 proposal and close-only feature/coverage audit** for `<LANE>` (`<GOAL_CONTRACT>`) from `main@<COMMIT_SHA>`.
@@ -55,7 +55,7 @@ Return exact worktree path, SHA-256 of `proposal.md` and `feature-audit.json`, c
 
 ## Template B — Gate-2 Formal Production Execution (Single Write Owner)
 
-**Recommended settings**: `isolation: "shared"`, `mode: "async"`, `role: "implementation"`, high-reliability execution model (user-specified or e.g. `codex / gpt-6.2-astra`, `reasoningEffort: "high"`).
+**Recommended settings**: `isolation: "shared"`, `mode: "async"`, high-reliability execution model (user-specified or e.g., `codex / gpt-6.2-astra` `xhigh`).
 
 ```markdown
 Execute formal **R<N> <LANE_SCOPE> `<LANE>`** research round on `main@<SIGNED_GATE1_SHA>` using the active Tier-A engine (`A1+A2+A3`). You are the **single production write owner** in the shared checkout. Do NOT commit to Git (leave final code, tests, and reports uncommitted for Root Gate-2 inspection), and do NOT run `precommitment.py` even if a candidate passes target criteria (flag any pass prominently for Root verification).
@@ -109,4 +109,37 @@ Perform a strictly **read-only wallclock 10× efficiency audit** across recent r
 3. Be brutally honest about physical floors (do not fabricate 10× claims if only 2×–4× exists).
 4. Specify exact fixed-input A/B benchmark plan, bit-exact Parquet verification, workstation headroom (`>= 6.00 GiB` RAM, `<= 4` workers), and failure counterexamples (`P-tests`).
 5. Write ONLY `reports/<audit-dir>/audit-and-proposal.md`. No code edits, no backtests, no MySQL/Git writes.
+```
+
+---
+
+## Template D — Mode B Strictly Blind MCP Proposer (Wave-Batched, `R104+`)
+
+**Prerequisites (Root)**: Campaign initialized with `base_policy: "broad_liquid_20"`, temporary `blind-<cid>` MCP registered with `${MYSQL_*}` env placeholders, and `mcp_server.py --campaign <cid> --preflight` exited `0`.
+
+**Recommended settings**: `isolation: "worktree"`, `mode: "async"`, provider-diverse parallel lineup (`2 × codex / gpt-6.2-astra xhigh + 2 × opencode / kk-vibe/gpt-6.2-astra xhigh` or user-authorized lineup).
+
+```markdown
+You are a STRICTLY BLIND quantitative research Proposer for campaign `<CAMPAIGN_ID>`.
+
+## Hard Isolation Rules (Zero Exceptions)
+- Interact ONLY through MCP server **`blind-<SHORT_ID>`** (`oracle_describe_schema`, `oracle_budget_status`, `oracle_submit`, `oracle_get_feedback`, `oracle_submit_wave`).
+- DO NOT call any other `blind-*` MCP server.
+- DO NOT run shell commands, read repository files, git logs, databases, or environment variables, or attempt to infer market identity, tickers, or calendar dates.
+- Write ONLY `reports/<ROUND_DIR>/<CAMPAIGN_ID>-proposer-log.md`. Do not modify or commit any other file.
+
+## Objective & Orthogonal Mechanism Family
+- **Goal**: `<OBJECTIVE_AND_RANK_RULE>` (e.g., maximize `excess_cagr_band` with positive `excess_sharpe`, mild `double_cost_delta` / `delay_delta`, and exact-match `V2` pass).
+- **Assigned Mechanism Family (do not overlap sibling tracks)**: `<ORTHOGONAL_MECHANISM_FAMILY>`.
+
+## Exact Sandbox Grammar & Anti-Tie Rules (Critical!)
+- Define `def f(X):` returning a finite `(T, N)` numeric array (higher score = preferred for `top_k`).
+- Allowed ONLY: `X["<feature>"]`, numeric literals, local vars, unary `-`, binary `+ - * /`, single comparisons `> < >= <=` (NO chained comparisons, NO `&`/`|`, NO `if`, NO imports, NO keyword args), and positional ops: `shift(x, k)` (`k >= 1`), `rolling_mean(x, w)`, `abs(x)`, `mean(x)`, `std(x)`, `minimum(x, y)`, `maximum(x, y)`, `where(cond, a, b)`, `fillna(x, v)`.
+- **NEGATIVE-SCORE TIE GUARD (CRITICAL)**: Never wrap a negative-valued signal (such as `-X["return_rank"] - X["gap_return_rank"]`) with `fillna(expr, 0)`! Missing features filled with `0` will strictly outrank every valid negative score and trigger tie-to-cash (`0%` exposure). Always either add a positive offset (e.g. `10.0 + expr`) before `fillna(..., 0)` OR use `fillna(expr, -999.0)`!
+
+## Wave-Batched Workflow
+1. Call `oracle_describe_schema` and `oracle_budget_status` on `blind-<SHORT_ID>`.
+2. Run 3–4 adaptive V1 waves via `oracle_submit_wave(..., vault="V1", submissions=[...])` (3–5 hypotheses per wave up to V1 budget).
+3. Run 1 final V2 wave via `oracle_submit_wave(..., vault="V2", submissions=[...])` with your top distinct V1 specs using **exact character-for-character matching** `signal_code`, `construction`, `hypothesis`, and `regime_prediction`. **Deduplicate before submitting** so no V2 query is wasted on a duplicate definition!
+4. Call `oracle_budget_status`, write the complete log to `reports/<ROUND_DIR>/<CAMPAIGN_ID>-proposer-log.md`, and return a concise summary.
 ```

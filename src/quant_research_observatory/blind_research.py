@@ -166,6 +166,10 @@ class BlindResearch:
             file = self.workspace / 'reports/blind-oracle-m3b-mvp-20261210' / name
             if file.is_file():
                 return file.read_text(encoding='utf-8')
+        if name == 'proposer-log.md' and re.fullmatch('[a-z0-9-]+', batch):
+            matches = sorted((self.workspace / 'reports').glob(f'blind-oracle-*/{batch}-proposer-log.md'))
+            if matches and matches[-1].is_file():
+                return matches[-1].read_text(encoding='utf-8')
         return None
 
     def _windows(self, batch, candidate, rows, holm):

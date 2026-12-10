@@ -23,10 +23,11 @@ class BlindOracle:
 
     def init_campaign(self, campaign_id, *, adapter, tags, features, menu, vaults, budgets,
                       finalist_limit, threshold, noise_scale, c5_baseline, asset_split=True,
-                      pit_evidence=None, finalist_rank_by="excess_sharpe"):
+                      pit_evidence=None, finalist_rank_by="excess_sharpe", base_policy="coupled"):
         self.adapters.resolve(adapter)
         fields_ok(features)
         require(finalist_rank_by in ("excess_sharpe", "excess_cagr_band"), "INVALID_FINALIST_RANK")
+        require(base_policy in ("coupled", "broad_liquid_20"), "INVALID_BASE_POLICY")
         require(len(set(features)) == len(features), "DUPLICATE_FEATURE")
         choices = {"asset_class": ("equity", "etf", "futures"),
                    "market": ("cn_a_main", "cn_etf", "us_eq", "hk_eq", "cn_fut"),
@@ -46,7 +47,7 @@ class BlindOracle:
                 all(not v["view"] for v in vaults if not v["name"].startswith("V3")), "INVALID_VAULTS")
         config = dict(adapter=adapter, tags=tags, features=sorted(features), menu=asdict(ConstructionMenu(**menu)),
                       vaults=vaults, budgets=budgets, finalist_limit=finalist_limit, threshold=threshold,
-                      finalist_rank_by=finalist_rank_by,
+                      finalist_rank_by=finalist_rank_by, base_policy=base_policy,
                       noise_scale=noise_scale, c5_baseline=c5_baseline, asset_split=asset_split,
                       pit_evidence=pit_evidence, key_id=keyed(self.key, "identity", campaign_id).hex())
         self.ledger.initialize(campaign_id, config)
@@ -92,7 +93,12 @@ class BlindOracle:
         if vault.name == "V0":
             return {"feedback": public_report({"status": "valid"}).public()}
         canonical = real_scores(scores, order)
-        weights = adapter.target_weights(cid, vault, entities, canonical, dict(spec.construction))
+        base_policy = c.get("base_policy", "coupled")
+        if isinstance(adapter, MarketAdapter) and base_policy != "coupled":
+            weights = adapter.target_weights(cid, vault, entities, canonical, dict(spec.construction),
+                                             base_policy=base_policy)
+        else:
+            weights = adapter.target_weights(cid, vault, entities, canonical, dict(spec.construction))
         ic = None
         if vault.name == "V1" and type(self.evaluate) is RustEvaluator and isinstance(weights, Targets):
             data, ic = self.evaluate.evaluate_v1(cid, vault, weights)

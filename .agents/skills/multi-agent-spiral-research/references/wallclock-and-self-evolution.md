@@ -42,6 +42,7 @@ When an engineering optimization IS approved:
 | **ETF O1–O4** | 1,878 ETFs, R90–R93 | Central batching (`O1`), native passive O2 reuse (`O2`), SHA ledger cache (`O4`) | **2.17×** (`383 s → 179 s`; round `12.7 min`) | 3,024/3,024 Parquet exact; P7–P10 |
 | **Stock S1–S4** | 5,482 A-shares (1.47 GB), 270 accounts | Single SHA scan + shared read-only columnar cache + vectorized pool + CAS archive dedup + `resource_governor.py` | **6.15×** E2E / **14.02×** client (`3,964 s → 644 s`) | 2,160/2,160 Parquet exact; P12–P16 |
 | **Tier A (A1–A3)** | 3,407 Main-Board A-shares, heavy W2/LOO rounds | `A1` pooled compatible W2/LOO supplements + `A2` single-pass identity observer + `A3` cross-lane 45-review/delivery atomic batch | Supplements **6.97×** (`2,052 s → 295 s`); live round **−58.4%** (`65.4 m → 27.2 m`) | 576/576 Parquet exact; 0 `program_identity` change; 108/108 O2 passives; P17–P21 |
+| **Pre-R104 & R104 Blind Spiral** | Blind Oracle across Main-Board (1,704), Broad ETF (1,878), AER (17) | `panel_cache.py` immutable read-only disk cache + vectorized bootstrap + concurrent `rank_ic` + `oracle_submit_wave` (5/wave) + `closeout_batch.py` + 4-way parallel tracks | Fresh Main-Board Q1 **7.42×** (`122.96 s → 16.57 s`); hot Q2 `10.79 s`; closeout `1.84 s`; 4-way 96 Rust trials + 2 V3 closeouts in **~32 min** (~5.5× vs 3h serial) | 216/216 Main-Board & 252/252 ETF Parquet byte-exact; 32/32 bootstrap seeds exact; 237 gate tests |
 
 ## 4. Proactive Cross-Pool Scale-Gate (Prevent Regressions Before First Round)
 
@@ -78,4 +79,4 @@ Empirical Incident / Audit Catch / Bottleneck
 3. Record Evolution in Skill CHANGELOG.md (version + date + round/commit SHA + rule added)
 ```
 
-**Golden Rule**: *First occurrence → fix & document. Second occurrence of the same class → MUST harden `src/` preflight, test gate, or checklist so it becomes structurally impossible a third time.*
+**Golden Rule**: *Every real failure mode (wrong env, JSON coercion trap, coupled strawman Base, banned UI term) gets fixed at the root in `src/`/`ops/` with an automated pytest regression test BEFORE the next spiral round starts, never worked around repeatedly with ad-hoc scripts.*

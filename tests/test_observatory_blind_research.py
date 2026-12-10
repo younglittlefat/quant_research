@@ -227,3 +227,14 @@ def test_observatory_blind_ui_uses_institutional_terminology_only():
                 if banned.search(line):
                     hits.append(f'{path.relative_to(root)}:{lineno}: {line.strip()}')
     assert hits == []
+
+
+def test_generic_unsealed_batch_resolves_proposer_log(tmp_path):
+    from quant_research_observatory.blind_research import BlindResearch
+    log_dir = tmp_path / 'reports/blind-oracle-r104-20261210'
+    log_dir.mkdir(parents=True)
+    log_file = log_dir / 'r104d-aer17-offense-proposer-log.md'
+    log_file.write_text('# sample log', encoding='utf-8')
+    br = BlindResearch(SimpleNamespace(archive_root=tmp_path), None, tmp_path)
+    assert br._report_file('r104d-aer17-offense', 'proposer-log.md') == '# sample log'
+    assert br._report_file('../escape', 'proposer-log.md') is None

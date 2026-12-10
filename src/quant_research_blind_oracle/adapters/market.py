@@ -236,33 +236,45 @@ class MarketAdapter:
             cache["blind"] = tensor, readonly(order)
         return cache["blind"]
 
-    def target_weights(self, campaign, vault, entities, scores, construction):
+    def target_weights(self, campaign, vault, entities, scores, construction, *, base_policy="coupled"):
         # submit() checks membership in the frozen campaign menu before reserving a trial.
         require(set(construction) == {f.name for f in fields(ConstructionMenu)}, "INVALID_CONSTRUCTION")
+        require(base_policy in ("coupled", "broad_liquid_20"), "INVALID_BASE_POLICY")
         ConstructionMenu(**{k: (v,) for k, v in construction.items()})
-        returns, vol, size = self._session.last
+        returns, full_vol, size = self._session.last
         features = self._session.raw
         require(vault.name != "V0" and self._session.key[:3] == (campaign, vault, entities)
                 and scores.shape == returns.shape, "FEATURE_CONTRACT")
         scores = pd.DataFrame(scores, index=returns.index, columns=entities)
         k = construction["top_k"]
         formation = slice(None, -1, construction["rebalance_step"])
-        vol = vol.iloc[formation]
+        vol = full_vol.iloc[formation]
         valid = features["can_buy"][formation] & vol.gt(0).to_numpy()
         risk = construction["volatility_target"] / (vol * np.sqrt(252))
-        def ranks(signal):
-            return signal.iloc[formation].where(valid).rank(axis=1, ascending=False, method="max")
-        def construct(ranked, count):
-            weights = (risk.clip(upper=1.) / count).clip(upper=construction["weight_cap"]).where(ranked <= count, 0.)
+        def ranks(signal, slc=formation, mask=valid):
+            return signal.iloc[slc].where(mask).rank(axis=1, ascending=False, method="max")
+        def construct(ranked, count, risk_scale=risk, cap=construction["weight_cap"]):
+            weights = (risk_scale.clip(upper=1.) / count).clip(upper=cap).where(ranked <= count, 0.)
             values = weights.to_numpy()
             days, cols = np.nonzero(values > 0)
             grid = {day: {} for day in weights.index}
             for i, j, w in zip(days, cols, values[days, cols]):
                 grid[weights.index[i]][entities[j]] = float(w)
             return grid
-        # Benchmark and neighbor use the same execution clock, cost policy and risk budget.
         liquid = pd.DataFrame(features["turnover_rank"], index=scores.index, columns=entities)
         ranked = ranks(scores)
-        return Targets(self, construct(ranked, k), construct(ranks(liquid), k), construct(ranked, k+1),
+        if base_policy == "broad_liquid_20":
+            # Fixed low-turnover broad liquidity reference, invariant to candidate step/top_k/cap.
+            base_slc = slice(None, -1, 20)
+            base_vol = full_vol.iloc[base_slc]
+            base_valid = features["can_buy"][base_slc] & base_vol.gt(0).to_numpy()
+            base_k = min(50, len(entities))
+            base_cap = max(0.10, 1.0 / base_k)
+            base_risk = 0.95 / (base_vol * np.sqrt(252))
+            base_grid = construct(ranks(liquid, base_slc, base_valid), base_k, base_risk, base_cap)
+        else:
+            # Legacy benchmark uses the same execution clock, cost policy and risk budget.
+            base_grid = construct(ranks(liquid), k)
+        return Targets(self, construct(ranked, k), base_grid, construct(ranked, k+1),
                        returns.copy(deep=False), scores, features, construction,
                        size.copy(deep=False) if size is not None else None, self._session.cache)

@@ -4,6 +4,27 @@ All notable evolutions to the 1-Root + Multi-Agent Spiral Research methodology, 
 
 ---
 
+## [2.0.0] — 2026-12-10
+
+Major upgrade distilled from **Pre-R104 & R104** (4-way orthogonal parallel Blind-Box spiral across Main-Board equities, 1,878 full-market ETFs, and 17 global core AER ETFs, integrated with live Observatory `8788` `#blind-research`):
+
+### Added (Mode B: Blind-Box Parallel Multi-Track Wave Spiral)
+- **Dual-Mode Topology (`SKILL.md`, `architecture-and-roles.md`)**: Upgraded from white-box-only sequential (`Mode A`) to explicitly support **`Mode B` Parallel Blind-Box Multi-Track Wave Spiral** (`1 Root + 2–4 Orthogonal Blind Proposers` over isolated `blind-<cid>` MCP endpoints using `oracle_submit_wave`, `2 × Codex Astra xhigh + 2 × OpenCode Astra xhigh`, completing 96 real Rust trials + 2 V3 closeouts in **~32 min**).
+- **Template D (`delegation-prompt-templates.md`)**: Added battle-tested Blind MCP Proposer prompt template embedding verbatim `sandbox.py` grammar, negative-score `fillna(..., -999)` tie guard, and V2 deduplication checklist.
+- **Mode B Pre-Launch & Closeout Checklist (`gate1-and-gate2-checklists.md`)**: Codified all 5 empirical R104 catches:
+  1. **Codex MCP env sanitization (`r104a/c`)**: Mandatory `${MYSQL_*}` placeholders + `ops/blind_oracle/mcp_server.py --preflight` before dispatching Proposers (locked by pytest regression test).
+  2. **JS JSON-RPC `1.0 → 1` coercion (`schema.py`)**: Fixed `ConstructionMenu.validate()` numeric equivalence for `volatility_target` / `weight_cap` while rejecting `bool` (locked by pytest).
+  3. **Coupled `-30%/yr` strawman Base (`r104a/b`)**: Added decoupled `base_policy="broad_liquid_20"` in `oracle.py` & `adapters/market.py` (fixed `step=20, top_k=min(50, N)`, invariant to candidate `step`/`top_k`, locked by pytest).
+  4. **Negative-score `fillna(..., 0)` cash-tie bug (`r104b`, `0.9%` exposure)**: Documented mandatory `fillna(..., -999)` / positive-offset rule + mandatory post-closeout real Rust `average_exposure` inspection.
+  5. **Observatory institutional terminology & automated closeout**: Added `closeout_batch.py`, generic unsealed `proposer-log.md` loading, and full-tree pytest guard banning `战役/决赛者/封榜/拆封/黑箱/神谕`.
+- **Wallclock Reference Ledger (`wallclock-and-self-evolution.md`)**: Added Pre-R104 & R104 benchmarks (`7.42×` fresh Main-Board `122.96s → 16.57s`, 216/216 Main-Board & 252/252 ETF Parquet byte-exact, 4-way ~5.5× workflow throughput) and tightened the Self-Evolution Golden Rule so every newly caught failure mode gets an automated regression test before the next round.
+
+### Pruned / Cleaned Up
+- Removed single-mode assumptions from `SKILL.md` and `architecture-and-roles.md`.
+- Removed stale hardcoded `gpt-6.2-sol` Gate-1 model recommendation in `architecture-and-roles.md` and `delegation-prompt-templates.md` in favor of user-authorized provider-diverse routing.
+
+---
+
 ## [1.0.2] — 2026-12-09
 
 - **Programmatic `_stock_pair_row()` Gate-1 Parser Check (R103 Gate-1 Audit Lesson)**:
