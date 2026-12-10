@@ -39,7 +39,16 @@ def ephemeral_observatory():
             worker.join(30)
 
 
-def verify_blind_research(base_url):
+BOARD_FITS = '''(box) => ({container: [box.scrollWidth, box.clientWidth],
+    clipped: [...box.querySelectorAll('th, td')].filter(c => c.scrollWidth > c.clientWidth + 1)
+        .map(c => c.textContent.trim().replace(/\\s+/g, ' ').slice(0, 48))})'''
+REVEALED = '''() => { const top = document.querySelector('#blind-compare').getBoundingClientRect().top;
+    const bar = document.querySelector('.topbar').getBoundingClientRect().bottom;
+    const chart = document.querySelector('#blind-chart').getBoundingClientRect().top;
+    return top >= bar - 2 && top <= bar + 40 && chart < innerHeight; }'''
+
+
+def verify_blind_research(base_url, output=None):
     """Exercise the separate blind view against an engineering Observatory instance."""
     errors = []
     with sync_playwright() as p:
@@ -59,6 +68,10 @@ def verify_blind_research(base_url):
                 page.set_viewport_size({'width':width, 'height':height})
                 assert page.evaluate("document.documentElement.dataset.fontScale === 'xlarge'")
                 assert page.evaluate('document.documentElement.scrollWidth <= innerWidth'), (page.url, width)
+                if page.locator('.blind-board').count():
+                    # The leaderboard must never clip its right-most window column or any cell.
+                    fit = page.locator('.blind-board').evaluate(BOARD_FITS)
+                    assert fit['container'][0] <= fit['container'][1] and not fit['clipped'], (page.url, width, fit)
             page.set_viewport_size({'width':1440, 'height':1000})
 
         responsive()
@@ -70,14 +83,38 @@ def verify_blind_research(base_url):
         rows = page.locator('[data-candidate]')
         groups = rows.evaluate_all('(rows) => rows.map(r => r.dataset.batch)')
         assert groups.count('m3b-aer-mvp-01') == 3 and groups.count('r104d-aer17-offense') == 3
+        if output:
+            page.screenshot(path=str(output/'blind-desktop-1440-board.png'))
+        top = "window.scrollTo({top: 0, behavior: 'instant'})"
         for batch_id in ('r104d-aer17-offense', 'm3b-aer-mvp-01'):
+            page.evaluate(top)
             button = page.locator(f'[data-batch="{batch_id}"] button').first
             with page.expect_response(lambda r: f'/batches/{batch_id}/candidates/' in r.url) as response:
                 button.focus()
                 button.press('Enter')
             assert response.value.ok
+            # Keyboard selection reveals the comparison below the sticky top bar and moves focus to it.
+            page.wait_for_function(REVEALED, timeout=5000)
+            assert page.evaluate('document.activeElement.id') == 'blind-compare-title'
             chart.locator('.blind-source').wait_for()
             assert button.get_attribute('aria-pressed') == 'true'
+            assert batch_id in page.locator('#blind-selected').inner_text()
+        page.evaluate(top)
+        second = rows.nth(1)
+        second_id = second.get_attribute('data-candidate')
+        with page.expect_response(lambda r: f'/candidates/{second_id}/curves' in r.url):
+            second.locator('td').nth(3).click()
+        page.wait_for_function(REVEALED, timeout=5000)
+        chart.locator('.blind-source').wait_for()
+        assert '#2' in page.locator('#blind-selected .blind-rank-big').inner_text()
+        if output:
+            page.screenshot(path=str(output/'blind-desktop-1440-compare.png'))
+        page.locator('#blind-selected [data-back]').click()
+        page.wait_for_function("document.activeElement.matches('[data-pick][aria-pressed=true]')")
+        page.wait_for_function("document.querySelector('#blind-board-section').getBoundingClientRect().top < innerHeight / 2")
+        page.locator('[data-batch="m3b-aer-mvp-01"] button').first.click()
+        page.wait_for_function(REVEALED, timeout=5000)
+        chart.locator('.blind-source').wait_for()
         assert chart.locator('[data-group="market"] input').count() == 6
         assert chart.locator('[data-group="live"] input').count() == 6
         assert chart.locator('input[value="treasury_etf"]').is_checked()
@@ -110,12 +147,21 @@ def verify_blind_research(base_url):
             page.locator('#blind-records h3', has_text=batch_id).wait_for()
             assert '验真后' in page.locator('#blind-records').inner_text()
             assert page.locator('#blind-records pre, #blind-records code').count() == 0
-        assert chart.locator('svg,input,select').count() == 0 and '验真后' in chart.inner_text()
+        # Only unsealed batches may surface shortlisted rows or curves; locked batches stay redacted.
+        mainboard = page.request.get(base_url + '/api/blind-research/lanes/trend_mainboard').json()
+        unsealed = {b['id'] for b in mainboard['batches'] if b['phase'] == 'unsealed'}
+        shown = set(page.locator('[data-candidate]').evaluate_all('(rows) => rows.map(r => r.dataset.batch)'))
+        assert shown <= unsealed and not shown & {'r104a-main-mom', 'r104b-main-rev'}, (shown, unsealed)
+        if shown:
+            chart.locator('.blind-source').wait_for()
+        else:
+            assert chart.locator('svg,input,select').count() == 0 and '验真后' in chart.inner_text()
         responsive()
         page.wait_for_load_state('networkidle')
         assert not errors, errors
-        print('PASS: lane cards, six cross-batch AER rows, both benchmark groups, 13 SVG paths, '
-              'paired intervals, windows, keyboard selection, iteration log, ETF and locked stock lanes, '
+        print('PASS: lane cards, six cross-batch AER rows, zero leaderboard overflow or clipped cells at 4K/1440/390, '
+              'click and keyboard selection reveal and focus the comparison, return-to-board focus, both benchmark groups, '
+              '13 SVG paths, paired intervals, windows, iteration log, ETF and locked stock lanes, '
               '4K/desktop/mobile xlarge; zero console, page, request or HTTP errors.')
         browser.close()
 
@@ -404,11 +450,13 @@ if __name__ == '__main__':
     parser.add_argument('--annual',action='store_true',help='Request one real annual lane/window; never refresh')
     args=parser.parse_args()
     if args.blind:
+        if args.output:
+            args.output.mkdir(parents=True, exist_ok=True)
         if args.url:
-            verify_blind_research(args.url.rstrip('/'))
+            verify_blind_research(args.url.rstrip('/'), args.output)
         else:
             with ephemeral_observatory() as url:
-                verify_blind_research(url)
+                verify_blind_research(url, args.output)
         raise SystemExit(0)
     if not args.output:
         parser.error('--output is required for the overview and lane checks')
