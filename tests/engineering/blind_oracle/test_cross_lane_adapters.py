@@ -327,8 +327,54 @@ def test_broad_liquid_20_base_is_invariant_to_candidate_step_and_top_k(tmp_path,
     assert t_fast.base == t_slow.base
     assert len(t_fast.base) == len(t_slow.grid) and len(t_fast.base) < len(t_fast.grid)
     assert t_fast.grid != t_slow.grid
+    # Main-board broad_liquid_20 must stay <=15 names so 100-share lots on 100,000 CNY capital stay affordable.
+    assert max(len(w) for w in t_fast.base.values()) <= 15
+    assert all(w >= 0.05 for day in t_fast.base.values() for w in day.values() if w > 0)
     with pytest.raises(OracleError, match="INVALID_BASE_POLICY"):
         lane.target_weights("r105-base-check", vault, entities, raw["return_rank"], CONSTRUCTION, base_policy="bad")
+
+
+def test_stock_orders_base_slots_decoupled_from_candidate_top_k(monkeypatch, tmp_path):
+    from ops.blind_oracle import stock_orders
+    captured = {}
+
+    def fake_form(study, strategy, *args, **kwargs):
+        captured["roles"] = strategy["roles"]
+        raise RuntimeError("STOP_AFTER_ROLES")
+
+    monkeypatch.setattr(stock_orders, "store_for", lambda settings: None)
+    monkeypatch.setattr(stock_orders.execution, "file_reference", lambda p: {"sha256": "b" * 64, "bytes": 1})
+    source_market = tmp_path / "source-market.json"
+    source_market.write_text(json.dumps({"packet": {"sha256": stock_orders.STOCK}, "boards": ["main"],
+                                         "face_values": {}}), encoding="utf-8")
+    work = tmp_path / "work"
+    work.mkdir()
+    monkeypatch.setattr(stock_orders, "verified", lambda digest: source_market)
+    monkeypatch.setattr(stock_orders, "packed_market", lambda *a, **kw: {"sha256": "c" * 64, "bytes": 1})
+    monkeypatch.setattr(stock_orders, "form_stock_books", fake_form)
+
+    class DummyStore:
+        def batch_connections(self):
+            from contextlib import nullcontext
+            return nullcontext()
+        def verified_cas_scope(self):
+            from contextlib import nullcontext
+            return nullcontext()
+
+    monkeypatch.setattr(stock_orders, "store_for", lambda settings: DummyStore())
+    client = type("C", (), {"settings": {"build_sha256": "b" * 64}, "release": tmp_path})()
+    syms = [f"6000{i:02d}.SH" for i in range(15)]
+    targets = type("T", (), {
+        "returns": pd.DataFrame(np.zeros((2, 15)), index=["2025-01-02", "2025-01-03"], columns=syms),
+        "grid": {"2025-01-02": {s: 0.2 for s in syms[:5]}},
+        "base": {"2025-01-02": {s: 1 / 15 for s in syms}},
+        "neighbor": {"2025-01-02": {s: 1 / 6 for s in syms[:6]}},
+        "construction": dict(top_k=5, volatility_target=0.95, rebalance_step=20, weight_cap=0.2, mode="long_only"),
+        "adapter": type("A", (), {"supplement": None})(),
+    })()
+    with pytest.raises(RuntimeError, match="STOP_AFTER_ROLES"):
+        stock_orders.prepare_stock(client, work, "r106-test", targets, vault="V1")
+    assert captured["roles"] == {"candidate": {"slots": 5}, "base": {"slots": 15}, "neighbor": {"slots": 6}}
 
 
 @pytest.mark.parametrize("cls",LANES)

@@ -204,7 +204,9 @@ def prepare_stock(client, folder, campaign, targets, *, vault=None):
         files.update((supplement, halts, faces, early_actions))
     runtime = freeze("market", market)
     shared = packed_market(folder/"stock-market.zip", dates, symbols, market, supplement, runtime, inventory, targets)
-    roles = {role: dict(slots=targets.construction["top_k"] + int(role == "neighbor")) for role in grids}
+    base_slots = max((len(w) for w in grids["base"].values()), default=0) or targets.construction["top_k"]
+    roles = {role: dict(slots=base_slots if role == "base" else targets.construction["top_k"] + int(role == "neighbor"))
+             for role in grids}
     strategy = dict(schema="blindbox-scored-construction", roles=roles, construction=targets.construction,
                     program={p.name: reference(p) for p in (Path(__file__), Path(__file__).parents[2] /
                              "src/quant_research_blind_oracle/adapters/market.py")}, universe=sorted(inventory))

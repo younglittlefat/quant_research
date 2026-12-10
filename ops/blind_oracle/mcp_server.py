@@ -35,11 +35,19 @@ TOOLS.append({"name": "oracle_submit_wave", "description": "Evaluate up to five 
 def submit_wave(oracle, campaign_id, submissions, vault="V1"):
     if not isinstance(submissions, list) or not 1 <= len(submissions) <= 5:
         raise OracleError("INVALID_SUBMISSION")
+    from quant_research_blind_oracle.ledger import identity
+    from quant_research_blind_oracle.schema import SubmissionSpec
     results = []
+    seen_v2 = set()
     for index, item in enumerate(submissions):
         try:
             if not isinstance(item, dict) or item.keys() != ITEM.keys():
                 raise OracleError("INVALID_SUBMISSION")
+            if vault == "V2":
+                defn = identity(SubmissionSpec(**item).record())
+                if defn in seen_v2:
+                    raise OracleError("DUPLICATE_IN_WAVE")
+                seen_v2.add(defn)
             trial = oracle.submit(campaign_id, **item, vault=vault)
             report = oracle.get_feedback(campaign_id, trial["trial_id"])
             results.append(dict(index=index, trial_id=trial["trial_id"], feedback=report))

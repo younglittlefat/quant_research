@@ -300,3 +300,21 @@ def test_mcp_preflight_catches_sanitized_env_and_succeeds_when_configured(oracle
                           env=stripped, cwd=oracle_scratch, capture_output=True, text=True)
     assert fail.returncode == 1
     assert "PREFLIGHT_FAILED:" in fail.stderr and "MYSQL_" in fail.stderr
+
+
+def test_submit_wave_rejects_duplicate_v2_without_burning_budget(oracle_scratch):
+    from contextlib import closing
+    from ops.blind_oracle.mcp_server import submit_wave
+    from test_sandbox_and_budget import factory
+
+    oracle = factory(oracle_scratch / "v2dup.sqlite")
+    cfg = config()
+    cfg["budgets"] = {"V1": 2, "V2": 2}
+    oracle.init_campaign(CAMPAIGN, **cfg)
+    with closing(oracle.ledger.store):
+        other = {**SUBMIT, "signal_code": "def f(X):\n return X['return_rank'] * 2.0"}
+        res = submit_wave(oracle, CAMPAIGN, [SUBMIT, SUBMIT, other], vault="V2")["results"]
+        assert res[0]["index"] == 0 and res[0]["feedback"] == {"threshold": "pass"}
+        assert res[1] == {"index": 1, "error": "DUPLICATE_IN_WAVE"}
+        assert res[2]["index"] == 2 and res[2]["feedback"] == {"threshold": "pass"}
+        assert oracle.budget_status(CAMPAIGN)["remaining"]["V2"] == 0

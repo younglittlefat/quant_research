@@ -265,10 +265,12 @@ class MarketAdapter:
         ranked = ranks(scores)
         if base_policy == "broad_liquid_20":
             # Fixed low-turnover broad liquidity reference, invariant to candidate step/top_k/cap.
+            # Main-board 100-share lots on 100,000 CNY capital need >=6% weight (~15 names) so
+            # liquid blue chips do not round to zero lots; ETFs trade at low lot notional and keep 50.
             base_slc = slice(None, -1, 20)
             base_vol = full_vol.iloc[base_slc]
             base_valid = features["can_buy"][base_slc] & base_vol.gt(0).to_numpy()
-            base_k = min(50, len(entities))
+            base_k = min(15 if self.name == "trend_mainboard" else 50, len(entities))
             base_cap = max(0.10, 1.0 / base_k)
             base_risk = 0.95 / (base_vol * np.sqrt(252))
             base_grid = construct(ranks(liquid, base_slc, base_valid), base_k, base_risk, base_cap)
