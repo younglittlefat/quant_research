@@ -11,12 +11,15 @@ import pandas as pd
 from ops.backtest_service.admit_research_orders import immutable, publish_spec, reference, store_for
 from ops.backtest_service.dynamic_stock_orders import form_stock_books
 from quant_research_blind_oracle.adapters.market import verified
-from quant_research_blind_oracle.adapters.trend_mainboard import STOCK
+from quant_research_blind_oracle.adapters.trend_mainboard import HALTS_EARLY, STOCK
 from quant_research_backtest_service.protocol import canonical_bytes
 from quant_research_signal_runtime import dynamic_stock_round as stock, dynamic_stock_execution as execution
 
 # Stock packet, venue face values, action and suspension adjudications from the R103 frozen market.
 MARKET = "efd9256ad7a07723dca82c9ccf4cd96dcd9d02af12b083bb602b911db1f07832"
+
+
+FACE_VALUES_EARLY = "4f37ca4ee354960f32cdefdb4e17692be77fe761dfaaec97b58618027b071ac4"
 
 
 def market_panel(dates, symbols, market, supplement, packet_path):
@@ -26,7 +29,9 @@ def market_panel(dates, symbols, market, supplement, packet_path):
         packet = stack.enter_context(stock.verified_packet(packet_path, market["packet"], **sources))
         packets = [packet]
         if supplement is not None:
-            early = stack.enter_context(stock.verified_packet(supplement,market["supplement_ref"]))
+            early_halts = json.loads(verified(market["early_halts_ref"]["sha256"]).read_bytes())
+            early = stack.enter_context(stock.verified_packet(supplement, market["supplement_ref"],
+                                                            halt_adjudications=early_halts))
             packets.insert(0,early)
         months_by_source = {d[:7].replace("-",""):p for p in packets for d in p.calendar
                             if p is packet or d < "2014-01-02"}
@@ -36,8 +41,15 @@ def market_panel(dates, symbols, market, supplement, packet_path):
         intervals = [r for p in packets for r in stock.projected_intervals(p.intervals, ["main"])]
         directory = {r["entity_id"]: r for r in intervals}
         exits = {s: stock.iso(directory[s]["delisting_exclusive"]) for s in symbols if directory[s]["delisting_exclusive"]}
-        dividends = packet.dividends if len(packets)==1 else pd.concat(
-            [p.dividends for p in packets], ignore_index=True).drop_duplicates()
+        dividends = packet.dividends
+        if supplement is not None:
+            # M0c section D identified the four copies by row in this immutable member.
+            # The late packet has already applied all three decisions, including the exposure block.
+            if early.inventory["implemented_dividends.parquet"]["sha256"] != (
+                    "07ff31d82d36307948879ba9309d4a341c80df41985cb252a5268b6cf32ec014"):
+                raise ValueError("Early bridge dividend source differs")
+            early_rows = early.dividends.drop(index=[596, 597, 3302, 3303])
+            dividends = pd.concat([early_rows, dividends], ignore_index=True).drop_duplicates()
         actions, issues = stock._actions(dividends, symbols, dates, exits,
                                          {r["ticker"]: r["valid_from"] for r in intervals}, packet.action_entries)
         begin = calendar.index(dates[0])
@@ -138,7 +150,16 @@ def prepare_stock(client, folder, campaign, targets, *, vault=None):
     supplement = targets.adapter.supplement if dates[0] < "2014-01-02" else None
     if supplement is not None:
         market["supplement_ref"] = execution.file_reference(supplement)
-        files.add(supplement)
+        halts, faces = verified(HALTS_EARLY), verified(FACE_VALUES_EARLY)
+        face_pack = json.loads(faces.read_bytes())
+        if (face_pack["source_sha256"] != market["supplement_ref"]["sha256"]
+                or face_pack["market_sha256"] != MARKET
+                or market["face_values"].keys() & face_pack["face_values"].keys()):
+            raise ValueError("Early nominal share values conflict with frozen market")
+        market["face_values"] = market["face_values"] | face_pack["face_values"]
+        market["early_halts_ref"] = reference(halts)
+        market["early_face_values_ref"] = reference(faces)
+        files.update((supplement, halts, faces))
     runtime = freeze("market", market)
     shared = packed_market(folder/"stock-market.zip", dates, symbols, market, supplement, runtime, inventory, targets)
     roles = {role: dict(slots=targets.construction["top_k"] + int(role == "neighbor")) for role in grids}

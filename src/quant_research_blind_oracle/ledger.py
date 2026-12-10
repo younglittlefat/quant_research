@@ -111,8 +111,8 @@ class Ledger:
             require(all(t["status"] != "pending" for t in trials), "TRIAL_PENDING")
             passed = {t["definition"] for t in trials if t.get("feedback") == {"threshold": "pass"}}
             ranked = sorted((t for t in trials if t["vault"] == "V1" and t["status"] == "done"
-                             and t["definition"] in passed),
-                            key=lambda t: (-t["feedback"]["metrics"]["net_sharpe"][0], t["definition"], t["id"]))
+                             and t["definition"] in passed and "excess_sharpe" in t["feedback"]["metrics"]),
+                            key=lambda t: (-t["feedback"]["metrics"]["excess_sharpe"][0], t["definition"], t["id"]))
             unique = {}
             for t in ranked:
                 unique.setdefault(t["definition"], t["id"])

@@ -7,11 +7,11 @@ import numpy as np
 from quant_research.core.evaluation import holm
 
 from .anonymizer import asset_halves, blind, keyed, real_scores
-from .adapters.market import Targets
+from .adapters.market import FIELDS, MarketAdapter, Targets
 from .feedback import feedback, public_report, rank_ic, threshold_report
 from .ledger import identity
 from .sandbox import run_signal
-from .schema import (ConstructionMenu, FUNDAMENTALS, OracleError, PREDICTIONS, SubmissionSpec,
+from .schema import (ConstructionMenu, FUNDAMENTALS, MARKET_FEATURES, OracleError, PREDICTIONS, SubmissionSpec,
                      VAULTS, VaultSpec, fields_ok, require)
 
 
@@ -50,7 +50,8 @@ class BlindOracle:
 
     def describe_schema(self, campaign_id):
         c = self.ledger.state(campaign_id)["config"]
-        return {**{k: c[k] for k in ("tags", "features", "menu", "budgets")}, "predictions": PREDICTIONS,
+        return {**{k: c[k] for k in ("features", "menu", "budgets")},
+                "tags": {k: v for k, v in c["tags"].items() if k != "market"}, "predictions": PREDICTIONS,
                 "vaults": ["V0", "V1", "V2"], "V0_counted": False}
 
     def budget_status(self, campaign_id):
@@ -74,8 +75,14 @@ class BlindOracle:
             entities = tuple(e for e in entities if e in half)
         raw = adapter.features(cid, vault, entities, seed)
         fields_ok(raw)
-        require(set(raw) == set(c["features"]), "FEATURE_CONTRACT")
-        tensor, order = getattr(adapter, "blind_panel", blind)(raw, entities, seed)
+        make_panel = getattr(adapter, "blind_panel", blind)
+        if set(raw) != set(c["features"]):
+            # Previously frozen bundled campaigns retain their original 14-channel input.
+            require(isinstance(adapter, MarketAdapter) and set(raw) == set(FIELDS)
+                    and set(c["features"]) == set(FIELDS) - set(MARKET_FEATURES), "FEATURE_CONTRACT")
+            raw = {k: raw[k] for k in c["features"]}
+            make_panel = blind
+        tensor, order = make_panel(raw, entities, seed)
         def number(domain):
             return int.from_bytes(keyed(seed, domain, identity(spec.record()))[:8], "big")
         scores = run_signal(spec.signal_code, tensor, number("canary"))

@@ -16,7 +16,7 @@ from quant_research_blind_oracle import Ledger, Registry, OracleError
 from quant_research_blind_oracle.adapters.aer_etf import AERETF
 from quant_research_blind_oracle.adapters.market import FIELDS, WINDOWS
 from quant_research_blind_oracle.adapters.trend_etf import TrendETF
-from quant_research_blind_oracle.adapters.trend_mainboard import TrendMainboard
+from quant_research_blind_oracle.adapters.trend_mainboard import SUPPLEMENT, TrendMainboard
 from quant_research_blind_oracle.anonymizer import asset_halves, blind, keyed, real_scores
 from quant_research_blind_oracle.evaluator import RustEvaluator, observations
 from quant_research_blind_oracle.feedback import LEAK, feedback, rank_ic
@@ -72,6 +72,59 @@ def test_real_mainboard_seed_ledgers():
             print("verified",receipt["run_id"],receipt["artifact"],len(hashes),sha256(grids[-1]).hexdigest())
     assert len(set(runs)) == 2 and grids[0] == grids[1] and fingerprints[0] == fingerprints[1]
 
+@pytest.mark.skipif(not os.getenv("BT_ARCHIVE_ROOT"), reason="live NAS archive not configured")
+@pytest.mark.parametrize("start,end", [("2011-01-04", "2011-06-30"), ("2013-12-20", "2014-01-15")])
+def test_real_early_stock_adjudications(start, end):
+    from io import BytesIO
+    class Slice(TrendMainboard):
+        def window(self, vault):
+            return start, end
+
+    lane = Slice(SUPPLEMENT)
+    vault = VaultSpec("V1", "contaminated_retest")
+    early = start.startswith("2011")
+    names = ("000001.SZ", "600102.SH", "600455.SH") if early else ("000001.SZ", "000751.SZ", "600074.SH")
+    target = formed(lane, "m0c-"+start, vault, names, b"e"*32)
+    dates = target.returns.index.tolist()
+    assert (dates[0], dates[-1]) == (start, end)
+    # Carry the suspended name in the execution union, including when it cannot trade.
+    weights = {start: {names[0]: .2, names[1]: .2}}
+    if early:
+        weights["2011-05-13"] = {names[2]: .2}
+        i = dates.index("2011-05-16")
+        assert target.features["halted"][i, 2] and not target.features["can_buy"][i, 2]
+    else:
+        weights["2014-01-08"] = {names[2]: .2}
+    target.grid = target.base = target.neighbor = weights
+    receipt = RustEvaluator().run("m0c-"+start, target, vault="V1")
+    assert receipt["verified_accounts"] == 9 and receipt["formation_authenticated"]
+    def book(account, name):
+        table, = [t for t in account["tables"] if t["name"] == name+".parquet"]
+        raw = Path(table["path"]).read_bytes()
+        assert (sha256(raw).hexdigest(), len(raw)) == (table["sha256"], table["bytes"])
+        return pd.read_parquet(BytesIO(raw))
+
+    _, matrix, actions, issues, _, _ = target.cache["stock_panel"]
+    if early:
+        quote = matrix[i, names.index("600455.SH")]
+        assert quote["halt_status"] == 2 and np.isnan(quote["open"]) and np.isnan(quote["close"])
+        account, = [a for a in receipt["accounts"] if (a["role"], a["scenario"]) == ("candidate", "normal")]
+        orders = book(account, "orders")
+        rejected = orders[orders.trade_date.eq(pd.Timestamp("2011-05-16")) & orders.ts_code.eq("600455.SH")]
+        assert rejected.status.tolist() == ["suspended"] and rejected.fill_quantity.tolist() == [0]
+    else:
+        assert not any(r["ts_code"] == "000751.SZ" for r in actions + issues)
+        assert [r["error"] for r in issues if r["ts_code"] == "600074.SH" and
+                r.get("record_date") == "2013-12-27"] == ["unresolved_adjudicated_corporate_action"]
+        for account in receipt["accounts"]:
+            credits = book(account, "corporate_actions")
+            assert len(credits) == 0 or not credits.ts_code.eq("000751.SZ").any()
+            issues_book = book(account, "corporate_action_issues")
+            block = issues_book.loc[issues_book.event_id.eq("600074.SH-2013-12-27-None")]
+            assert block.error.tolist() == ["unresolved_adjudicated_corporate_action"]
+    print("M0c", start, end, receipt["run_id"], receipt["artifact"], receipt["verified_accounts"])
+
+
 LANES = [TrendMainboard,TrendETF,AERETF]
 
 
@@ -90,10 +143,70 @@ def fixture_lane(cls):
         price = frame(np.exp(rng.normal(0,.012,shape).cumsum(axis=0)))
         mask = price.lt(0)
         mask.iloc[::9,0] = True
-        return dict(price=price,amount=frame(rng.uniform(100,10000,shape)),size=price*1000 if cls==TrendMainboard else None,
+        return dict(price=price,close=price,open=price,pre_close=price.shift(),high=price*1.01,low=price*.99,
+                    factor=price**0,amount=frame(rng.uniform(100,10000,shape)),size=price*1000 if cls==TrendMainboard else None,
                     halted=mask,up=price.lt(0),down=price.lt(0),tradable=~mask)
     lane.bars = bars
     return lane
+
+
+def test_ohlcv_fields_use_trailing_quotes_and_eligible_daily_ranks():
+    from quant_research_blind_oracle.adapters.market import ohlcv_features
+    from quant_research_blind_oracle.schema import MARKET_FEATURES
+    rng = np.random.default_rng(13)
+    shape = (80, 6)
+    df = pd.DataFrame
+    close = df(rng.uniform(10, 20, shape))
+    factor = df(rng.uniform(.9, 1.1, shape))
+    high, low = close + rng.random(shape), close - rng.random(shape)
+    low.iloc[64, 2] = high.iloc[64, 2] = close.iloc[64, 2]
+    low.iloc[64, 3] = high.iloc[64, 3] + 1
+    amount = df(rng.uniform(50, 500, shape))
+    opening, previous = close * rng.uniform(.95, 1.05, shape), close.shift(1)
+    price = close * factor
+    bars = dict(close=close, price=price, factor=factor, high=high, low=low, open=opening,
+                pre_close=previous, amount=amount, tradable=close.gt(0), halted=close.lt(0))
+    bars["halted"].iloc[64, 5] = True
+    clusters = np.tile([1, 1, 2, 2, 0, 1], (len(close), 1))
+    all_fields = ohlcv_features(bars, clusters, close.index)
+    prefix = ohlcv_features({k:v.iloc[:65] for k,v in bars.items()}, clusters[:65], close.index[:65])
+    assert set(all_fields) == set(MARKET_FEATURES)
+    for k in prefix:
+        np.testing.assert_array_equal(all_fields[k][:65], prefix[k])
+    r = price.pct_change()
+    sigma = r.iloc[45:65].std()
+    spread = (high-low).where(low.le(close) & close.le(high))
+    today = r.iloc[64]
+    relative = today - today.groupby(clusters[64]).transform("mean")
+    expected = dict(vol_ratio_5_20=r.iloc[60:65].std()/sigma, intraday_range_rank=(spread/close).iloc[60:65].mean(skipna=False),
+                    amount_ratio_5_20=amount.iloc[60:65].mean()/amount.iloc[45:65].mean(),
+                    cluster_rel_return_rank=relative.where(clusters[64]>0),
+                    gap_return_rank=(opening.iloc[64]/previous.iloc[64]-1)/sigma,
+                    close_pos_in_range=((close-low)/spread.where(spread>0)).iloc[60:65].mean(skipna=False))
+    for h in (20, 60):
+        expected[f"drawdown_{h}_rank"] = price.iloc[64]/(high*factor).iloc[65-h:65].max()-1
+        expected[f"return_{h}_rank"] = price.iloc[64]/price.iloc[64-h]-1
+    for k, values in expected.items():
+        values = values.mask(bars["halted"].iloc[64])
+        if k != "close_pos_in_range":
+            values = values.rank(pct=True)
+        np.testing.assert_allclose(all_fields[k][64], values, err_msg=k)
+
+
+def test_legacy_frozen_campaign_only_supplies_its_original_fields():
+    from quant_research_blind_oracle.schema import MARKET_FEATURES
+    lane = TrendMainboard()
+    oracle = make_oracle(ledger=Ledger(sqlite3.connect(":memory:")), adapters=Registry({lane.name:lane}),
+                         evaluator=RustEvaluator(), master_key=b"o"*32)
+    config = lane.config(budgets=dict(V1=1,V2=1),threshold=0., noise_scale=.1,c5_baseline=0,finalist_limit=1)
+    config["features"] = sorted(set(FIELDS) - set(MARKET_FEATURES))
+    oracle.init_campaign("legacy", **config)
+    def submit(code):
+        return oracle.submit("legacy", code, CONSTRUCTION, "Dispersion raises excess returns.", "dispersion:high>low", "V0")
+    assert oracle.get_feedback("legacy", submit(CODE)["trial_id"]) == {"status":"valid"}
+    with pytest.raises(OracleError, match="SIGNAL_PermissionError"):
+        submit(CODE.replace("return_rank", "gap_return_rank"))
+    oracle.ledger.store.close()
 
 
 def test_vault_panel_reuse_is_immutable_and_scoped():
@@ -176,7 +289,9 @@ def test_stdio_lifecycle(cls,tmp_path,monkeypatch):
         try:
             rpc("initialize",{})
             desc = call("describe_schema")
-            assert desc["tags"]==lane.tags and set(desc["features"])==set(FIELDS)
+            assert desc["tags"] == {k:v for k,v in lane.tags.items() if k != "market"}
+            assert oracle.ledger.state(cid)["config"]["tags"] == lane.tags
+            assert set(desc["features"]) == set(FIELDS) and len(FIELDS) == 24
             for v in ("V0","V1","V2"):
                 trial = call("submit",vault=v,signal_code=CODE,construction=CONSTRUCTION,
                              hypothesis="Dispersion raises excess returns.",regime_prediction="dispersion:high>low")
@@ -204,7 +319,7 @@ def test_stock_supplement_seam(tmp_path,monkeypatch):
               board="main" if i==0 else "chinext" if i<3 else "star") for i,s in enumerate(symbols)]))
             z.writestr("pool_width.parquet",pd.DataFrame(dict(trade_date=days)).to_parquet(index=False))
             for d in days:
-                frame = pd.DataFrame([dict(trade_date=d,entity_id=s,listed=True,close=10,adj_factor=1,vol=10,
+                frame = pd.DataFrame([dict(trade_date=d,entity_id=s,listed=True,close=10,open=10,high=11,low=9,pre_close=10,adj_factor=1,vol=10,
                         amount=100,circ_mv=1000,suspend_state="no_event",limit_state="native",
                         limit_evidence="native",up_limit=10 if d<"2014" else 11,down_limit=9) for s in symbols])
                 z.writestr(f"market/{d[:6]}.parquet",frame.to_parquet(index=False))
@@ -214,9 +329,12 @@ def test_stock_supplement_seam(tmp_path,monkeypatch):
     halts = tmp_path/"halts.json"
     halts.write_text(json.dumps(dict(source_sha256=stock.STOCK,halt_intervals=[])))
     digest = sha256(extra.read_bytes()).hexdigest()
+    early_halts = tmp_path/"early-halts.json"
+    early_halts.write_text(json.dumps(dict(source_sha256=digest,halt_intervals=[])))
     manifest = tmp_path/"manifest.json"
     manifest.write_text(json.dumps({"zip_object":{"sha256":digest,"byte_size":extra.stat().st_size}}))
-    paths = {stock.HALTS:halts,stock.STOCK:orig,digest:extra}
+    monkeypatch.setattr(stock, "SUPPLEMENT", digest)
+    paths = {stock.HALTS_EARLY:early_halts,stock.HALTS:halts,stock.STOCK:orig,digest:extra}
     monkeypatch.setattr(stock,"verified",paths.__getitem__)
     assert TrendMainboard(str(manifest)).supplement == TrendMainboard(digest).supplement == extra
     lane=TrendMainboard(str(extra))

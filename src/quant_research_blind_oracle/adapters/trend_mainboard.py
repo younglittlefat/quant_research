@@ -11,11 +11,12 @@ from zipfile import ZipFile, is_zipfile
 import pandas as pd
 
 from quant_research_signal_runtime.dynamic_stock_round import projected_intervals
-from quant_research_signal_runtime.dynamic_stock_execution import file_reference
 from .market import MarketAdapter, verified, _verified
 from ..schema import require
 
 STOCK = "2cc6eb64fef6e5990c81ed652fcb07ada05ece163bd42aff78fcd0f6f5de1fb3"
+SUPPLEMENT = "734c59bb1d1fa55c935c1829e332f58c53315da38b71cd29b124ff3743d84491"
+HALTS_EARLY = "0ae9df6b44877fe32e633bfdf8e00eaf1b3d494626e3c9b20833d8a9da4aad6a"
 HALTS = "e8bc7c829e7711600b9073d67a6745dac71bb5254ca81ce0c31d52b3b895b359"
 
 
@@ -66,7 +67,12 @@ class TrendMainboard(MarketAdapter):
 
     @property
     def early_view(self):
-        return file_reference(self.supplement)["sha256"] if self.supplement_ref else "original"
+        if not self.supplement_ref:
+            return "original"
+        path = self.supplement
+        stat = path.stat()
+        _verified(path, SUPPLEMENT, stat.st_mtime_ns, stat.st_size)
+        return SUPPLEMENT
 
     def symbols(self, vault):
         names = set()
@@ -76,8 +82,9 @@ class TrendMainboard(MarketAdapter):
         return tuple(sorted(names))
 
     def bars(self, entities, start, end):
-        names = ["price","size","amount","halted","up","down","tradable"]
-        numeric = {"price","size","amount"}
+        numeric = ("price","size","amount","open","high","low","close","pre_close","factor")
+        names = (*numeric, "halted","up","down","tradable")
+        rulings = [(HALTS, STOCK)]
         frames = {k: [] for k in names}
         for path in self.packets(start < "2014-01-02"):
             with ZipFile(path) as packet:
@@ -85,13 +92,14 @@ class TrendMainboard(MarketAdapter):
                 calendar = pd.read_parquet(BytesIO(packet.read("pool_width.parquet")), columns=["trade_date"])
                 days = pd.to_datetime(calendar.trade_date).dt.strftime("%Y-%m-%d").tolist()
                 if start < "2014-01-02" and path == self.supplement:
+                    rulings.append((HALTS_EARLY, self.early_view))
                     days = [d for d in days if d < "2014-01-02"]
                 warm = [d for d in days if d < start][-64:]
                 use = warm + [d for d in days if start <= d <= end]
                 months = sorted({d[:7].replace("-", "") for d in use})
                 for month in months:
                     cols = ["trade_date","entity_id","listed","close","adj_factor","vol","amount","circ_mv",
-                            "suspend_state","limit_state","limit_evidence","up_limit","down_limit"]
+                            "open","high","low","pre_close","suspend_state","limit_state","limit_evidence","up_limit","down_limit"]
                     raw = pd.read_parquet(BytesIO(packet.read(f"market/{month}.parquet")), columns=cols)
                     raw = raw[raw.entity_id.isin(set(entities) & directory.keys()) & raw.listed].copy()
                     raw["trade_date"] = pd.to_datetime(raw.trade_date).dt.strftime("%Y-%m-%d")
@@ -102,15 +110,22 @@ class TrendMainboard(MarketAdapter):
                                      up=known & raw.close.ge(raw.up_limit), down=known & raw.close.le(raw.down_limit),
                                      tradable=(known | exempt) & raw.close.gt(0) & raw.vol.gt(0)
                                      & raw.suspend_state.isin(["no_event","resumption"]))
+                    quoted = raw.close.gt(0) & raw.vol.gt(0)
+                    for k in ("open", "high", "low", "close", "pre_close"):
+                        raw[k] = raw[k].where(quoted)
+                    raw["factor"] = raw.adj_factor
                     days_in_month = [d for d in use if d[:7].replace("-", "") == month]
                     indexed = raw.set_index(["trade_date","entity_id"])
                     for name in names:
                         frame = indexed[name].unstack().reindex(index=days_in_month,columns=entities)
                         frames[name].append(frame.astype(float) if name in numeric else frame.eq(True))
         bars = {name: pd.concat(parts) for name,parts in frames.items()}
-        adjudications = json.loads(verified(HALTS).read_bytes())
-        require(adjudications["source_sha256"] == STOCK, "SOURCE_DIFFERS")
-        for row in adjudications["halt_intervals"]:
+        intervals = []
+        for ruling, source in rulings:
+            adjudications = json.loads(verified(ruling).read_bytes())
+            require(adjudications["source_sha256"] == source, "SOURCE_DIFFERS")
+            intervals.extend(adjudications["halt_intervals"])
+        for row in intervals:
             code = row["entity_id"]
             if code in entities and row["adjudication_status"]=="resolved" and row["proven_full_session_halt"]:
                 require(row["known_at"] <= row["start_date"] <= row["end_date"], "INVALID_VAULT")

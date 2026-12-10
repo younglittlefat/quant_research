@@ -15,7 +15,7 @@ DIAGNOSTICS = FRICTION + STYLE + IC + ("turnover", "holding_hhi", "top5_weight",
 RETURNS = ("net", "gross", "base", "double_cost", "delayed")
 BUCKETS = tuple(f"{r}_{b}" for r in REGIMES for b in ("low", "mid", "high"))
 METRICS = set(DIAGNOSTICS + BUCKETS) | {
-    "net_sharpe", "gross_sharpe", "cagr_band", "max_dd", "max_dd_duration", "underwater_1_5",
+    "excess_sharpe", "excess_gross_sharpe", "excess_cagr_band", "excess_max_dd", "excess_dd_duration_frac", "underwater_1_5",
     "underwater_6_20", "underwater_21_plus", "holding_p25", "holding_p50", "holding_p75",
     "double_cost_delta", "delay_delta"}
 LEAK = re.compile(r"\b(?:19|20)\d{2}[-/]\d{1,2}[-/]\d{1,2}\b|\b\d{6,8}\b|\b[A-Z]{1,6}\.(?:SH|SZ|HK|US)\b|N\s*\(\s*t\s*\)", re.I)
@@ -80,20 +80,25 @@ def rank_ic(scores, asset_returns, entities, *, cache=None):
     return out
 
 
+BOUNDED = {"excess_dd_duration_frac": (.05, .90),
+           **{key: (0., .90) for key in ("underwater_1_5", "underwater_6_20", "underwater_21_plus")},
+           **{key: (1., 120.) for key in ("holding_p25", "holding_p50", "holding_p75")}}
+
+
 def quantum(key):
-    if key == "cagr_band":
+    if key.startswith("holding_p"):
+        return 1
+    if key in ("excess_cagr_band", "limit_rejection", "halt_fraction", "t1_retention") or key in BOUNDED:
         return .05
     if key.endswith("sharpe"):
         return .1
-    if key.startswith("holding_p") or key == "max_dd_duration":
-        return 1
     return .0001 if key in ("commission_tax", "slippage") else .01
 
 
 def public_report(body):
     require(isinstance(body, dict), "FEEDBACK_LEAK")
     def number(value):
-        return type(value) in (float, int) and np.isfinite(value)
+        return type(value) in (float, int) and np.isfinite(value) and not (value == 0 and np.signbit(value))
     valid = body in ({"status": "valid"}, {"threshold": "pass"}, {"threshold": "fail"})
     if set(body) == {"metrics", "prediction_hit"} and type(body["prediction_hit"]) is bool:
         metrics = body["metrics"]
@@ -101,8 +106,9 @@ def public_report(body):
         if valid:
             for key, values in metrics.items():
                 # [estimate, lower CI, upper CI]; CAGR adds its upper band edge.
-                if (not isinstance(values, list) or len(values) != (4 if key == "cagr_band" else 3)
+                if (not isinstance(values, list) or len(values) != (4 if key == "excess_cagr_band" else 3)
                         or not all(number(v) and round(round(v/quantum(key))*quantum(key), 4) == v
+                                   and (key not in BOUNDED or BOUNDED[key][0] <= v <= BOUNDED[key][1])
                                    for v in values)):
                     valid = False
                     break
@@ -115,6 +121,12 @@ def public_report(body):
 def sharpe(x):
     require(x.ndim == 1 and len(x) >= 2 and np.isfinite(x).all() and np.ptp(x) > 0, "UNDEFINED_SHARPE")
     return float(x.mean() / x.std(ddof=1) * np.sqrt(252))
+
+
+def active_sharpe(active):
+    if np.ptp(active):
+        return sharpe(active)
+    return 0. if active[0] == 0 else np.nan
 
 
 def threshold_report(net, threshold, noise_scale, rng):
@@ -152,14 +164,17 @@ def feedback(data, prediction, seed, *, value_certified=False):
         a["holding_age"] = seats
 
     def summarize(ix):
-        net, gross = a["net"][ix], a["gross"][ix]
-        nav = np.exp(np.cumsum(np.log1p(net)))
-        dd = 1 - nav / np.maximum.accumulate(np.r_[1., nav])[1:]
+        net = a["net"][ix]
+        active = excess[ix]
+        gross_active = a["gross"][ix] - a["base"][ix]
+        log_growth = np.log1p(np.maximum(active, -.9999))
+        log_nav = log_growth.cumsum()
+        dd = -np.expm1(log_nav - np.maximum.accumulate(np.r_[0., log_nav])[1:])
         underwater = dd > 0
         edges = np.diff(np.r_[False, underwater, False].astype(int))
         lengths = np.flatnonzero(edges == -1) - np.flatnonzero(edges == 1)
         duration = lengths.max(initial=0)
-        cagr = np.expm1(252*np.log1p(net).mean())
+        cagr = np.expm1(252*log_growth.mean())
         with np.errstate(invalid="ignore"):
             out = {k: np.nanmean(a[k][ix]) for k in diagnostics}
             for r, bucket in buckets.items():
@@ -167,9 +182,8 @@ def feedback(data, prediction, seed, *, value_certified=False):
                     selected = ix[bucket[ix] == i]
                     out[f"{r}_{label}"] = 252*excess[selected].mean() if len(selected) else np.nan
         out["turnover"] *= 252
-        out.update(net_sharpe=sharpe(net) if np.ptp(net) else np.nan,
-                   gross_sharpe=sharpe(gross) if np.ptp(gross) else np.nan,
-                   cagr_band=cagr, max_dd=dd.max(), max_dd_duration=duration,
+        out.update(excess_sharpe=active_sharpe(active), excess_gross_sharpe=active_sharpe(gross_active),
+                   excess_cagr_band=cagr, excess_max_dd=dd.max(), excess_dd_duration_frac=duration/n,
                    double_cost_delta=252*(a["double_cost"][ix]-net).mean(),
                    delay_delta=252*(a["delayed"][ix]-net).mean())
         for k, valid in zip(("underwater_1_5", "underwater_6_20", "underwater_21_plus"),
@@ -192,11 +206,15 @@ def feedback(data, prediction, seed, *, value_certified=False):
     for k, estimate in observed.items():
         lo, hi = np.nanquantile([s[k] for s in samples], [.025, .975])
         step = quantum(k)
-        if k == "cagr_band":
+        if k == "excess_cagr_band":
             band = np.floor(estimate/.05)*.05
             result[k] = [round(float(v), 2) for v in (band, band+.05, np.floor(lo/.05)*.05, np.ceil(hi/.05)*.05)]
         else:
             result[k] = [round(float(np.rint(v/step)*step), 4) for v in (estimate, lo, hi)]
+        if k in BOUNDED:
+            lower, upper = BOUNDED[k]
+            result[k] = [min(upper, max(lower, v)) for v in result[k]]
+        result[k] = [0.0 if v == 0 else v for v in result[k]]
     regime, direction = prediction.split(":")
-    diff = observed[f"{regime}_high"] - observed[f"{regime}_low"]
+    diff = result[f"{regime}_high"][0] - result[f"{regime}_low"][0]
     return public_report({"metrics": result, "prediction_hit": bool(diff > 0 if direction == "high>low" else diff < 0)})

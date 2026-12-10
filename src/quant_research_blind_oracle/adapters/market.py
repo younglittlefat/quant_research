@@ -11,14 +11,14 @@ import numpy as np
 import pandas as pd
 
 from ..anonymizer import blind, regime_percentile, trailing_clusters
-from ..schema import ConstructionMenu, REGIMES, VAULTS, require
+from ..schema import ConstructionMenu, MARKET_FEATURES, REGIMES, VAULTS, require
 from quant_research_signal_runtime.dynamic_stock_execution import file_reference
 
 WINDOWS = {"V1": ("2018-01-02", "2024-12-31"), "V2": ("2018-01-02", "2024-12-31"),
            "V3-Early": ("2015-01-05", "2017-12-29"), "V3-Recent": ("2025-01-02", "2026-12-07")}
 FIELDS = ("return_rank", "vol_scaled_return", "turnover_rank", "volatility_rank", "cluster_id",
           "can_buy", "can_sell", "halted", "limit_up_hit", "limit_down_hit", "t_plus_1",
-          *(r + "_percentile" for r in REGIMES))
+          *(r + "_percentile" for r in REGIMES), *MARKET_FEATURES)
 
 
 def cas_path(digest):
@@ -62,6 +62,45 @@ def frozen_frame(frame):
     return pd.DataFrame(readonly(frame.to_numpy()), index=frame.index, columns=frame.columns, copy=False)
 
 
+def ohlcv_features(bars, clusters, index):
+    close = bars["close"]
+    price = bars["price"].where(close.gt(0))
+    returns = price.pct_change(fill_method=None)
+    sigma = returns.rolling(20).std()
+    sigma = sigma.where(sigma.gt(0))
+    amount = bars["amount"].where(bars["amount"].gt(0) & close.gt(0))
+    eligible = bars["tradable"].loc[index] & ~bars["halted"].loc[index]
+
+    def rank(values):
+        return values.loc[index].where(eligible).rank(axis=1, pct=True).to_numpy()
+
+    features = {}
+    high, low = bars["high"], bars["low"]
+    adj_high = high.where(high.gt(0)) * bars["factor"].where(bars["factor"].gt(0))
+    for h in (20, 60):
+        features[f"drawdown_{h}_rank"] = rank(price / adj_high.rolling(h).max() - 1)
+        features[f"return_{h}_rank"] = rank(price.pct_change(h, fill_method=None))
+    features["vol_ratio_5_20"] = rank(returns.rolling(5).std() / sigma)
+    spread = (high - low).where(low.gt(0) & low.le(close) & close.le(high))
+    features["intraday_range_rank"] = rank((spread / close).rolling(5).mean())
+    features["amount_ratio_5_20"] = rank(amount.rolling(5).mean() / amount.rolling(20).mean())
+    location = ((close - low) / spread.where(spread.gt(0))).rolling(5).mean().clip(0., 1.)
+    features["close_pos_in_range"] = location.loc[index].where(eligible).to_numpy()
+    gap = bars["open"].where(bars["open"].gt(0)) / bars["pre_close"].where(bars["pre_close"].gt(0)) - 1
+    features["gap_return_rank"] = rank(gap / sigma)
+
+    daily = returns.loc[index]
+    residual = np.full(daily.shape, np.nan)
+    for label in np.unique(clusters):
+        if label:
+            members = clusters == label
+            group = daily.where(members)
+            centered = group.sub(group.mean(axis=1), axis=0).to_numpy()
+            residual[members] = centered[members]
+    features["cluster_rel_return_rank"] = rank(pd.DataFrame(residual, index=index, columns=price.columns))
+    return features
+
+
 class MarketAdapter:
     lane = "trend_following"
     supplement_ref = None
@@ -102,7 +141,11 @@ class MarketAdapter:
         if window is None:
             rng = np.random.default_rng(109)
             price = pd.DataFrame(np.exp(rng.normal(0, .02, (100, len(entities))).cumsum(axis=0)), columns=entities)
-            bars = dict(price=price, amount=price.abs(), halted=price.lt(0), up=price.lt(0),
+            prior = price.shift(1)
+            opening = prior * np.exp(rng.normal(0, .004, price.shape))
+            bars = dict(price=price, close=price, open=opening, pre_close=prior, factor=price**0,
+                        high=np.maximum(price, opening) * (1 + rng.uniform(0, .015, price.shape)),
+                        low=np.minimum(price, opening) * (1 - rng.uniform(0, .015, price.shape)), amount=price.abs(), halted=price.lt(0), up=price.lt(0),
                         down=price.lt(0), tradable=price.gt(0))
             start, end = 0, 99
         else:
@@ -123,6 +166,7 @@ class MarketAdapter:
                  can_buy=valid & ~masks["up"], can_sell=valid & ~masks["down"], halted=masks["halted"],
                  limit_up_hit=masks["up"], limit_down_hit=masks["down"], t_plus_1=np.ones(valid.shape, dtype=bool),
                  cluster_id=pd.DataFrame(trailing_clusters(returns, entities, seed), index=price.index).loc[index].to_numpy("uint8"))
+        x.update(ohlcv_features(bars, x["cluster_id"], index))
         for regime, series in zip(REGIMES, (vol.median(axis=1), returns.std(axis=1),
                                         returns.gt(0).where(returns.notna()).mean(axis=1))):
             pct = pd.Series(regime_percentile(series), index=price.index).ffill().fillna(.5).loc[index]

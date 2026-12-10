@@ -22,9 +22,28 @@ For the bundled factory, the operator supplies the following campaign inputs. Se
 
 The factory binds the feature names, market tags, construction menu and vault labels. Choose `trend_mainboard`, `trend_etf` or `aer_etf`. Stocks use disjoint keyed halves. ETFs default to the full pool and accept `"asset_split":true`. All real windows are contaminated retests. V0 uses synthetic data. V3-Early starts in 2015 with the original packets. For stocks, `BLIND_ORACLE_SUPPLEMENT_REF` attaches the pre-2014 stock packet and extends the window to 2010. Supply a CAS digest, a zip path, or the [M0b freeze manifest](../../reports/blind-oracle-m0b-freeze-20261210/manifest.json) carrying the verified `zip_object` reference. The current service treats a documented historical first-session IPO exemption as unavailable for execution because it has no corresponding auction rule. Retain the same input and key across operator and MCP launches.
 
+The 2009-2013 supplement binds the M0c halt intervals to their source digest in the signal and order readers. The execution market merges the 13 supplemental SSE nominal values after checking the frozen market identity and disjoint keys. At the 2013/2014 seam, four audited early dividend rows have matching decisions in the later packet. Order formation uses those later decisions once. Original ordinary shareholders of 000751.SZ receive zero shares and the 600074.SH event blocks an exposed account. [Frozen order inputs and bridge decisions](stock_orders.py)
+
 At formation close, eligible scores rank in descending order. Ties crossing the seat boundary stay in cash. Each selected seat receives up to 1/k, scaled down using its trailing 20-session volatility and the annual volatility target, then capped. The engineering benchmark ranks the same universe by traded amount and the neighbor adds one seat. Stocks and trend ETFs start each account with CNY 100,000, AER with CNY 50,000. Each account is submitted to the installed Rust service and verified with the complete table inventory. Trend ETF evaluations fund all nine role/scenario accounts. Main-board evaluations fund all nine in V1, the candidate's three scenarios in V2, and candidate and Base triplets in V3. The packed stock market retains the original query-specific symbol union for its corporate-action evidence. AER funds five accounts in V1 (three candidate scenarios, Base normal and neighbor normal), candidate normal in V2, and candidate and Base normal in V3. Its V3 p-value tests positive mean daily excess over that engineering benchmark with a one-sided paired t-test. The benchmark and this test are specific to the engineering comparison.
 
 ## Signals and feedback
+
+Public schema tags identify asset class and universe type. The private campaign configuration and audit export retain the market tag.
+
+Campaigns frozen with the original 14 channels continue to expose that input set. Pre-upgrade absolute-return reports remain available in the private audit export. Finalist ranking requires a V1 report with the excess Sharpe field.
+
+All three adapters advertise 24 dimensionless or mask channels. The ten additional fields use formation-close quotes from the same stock shards or ETF pages and share the vault and seed cache. V0 supplies synthetic OHLC and previous-close observations. Below, P is factor-adjusted close, r is its one-session simple return, and M is positive traded amount. Rolling windows require complete observations, standard deviations use the sample convention, and lagged returns require both endpoints. On each date the rank is the average percentile rank among eligible assets with an observed value.
+
+| Field | Formation-close calculation |
+| --- | --- |
+| `drawdown_20_rank`, `drawdown_60_rank` | Rank of P divided by the highest factor-adjusted high in 20 or 60 sessions, minus one |
+| `return_20_rank`, `return_60_rank` | Rank of P divided by its 20- or 60-session lag, minus one |
+| `vol_ratio_5_20` | Rank of the ratio of 5- to 20-session standard deviations of r |
+| `intraday_range_rank` | Rank of the 5-session mean of (high - low) / close |
+| `amount_ratio_5_20` | Rank of the ratio of 5- to 20-session means of M |
+| `close_pos_in_range` | 5-session mean of (close - low) / (high - low), with flat or malformed ranges missing |
+| `cluster_rel_return_rank` | Rank of r minus its same-day nonzero anonymous cluster mean |
+| `gap_return_rank` | Rank of (open / quoted previous close - 1) divided by the 20-session standard deviation of r |
 
 Stock size exposure is the held-weighted cross-sectional rank of PIT float capitalization (`circ_mv`). A held stock with no current quote uses its last observed rank. The ETF packet has no historical fund-size or shares-outstanding series, so its reports omit `size_rank`.
 
@@ -32,14 +51,16 @@ Submit one deterministic function, for example `def f(X): return fillna(X["retur
 
 The trusted evaluator takes the campaign, vault view and real target weights. It submits and verifies the lane’s accounts and returns their private receipt reference. For V1 provide aligned daily net/gross/base/double-cost/delayed returns, asset returns keyed by real entity, PIT regime percentiles, held-seat ages, daily turnover and the session-level friction, concentration, rank exposure, monotonicity and parameter-neighbor diagnostics named in [feedback.py](../../src/quant_research_blind_oracle/feedback.py). Rank-IC pairs each score with subsequent compounded returns on that entity. V2 consumes verified net returns. V3 consumes the pre-registered test’s verified p-value.
 
-V1 metric arrays contain the estimate and a moving-block bootstrap 95% interval. CAGR contains the two band endpoints followed by the interval. Returns, costs and drawdown depth are fractions. Stress deltas and bucket excess use annualized mean daily return differences. Underwater bins report shares of sessions. V2 returns the outcome of comparing net Sharpe with the frozen threshold plus secret Laplace noise. Repeating an identical submission reproduces its noise.
+V1 compares each verified daily return with the funded Base on the same session. Write e = net - base and g = gross - base. The two excess Sharpes use sqrt(252) times the mean of e or g divided by its sample standard deviation, rounded to 0.1. An identically zero series reports zero. For compounding only, the daily active return has a floor of -0.9999. Starting from one, the active equity curve compounds one plus that floored return. `excess_cagr_band` annualizes its mean log growth over 252 sessions and reports the two 0.05 band edges followed by the outward-rounded 95% interval.
+
+Other V1 arrays report the estimate followed by its moving-block bootstrap 95% interval. `excess_max_dd` measures peak-to-trough loss on the active curve, including the initial equity. `excess_dd_duration_frac` divides the longest underwater spell by the window length. Its estimate and interval endpoints use 0.05 steps bounded to [0.05, 0.90]. Each underwater bin gives the fraction of all sessions in spells of the specified length, rounded to 0.05 and capped at 0.90. Holding-age percentiles (`holding_p25`, `holding_p50`, `holding_p75`) use 1-session steps capped at [1, 120] so buy-and-hold signals cannot leak window length. Halt, limit rejection and T+1 retention use 0.05 steps. A regime prediction hits only when the published high and low estimates strictly satisfy the predicted ordering. All rounded zeros serialize as positive zero. Stress deltas and regime buckets use annualized mean daily return differences. V2 returns the outcome of comparing net Sharpe with the frozen threshold plus secret Laplace noise. Repeating an identical submission reproduces its noise.
 
 ## Root operations
 
 Run the following subcommands with the same factory and campaign arguments as above.
 
 - `budget-status` reads the remaining limits and cumulative C5. Admission of a V1 or V2 trial spends one query even when its canary or evaluator fails.
-- `seal-finalists` freezes up to the declared limit of distinct definitions with a matching V2 pass, ordered by descending quantized V1 net Sharpe, then ascending definition digest. Pending trials block sealing.
+- `seal-finalists` freezes up to the declared limit of distinct definitions with a matching V2 pass, ordered by descending quantized V1 excess Sharpe, then ascending definition digest. Pending trials block sealing.
 - `unseal-v3` reserves the entire finalist × frozen V3 view family atomically. Each reserved evaluation counts toward C5. A failed evaluation contributes p=1 to the family’s Holm adjustment. Durable reservations prevent duplicate evaluation after interruption.
 - `break-glass "reason"` records each disclosure in the campaign contamination history.
 - `audit-export` writes the private campaign and trial records to stdout, including the exposure labels, receipts, contamination history and Holm results. Keep this output with the auditor.

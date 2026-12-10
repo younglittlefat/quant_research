@@ -33,7 +33,8 @@ class TrendETF(MarketAdapter):
             lo, hi = start.replace("-",""), end.replace("-","")
             days = [d for d in calendar if d < lo][-64:] + [d for d in calendar if lo <= d <= hi]
             directory = {r["ts_code"]:r for r in json.loads(packet.read("directory.json"))}
-            names = ["price","amount","halted","up","down","tradable"]
+            names = ["price","amount","halted","up","down","tradable",
+                     "open","high","low","close","pre_close","factor"]
             frames = {k: {} for k in names}
             for symbol in entities:
                 tables = {k: [] for k in ("fund_daily","fund_adj","etf_limit")}
@@ -43,7 +44,7 @@ class TrendETF(MarketAdapter):
                 def table(api, cols):
                     frame = pd.DataFrame(tables[api], columns=["trade_date", *cols]).set_index("trade_date")
                     return frame.reindex(days).astype(float)
-                daily = table("fund_daily", ["close","vol","amount"])
+                daily = table("fund_daily", ["close","vol","amount","open","high","low","pre_close"])
                 factor = table("fund_adj", ["adj_factor"]).adj_factor
                 limits = table("etf_limit", ["up_limit","down_limit"])
                 proxy = "proxy/"+symbol+".csv"
@@ -55,7 +56,8 @@ class TrendETF(MarketAdapter):
                 traded = daily.vol.gt(0) & daily.close.gt(0) & listed
                 values = (daily.close.where(traded)*factor, daily.amount.where(traded),
                           listed & (daily.vol.eq(0) | daily.index.isin(full_halts[symbol])), traded & daily.close.ge(limits.up_limit),
-                          traded & daily.close.le(limits.down_limit), traded & limits.notna().all(axis=1))
+                          traded & daily.close.le(limits.down_limit), traded & limits.notna().all(axis=1),
+                          *(daily[k].where(traded) for k in ("open","high","low","close","pre_close")), factor)
                 for k, col in zip(names, values):
                     frames[k][symbol] = col.to_numpy()
         index = pd.to_datetime(days).strftime("%Y-%m-%d")

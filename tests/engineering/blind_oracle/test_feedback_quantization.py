@@ -35,24 +35,68 @@ def test_feedback_only_quantized_aggregate_diagnostics():
     body = report.public()
     assert "value_rank" not in body["metrics"]
     assert "value_rank" in feedback(data, SUBMIT["regime_prediction"], 57, value_certified=True).public()["metrics"]
-    for name in ("net", "gross"):
-        r = data[name]
+    for name, metric in (("net", "excess_sharpe"), ("gross", "excess_gross_sharpe")):
+        r = data[name] - data["base"]
         expected = round(float(np.mean(r)/np.std(r, ddof=1)*np.sqrt(252)), 1)
-        assert body["metrics"][name+"_sharpe"][0] == expected
-        assert all(v == round(v, 1) for v in body["metrics"][name+"_sharpe"])
+        assert body["metrics"][metric][0] == expected
+        assert all(v == round(v, 1) for v in body["metrics"][metric])
     excess = data["net"]-data["base"]
-    high = excess[data["dispersion"] >= 2/3].mean()
-    low = excess[data["dispersion"] < 1/3].mean()
+    high = body["metrics"]["dispersion_high"][0]
+    low = body["metrics"]["dispersion_low"][0]
     assert body["prediction_hit"] == bool(high > low)
     assert set(body["metrics"]) >= {f"rank_ic_{h}" for h in (1, 5, 10, 20, 60)}
     assert report == feedback(data, SUBMIT["regime_prediction"], 57)
     assert body["metrics"]["double_cost_delta"][0] == -.05
     assert body["metrics"]["delay_delta"][0] == -.03
-    lo, hi, *_ = body["metrics"]["cagr_band"]
-    assert lo <= np.expm1(252*np.log1p(data["net"]).mean()) < hi
-    body["metrics"]["net_sharpe"][0] = .234567
+    lo, hi, *_ = body["metrics"]["excess_cagr_band"]
+    assert lo <= np.expm1(252*np.log1p(excess).mean()) < hi
+    body["metrics"]["excess_sharpe"][0] = .234567
     with pytest.raises(OracleError, match="^FEEDBACK_LEAK$"):
         public_report(body)
+
+
+@pytest.mark.parametrize("direction", ["high>low", "low>high"])
+def test_active_window_seal_applies_to_estimate_and_interval(direction):
+    data = observations()
+    n = len(data["base"])
+    # The account rises absolutely, but underperforms Base every session.
+    excess = -.001 - data["dispersion"] * .000001
+    data.update(base=np.full(n, .004), net=.004 + excess, gross=.0041 + excess,
+                holding_age=np.full((n, 5), 400.),
+                limit_rejection=np.full(n, .02), halt_fraction=np.full(n, .02),
+                t1_retention=np.full(n, .051), neighbor_delta=np.full(n, -.00001))
+    report = feedback(data, "dispersion:" + direction, 31)
+    body = report.public()
+    metrics = body["metrics"]
+    assert metrics["dispersion_high"][0] == metrics["dispersion_low"][0]
+    assert body["prediction_hit"] is False
+    assert metrics["excess_dd_duration_frac"] == metrics["underwater_21_plus"] == [.9]*3
+    assert metrics["holding_p25"] == metrics["holding_p50"] == metrics["holding_p75"] == [120.]*3
+    assert metrics["excess_max_dd"][0] == round(1 - np.prod(1 + excess), 2)
+    assert metrics["limit_rejection"] == metrics["halt_fraction"] == metrics["neighbor_delta"] == [0.]*3
+    assert metrics["t1_retention"] == [.05]*3
+    assert all(not np.signbit(v) for values in metrics.values() for v in values if v == 0)
+    for key, invalid in (("excess_dd_duration_frac", 1.), ("underwater_21_plus", 1.),
+                         ("holding_p75", 121.), ("neighbor_delta", -0.0)):
+        valid = metrics[key][2]
+        metrics[key][2] = invalid
+        with pytest.raises(OracleError, match="FEEDBACK_LEAK"):
+            public_report(body)
+        metrics[key][2] = valid
+
+
+def test_matching_base_and_compounding_floor():
+    data = observations()
+    data["net"] = data["gross"] = data["base"].copy()
+    metrics = feedback(data, "breadth:high>low", 31).public()["metrics"]
+    assert metrics["excess_dd_duration_frac"] == [.05]*3
+    assert metrics["excess_sharpe"] == metrics["excess_max_dd"] == [0.]*3
+    data["net"][0] = -.9
+    data["base"][0] = .2
+    metrics = feedback(data, "breadth:high>low", 31).public()["metrics"]
+    growth = np.expm1(252*np.log1p(-.9999)/len(data["net"]))
+    lo, hi, *_ = metrics["excess_cagr_band"]
+    assert lo <= growth < hi and metrics["excess_max_dd"][0] == 1.
 
 
 def test_sparse_ages_preserve_bootstrap_and_draw_order():
@@ -107,7 +151,7 @@ def test_mechanical_finalists_ties_and_holm_failure(oracle_scratch):
     for n, (score, passed) in enumerate(((9, False), (.5, True), (2, True), (1, True))):
         spec = dict(SUBMIT, hypothesis=f"Dispersion prediction {n}")
         tid = ledger.reserve(CAMPAIGN, "V1", spec)
-        ledger.finish(CAMPAIGN, tid, status="done", feedback={"metrics": {"net_sharpe": [score, 0, 0]}})
+        ledger.finish(CAMPAIGN, tid, status="done", feedback={"metrics": {"excess_sharpe": [score, 0, 0]}})
         if score == 2:
             first = tid
         if score == 1:

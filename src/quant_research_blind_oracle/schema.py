@@ -36,7 +36,10 @@ MASKS = frozenset("can_buy can_sell halted limit_up_hit limit_down_hit short_all
 REGIMES = ("volatility", "dispersion", "breadth")
 HORIZONS = (1, 5, 10, 20, 60)
 FUNDAMENTALS = frozenset("value_rank quality_rank growth_rank dividend_rank announcement_age_rank".split())
-RANKS = FUNDAMENTALS | {"return_rank", "turnover_rank", "liquidity_rank", "size_rank", "volatility_rank",
+MARKET_FEATURES = ("drawdown_20_rank", "drawdown_60_rank", "return_20_rank", "return_60_rank",
+                   "vol_ratio_5_20", "intraday_range_rank", "amount_ratio_5_20", "close_pos_in_range",
+                   "cluster_rel_return_rank", "gap_return_rank")
+RANKS = FUNDAMENTALS | set(MARKET_FEATURES) | {"return_rank", "turnover_rank", "liquidity_rank", "size_rank", "volatility_rank",
                         "momentum_rank", *(f"{name}_percentile" for name in REGIMES)}
 FEATURES = MASKS | RANKS | {"vol_scaled_return", "return_quantile", "atr_ratio", "drawdown",
                             "ma_distance", "breakout", "turnover_z", "listing_age_band", "cluster_id"}
