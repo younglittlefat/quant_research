@@ -1,0 +1,240 @@
+"""Read-only projections of the engineering blind ledger and its attested accounts."""
+from functools import cached_property, lru_cache
+import json
+import logging
+from pathlib import Path
+import re
+
+import numpy as np
+from fastapi import HTTPException
+
+from quant_research.core.evaluation import metrics
+from quant_research_backtest_service.daily import daily_release
+from quant_research_blind_oracle.feedback import public_report
+from .blind_benchmarks import LABELS, market_series, verified_frame
+
+
+LOG = logging.getLogger(__name__)
+MVP = 'm3b-aer-mvp-01'
+HEX = re.compile('[a-f0-9]{64}')
+
+
+def governance(batch_id, state):
+    config, counts = state['config'], state['counts']
+    open_results = state['phase'] == 'unsealed'
+    breaches = len(state['contamination'])
+    holm = state.get('holm', {}) if open_results else {}
+    if breaches:
+        status = '存在越界披露'
+    elif not open_results:
+        status = '探索/锁定中'
+    elif holm and len(holm) == counts['V3'] and min(holm.values()) < .05:
+        status = '待实盘口径对照'
+    else:
+        status = '仅研究留档'
+    summary = dict(id=batch_id, phase=state['phase'], counts=counts, budgets=config['budgets'],
+                   c5=config['c5_baseline'] + sum(counts.values()), feature_count=len(config['features']),
+                   contamination_count=breaches, promotion_status=status, asset_class=config['tags']['asset_class'])
+    if open_results:
+        summary.update(adapter=config['adapter'], market=config['tags']['market'], holm=holm,
+                       vaults=config['vaults'], features=config['features'], menu=config['menu'],
+                       finalist_limit=config['finalist_limit'], asset_split=config['asset_split'],
+                       threshold=config['threshold'], noise_scale=config['noise_scale'])
+    return summary
+
+
+def public_trial(row, unsealed):
+    trial = {k: row[k] for k in ('id', 'vault', 'definition', 'status')}
+    if row.get('feedback'):
+        trial['feedback'] = public_report(row['feedback']).public()
+    if unsealed:
+        trial.update({k: row[k] for k in ('spec', 'error', 'receipt') if k in row})
+    return trial
+
+
+def read_account(root, run, account):
+    computation = account['computation_id']
+    if not HEX.fullmatch(computation):
+        raise ValueError('账户标识无效')
+
+    def table(name):
+        path = computation + '/' + name + '.parquet'
+        ref, = [r for r in account['evidence'] if r['path'] == path]
+        digest = ref['sha256']
+        if not HEX.fullmatch(digest):
+            raise ValueError('账表摘要无效')
+        cas = root / 'quant_research/objects/sha256' / digest[:2] / digest[2:4] / digest
+        try:
+            return verified_frame(cas, digest, ref['bytes'])
+        except FileNotFoundError:
+            return verified_frame(root / 'runs/engineering' / run / 'audited' / path, digest, ref['bytes'])
+
+    equity = table('daily_equity')
+    if 'cash_cny' in equity:
+        cash, nav = equity.cash_cny, equity.nav_cny
+    else:
+        book = table('daily_account')
+        if not equity.index.equals(book.index) or not np.allclose(equity.equity, book.reported_nav):
+            raise ValueError('现金账与净值账不匹配')
+        cash, nav = book.cash_after, book.reported_nav
+    if not np.isfinite(nav).all() or (nav <= 0).any() or not np.isfinite(cash).all():
+        raise ValueError('现金或净值无效')
+    return equity[['daily_return']].assign(exposure=1. - cash/nav)
+
+
+def series(frame):
+    ret = frame.daily_return
+    stats = metrics(ret)
+    nav = (1. + ret).cumprod()
+    return dict(dates=frame.index.tolist(), nav=nav.tolist(), daily_return=ret.tolist(),
+                drawdown=(nav/nav.cummax().clip(lower=1.)-1.).tolist(), exposure=frame.exposure.tolist(),
+                metrics={**stats, 'average_exposure': frame.exposure.mean(), 'cash_ratio': 1. - frame.exposure.mean()})
+
+
+class BlindResearch:
+    def __init__(self, store, benchmarks, workspace):
+        self.store, self.benchmarks, self.workspace = store, benchmarks, workspace
+
+    @cached_property
+    def installation(self):
+        try:
+            raw = (daily_release() / 'installation.json').read_bytes()
+        except (FileNotFoundError, ValueError, KeyError):
+            raw = b'{}'
+        settings = json.loads(raw)
+        prefix = settings.get('store_prefix', 'qr_bt_eng_rust_four_lane_')
+        if not re.fullmatch('qr_bt_eng_[a-z0-9_]+_', prefix):
+            raise ValueError('工程命名空间无效')
+        return prefix, Path(settings.get('archive_root', self.store.archive_root/'quant_research/research/four-lane-rust'))
+
+    def batches(self):
+        prefix, _ = self.installation
+        with self.store.connection() as con, con.cursor() as cur:
+            cur.execute(f'SELECT cid,body FROM {prefix}blind_campaign ORDER BY cid')
+            return {'batches': [governance(cid, json.loads(body)) for cid, body in cur.fetchall()]}
+
+    def _snapshot(self, batch_id, *, curves=False):
+        prefix, _ = self.installation
+        with self.store.connection() as con, con.cursor() as cur:
+            cur.execute('SET TRANSACTION READ ONLY')
+            cur.execute('START TRANSACTION WITH CONSISTENT SNAPSHOT')
+            cur.execute(f'SELECT body FROM {prefix}blind_campaign WHERE cid=%s', (batch_id,))
+            found = cur.fetchone()
+            if not found:
+                raise HTTPException(404, '研究批次不存在')
+            state = json.loads(found[0])
+            if curves and state['phase'] != 'unsealed':
+                return state, []
+            sql = f'SELECT body FROM {prefix}blind_trial WHERE cid=%s'
+            if state['phase'] != 'unsealed':
+                sql += " AND JSON_VALUE(body,'$.vault') IN ('V1','V2')"
+            cur.execute(sql + ' ORDER BY id', (batch_id,))
+            return state, [json.loads(row[0]) for row in cur.fetchall()]
+
+    @lru_cache(maxsize=64)
+    def _accounts(self, receipt):
+        run, artifact = receipt.split('/')
+        if not re.fullmatch('[0-9a-f]{32}', run) or not HEX.fullmatch(artifact):
+            raise ValueError('回执标识无效')
+        prefix, root = self.installation
+        with self.store.connection() as con, con.cursor() as cur:
+            cur.execute(f'SELECT body FROM {prefix}backtest_job WHERE run_id=%s', (run,))
+            found = cur.fetchone()
+        if not found:
+            raise ValueError('找不到归档作业')
+        job = json.loads(found[0])
+        manifest = job['attestation']['manifest']
+        if (job['state'] != 'succeeded' or job.get('formation_authenticated') is not True
+                or job['run_id'] != run or manifest['run_id'] != run
+                or job['trial_id'] != manifest['trial_id'] or job['definition_sha256'] != manifest['definition_sha256']
+                or manifest['environment'] != 'engineering' or manifest['artifact_ref']['sha256'] != artifact):
+            raise ValueError('归档作业与回执不匹配')
+        normal = [a for a in manifest['accounts'] if a['scenario'] == 'normal']
+        candidate, = [a for a in normal if a['role'] == 'candidate']
+        frame = read_account(root, run, candidate)
+        base = None
+        bases = [a for a in normal if a['role'] == 'base' or a['role'].startswith('base-')]
+        if bases:
+            account, = bases
+            base = read_account(root, run, account)
+            if not frame.index.equals(base.index):
+                raise ValueError('同池基准日历不匹配')
+        return frame, base
+
+    def _report_file(self, batch, name):
+        if batch == MVP:
+            file = self.workspace / 'reports/blind-oracle-m3b-mvp-20261210' / name
+            if file.is_file():
+                return file.read_text(encoding='utf-8')
+        return None
+
+    def _windows(self, batch, candidate, rows, holm):
+        windows = []
+        for row in rows:
+            v = row['vault']
+            if not (row['id'] == candidate['id'] or row.get('finalist') == candidate['id']
+                    or (v == 'V2' and row['definition'] == candidate['definition'])):
+                continue
+            windows.append(dict(id=row['id'], vault=v, status=row['status'], receipt=row.get('receipt'),
+                                view=row.get('view'), threshold=row.get('feedback', {}).get('threshold'),
+                                p_holm=holm.get(row['id']), p_value=row.get('p_value'), diagnostic=False))
+        diagnostic = json.loads(self._report_file(batch, 'v3-early-diagnostic.json') or '{}').get(candidate['id'])
+        if diagnostic:
+            windows.append(dict(id='diagnostic-early', vault='V3-Early', status='done', diagnostic=True,
+                                receipt=diagnostic['run_id'] + '/' + diagnostic['artifact_sha256'],
+                                p_value=diagnostic['p_value']))
+        return windows
+
+    def detail(self, batch):
+        state, rows = self._snapshot(batch)
+        unsealed = state['phase'] == 'unsealed'
+        detail = governance(batch, state)
+        detail['trials'] = [public_trial(r, unsealed) for r in rows if r['vault'] in ('V1', 'V2')]
+        detail['shortlisted'] = []
+        if not unsealed:
+            return detail
+        indexed = {r['id']: r for r in rows}
+        for tid in state['finalists']:
+            candidate = indexed[tid]
+            windows = self._windows(batch, candidate, rows, detail['holm'])
+            for window in windows:
+                if not window['receipt']:
+                    continue
+                try:
+                    frame, base = self._accounts(window['receipt'])
+                    exposure = frame.exposure.mean()
+                    window.update(metrics=metrics(frame.daily_return), average_exposure=exposure,
+                                  cash_ratio=1. - exposure, base_metrics=metrics(base.daily_return) if base is not None else None)
+                except (OSError, ValueError, KeyError):
+                    window['error'] = '账户账表暂不可核验'
+            detail['shortlisted'].append(dict(id=tid, definition=candidate['definition'], spec=candidate['spec'],
+                                               windows=windows))
+        detail['proposer_log'] = self._report_file(batch, 'proposer-log.md')
+        return detail
+
+    def curves(self, batch, tid):
+        state, rows = self._snapshot(batch, curves=True)
+        if state['phase'] != 'unsealed':
+            return {'locked': True}
+        if tid not in state['finalists']:
+            raise HTTPException(404, '入围策略不存在')
+        candidate = next(r for r in rows if r['id'] == tid)
+        windows = self._windows(batch, candidate, rows, state.get('holm', {}))
+        for window in windows:
+            if not window['receipt']:
+                continue
+            try:
+                frame, base = self._accounts(window['receipt'])
+                lines = {'strategy': series(frame)}
+                if base is not None:
+                    lines['liquidity_base'] = series(base)
+                    pair = frame[['daily_return']].assign(base=base.daily_return)
+                    annual = (1. + pair).groupby(pair.index.str[:4]).prod()
+                    window['annual_excess'] = (annual.daily_return - annual.base).to_dict()
+                nav = (1. + frame.daily_return).cumprod()
+                lines.update(market_series(state['config']['adapter'], nav, self.store.archive_root, self.benchmarks))
+                window['series'] = lines
+            except (OSError, ValueError, KeyError):
+                LOG.warning('Blind account readback unavailable for %s', window['id'], exc_info=True)
+                window['error'] = '账户账表暂不可核验'
+        return dict(locked=False, trial_id=tid, benchmarks=LABELS, windows=windows)

@@ -2779,3 +2779,39 @@ tbody tr.row-clean td:first-child {
     transition: none !important;
   }
 }
+.blind-view section { margin: 1.8rem 0; }
+.blind-view .page-heading { align-items: center; gap: 1rem; flex-wrap: wrap; }
+.blind-view select { max-width: 100%; padding: .42rem .65rem; border: 1px solid var(--line-strong); border-radius: var(--radius-sm); color: var(--ink); background: var(--surface); }
+.blind-view .blind-kpis { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.blind-value { font: 650 1.45rem/1.3 var(--sans); margin: .5rem 0; color: var(--teal-dark); }
+.blind-view table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.blind-view th, .blind-view td { text-align: left; padding: .65rem .75rem; border-bottom: 1px solid var(--line); vertical-align: top; }
+.blind-view th { white-space: nowrap; color: var(--muted); background: var(--surface-subtle); font-size: .83rem; }
+.blind-view small { display: block; color: var(--muted); font-size: .83rem; }
+.blind-view code { font: .82rem/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+.blind-view td:has(code) { width: 20rem; min-width: 15rem; max-width: 23rem; white-space: normal; overflow-wrap: anywhere; }
+.blind-view tr[data-candidate] { cursor: pointer; }
+.blind-view tr[data-candidate]:hover, .blind-view tr:has([data-pick][aria-pressed=true]) { background: var(--teal-soft); }
+.blind-view .panel-card { margin: .7rem 0; min-width: 0; }
+.blind-view summary { cursor: pointer; color: var(--teal-dark); }
+.blind-view pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 30rem; overflow: auto; font: .85rem/1.6 var(--mono); }
+.blind-controls, .blind-checks { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1rem; }
+.blind-controls { justify-content: space-between; }
+.blind-controls strong, .blind-source { font-size: .83rem; color: var(--muted); }
+.blind-checks { padding: .6rem 0; border: 0; margin: 0 0 .75rem; }
+.blind-checks legend, .blind-view figcaption { font-weight: 650; }
+.blind-checks input { accent-color: var(--teal); margin-right: .4rem; }
+.blind-checks label:has(:disabled) { color: var(--muted); }
+.blind-view .chart-stage { overflow-x: auto; }
+.blind-figures { margin: 1.4rem 0; display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 1rem; }
+.blind-view figure { margin: 0; padding: 1rem; background: var(--surface-subtle); border: 1px solid var(--line); border-radius: var(--radius-md); }
+.blind-bars { margin: .7rem 0; font: .8rem/1.65 var(--mono); }
+.blind-bars > div { display: grid; grid-template-columns: 3.3rem 1fr 5rem; align-items: center; gap: .5rem; }
+.blind-bars b { text-align: right; }
+.blind-bar-track { display: block; position: relative; height: .68rem; background: linear-gradient(to right,transparent 49.7%,var(--line-strong) 49.7% 50.3%,transparent 50.3%); }
+.blind-bar-track i { display: block; position: absolute; left: 50%; height: 100%; background: var(--teal); }
+.blind-bar-track i.negative { right: 50%; left: auto; background: var(--neg); }
+.blind-exposure { width: 100%; margin-top: 1rem; }
+.blind-source { overflow-wrap: anywhere; }
+@media (max-width: 1100px) { .blind-view .blind-kpis { grid-template-columns: repeat(2,minmax(0,1fr)); } }
+@media (max-width: 720px) { .blind-figures, .blind-view .blind-kpis { grid-template-columns: 1fr; } }

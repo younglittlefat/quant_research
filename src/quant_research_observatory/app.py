@@ -20,6 +20,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from .benchmarks import BenchmarkStore, CATALOG, METHOD
+from .blind_research import BlindResearch
 from .cache import ProjectionDiskCache
 from .data import ObservatoryData, LANE_NAMES, metrics, now
 from .live import fetch_live, fetch_live_daily
@@ -68,6 +69,7 @@ class DashboardService:
         if self.disk_cache is not None and hasattr(self.reader, 'disk_cache') and self.reader.disk_cache is None:
             self.reader.disk_cache = self.disk_cache
         self.benchmarks = benchmarks or BenchmarkStore(self.reader.store)
+        self.blind_research = BlindResearch(self.reader.store, self.benchmarks, self.workspace)
         self.live_loader = live_loader or (lambda: fetch_live(self.reader.store))
         self.live_daily_loader = live_daily_loader or (lambda: fetch_live_daily(self.reader.store, workspace=self.workspace))
         self._lock = threading.RLock()
@@ -614,6 +616,27 @@ def create_app(service=None, *, start=True):
     def commits(): return service.commits()
     @app.get('/api/live-daily')
     def live_daily(force: bool=False): return service.live_daily(force=force)
+    def blind_response(read, *args):
+        try:
+            return JSONResponse(read(*args), headers={'Cache-Control': 'no-store'})
+        except HTTPException:
+            raise
+        except Exception:
+            LOG.exception('Blind research source unavailable')
+            raise HTTPException(503, '盲测研究来源暂不可用') from None
+
+    @app.get('/api/blind-research/batches')
+    def blind_batches():
+        return blind_response(service.blind_research.batches)
+
+    @app.get('/api/blind-research/batches/{batch_id}')
+    def blind_batch(batch_id: str):
+        return blind_response(service.blind_research.detail, batch_id)
+
+    @app.get('/api/blind-research/batches/{batch_id}/candidates/{trial_id}/curves')
+    def blind_curves(batch_id: str, trial_id: str):
+        return blind_response(service.blind_research.curves, batch_id, trial_id)
+
     @app.post('/api/refresh')
     def refresh(request: Request):
         origin = request.headers.get('origin')

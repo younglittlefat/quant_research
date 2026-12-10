@@ -1,3 +1,5 @@
+import { showBlindResearch } from './blind-research.js';
+
 const $ = (selector, scope = document) => scope.querySelector(selector);
 const page = $('#page-content');
 const dialog = $('#strategy-dialog');
@@ -283,6 +285,10 @@ function renderNavigation() {
       ${liveActiveCount ? `<span class="nav-number">${number(liveActiveCount)}</span>` : ''}
     </a>
     <div class="nav-divider"></div>
+    <a href="#blind-research" class="nav-link ${state.view === 'blind' ? 'active' : ''}" ${state.view === 'blind' ? 'aria-current="page"' : ''}>
+      <span class="nav-icon" aria-hidden="true">◎</span><span class="nav-text">盲测研究</span>
+    </a>
+    <div class="nav-divider"></div>
     <p class="nav-section-label">RESEARCH LANES</p>
     ${overviewLanes().map((lane, index) => {
       const id = laneId(lane);
@@ -297,7 +303,7 @@ function renderNavigation() {
     }).join('')}`;
   $('#breadcrumb-current').textContent = state.view === 'live_daily'
     ? '每日实盘交易'
-    : state.laneId ? laneName(currentLane()) : '总览';
+    : state.view === 'blind' ? '盲测研究' : state.laneId ? laneName(currentLane()) : '总览';
   const topBtn = $('#live-daily-btn');
   if (topBtn) {
     topBtn.classList.toggle('active', state.view === 'live_daily');
@@ -1015,13 +1021,13 @@ function renderTable() {
 /* Interactive Daily-Resolution NAV SVG Chart (preserves every daily point) */
 let activeChartState = null;
 
-function navChart(nav, { unusable = false } = {}) {
+function navChart(nav, { unusable = false, seriesSpecs = null } = {}) {
   const points = Array.isArray(nav) ? nav : list(nav?.points || nav?.data);
   if (!points.length) {
     activeChartState = null;
     return '<div class="chart-empty">当前窗口暂无可读取的账户净值序列。<br>汇总指标不会被反推为净值曲线。</div>';
   }
-  const specs = [
+  const specs = seriesSpecs || [
     ['strategy', unusable ? '策略账户 (作废)' : '策略账户', unusable ? '#94a3b8' : '#0f766e', unusable ? '9 5' : '', 2.6],
     ['base', '研究 Base', unusable ? '#334155' : '#64748b', unusable ? '2 4' : '6 4', 1.8],
     ['treasury', '国债参考', '#d97706', '', 1.7],
@@ -1045,7 +1051,7 @@ function navChart(nav, { unusable = false } = {}) {
   const tick = value => Math.abs(value) >= 10000 ? `${(value / 10000).toFixed(1)}万` : Math.abs(value) >= 10 ? value.toFixed(0) : value.toFixed(2);
 
   // Precompute running peaks for strategy live drawdown readout
-  let peak = -Infinity;
+  let peak = 1;
   const strategyDrawdowns = points.map(pt => {
     const v = pt.strategy;
     if (!isNumber(v)) return null;
@@ -1067,7 +1073,7 @@ function navChart(nav, { unusable = false } = {}) {
       d += `${connected ? 'L' : 'M'}${x(index).toFixed(2)},${y(point[key]).toFixed(2)} `;
       connected = true;
     });
-    return `<path d="${d}" fill="none" stroke="${color}" stroke-width="${sw}" ${dash ? `stroke-dasharray="${dash}"` : ''} stroke-linejoin="round" stroke-linecap="round"/>`;
+    return `<path data-series="${esc(key)}" d="${d}" fill="none" stroke="${color}" stroke-width="${sw}" ${dash ? `stroke-dasharray="${dash}"` : ''} stroke-linejoin="round" stroke-linecap="round"/>`;
   }).join('');
 
   const tickIndices = [...new Set([0, Math.floor((points.length - 1) * 0.25), Math.floor((points.length - 1) * 0.5), Math.floor((points.length - 1) * 0.75), points.length - 1])];
@@ -1080,7 +1086,7 @@ function navChart(nav, { unusable = false } = {}) {
     ? `<text x="${((left + width - right) / 2).toFixed(1)}" y="${((top + height - bottom) / 2).toFixed(1)}" text-anchor="middle" dominant-baseline="middle" class="chart-watermark" font-size="30">前视偏差 · 历史曲线不可用</text>`
     : '';
 
-  activeChartState = { points, series, strategyDrawdowns, width, height, left, right, top, bottom, lower, upper };
+  activeChartState = { points, series, strategyDrawdowns, width, height, left, right, top, bottom, lower, upper, aligned: !!seriesSpecs };
 
   return `<div class="chart-legend">${series.map(([, label, color, dash, sw]) => `<span><svg class="legend-swatch" width="24" height="10" viewBox="0 0 24 10" aria-hidden="true"><line x1="1.5" y1="5" x2="22.5" y2="5" stroke="${color}" stroke-width="${Math.min(2.6, sw)}" ${dash ? `stroke-dasharray="${dash}"` : ''} stroke-linecap="round"/></svg>${label}</span>`).join('')}</div>
     <div class="chart-stage">
@@ -1103,7 +1109,7 @@ function bindInteractiveChart() {
   const tooltip = $('#chart-tooltip');
   const crosshair = $('#chart-crosshair');
   if (!svg || !tooltip || !crosshair || !activeChartState) return;
-  const { points, series, strategyDrawdowns, width, left, right } = activeChartState;
+  const { points, series, strategyDrawdowns, width, left, right, aligned } = activeChartState;
   const plotW = width - left - right;
   let rafId = 0, lastIdx = -1, pendingClientX = 0;
 
@@ -1127,7 +1133,7 @@ function bindInteractiveChart() {
     const rowsHtml = series.map(([key, label, color]) => {
       const val = pt[key];
       if (!isNumber(val)) return '';
-      return `<div class="chart-tooltip-row"><span><i style="background:${color}"></i>${esc(label)}</span><strong>${val.toFixed(3)} (${signedPct(val - 1)})</strong></div>`;
+      return `<div class="chart-tooltip-row"><span><i style="background:${color}"></i>${esc(label)}</span><strong>${val.toFixed(3)}${aligned ? '' : ` (${signedPct(val - 1)})`}</strong></div>`;
     }).join('') + (isNumber(dd) ? `<div class="chart-tooltip-row"><span>距峰值回撤</span><strong>${pct(Math.abs(dd))}</strong></div>` : '');
     tooltip.innerHTML = `<div class="chart-tooltip-date">${esc(String(pt.date || '').slice(0, 10))}</div>${rowsHtml}`;
     tooltip.hidden = false;
@@ -1591,7 +1597,7 @@ function openLiveDailyStrategy(sid) {
   $('[data-action="close-detail"]', dialog)?.focus();
 }
 
-async function route() {
+async function route(preferredBatch) {
   const version = ++state.routeVersion;
   clearTimeout(pollTimer);
   const isLiveDaily = location.hash === '#live-daily';
@@ -1612,10 +1618,15 @@ async function route() {
     state.windowFilter = 'all';
     state.cohort = 'continuous';
   }
-  state.view = isLiveDaily ? 'live_daily' : nextLane ? 'lane' : 'overview';
+  state.view = location.hash === '#blind-research' ? 'blind' : isLiveDaily ? 'live_daily' : nextLane ? 'lane' : 'overview';
   state.laneId = nextLane;
   if (dialog.open) dialog.close();
   renderNavigation();
+  if (state.view === 'blind') {
+    await showBlindResearch({ page, api, esc, pct, signedPct, decimal, navChart, bindInteractiveChart,
+      loading, renderError, preferredBatch, active: () => version === state.routeVersion });
+    return;
+  }
   if (state.view === 'overview') {
     page.setAttribute('aria-busy', 'false');
     renderOverview();
@@ -1657,7 +1668,7 @@ async function route() {
 
 function schedulePoll(immediate = false) {
   clearTimeout(pollTimer);
-  if (document.hidden) return;
+  if (document.hidden || state.view === 'blind') return;
   if (pollInFlight) { pollAgain ||= immediate; return; }
   const busy = state.overview?.refreshing || state.lane?.loading;
   pollTimer = setTimeout(async () => {
@@ -1764,6 +1775,10 @@ async function refresh() {
   $('span', button).textContent = '正在刷新';
   apiCache.clear();
   try {
+    if (state.view === 'blind') {
+      await route($('#blind-batch')?.value);
+      return;
+    }
     await api('/api/refresh', { method: 'POST', bypassCache: true });
     const loaded = await boot();
     await loadCommits();
@@ -1911,3 +1926,4 @@ window.addEventListener('hashchange', () => { if (state.overview) route(); });
 
 boot();
 loadCommits();
+
