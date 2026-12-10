@@ -1,6 +1,6 @@
 # 主板趋势定型原型转影子部署方案（档位 B · 2026-12-10）
 
-- **状态**：Root 已定稿，授权 ChatGPT Codex Astra (`gpt-6.2-astra` `high`) 按本文档实施并完成隔离测试与实库只读验证；Root 负责代码走查（重点拦截防御性编程与过度工程）、独立验收、双仓提交与临时产物清理。
+- **状态**：**已部署验收通过并完成事前承诺登记（2026-12-10）** — 双仓已提交（`quant-research@b36af7ac1` + `backtesting@bb53bfc75`）；事前承诺已绑定至 `b36af7ac1` 落盘；运行中后端将在今晚 `22:20` 例行 `QuantResearch-Daily-backend` 重启时自动重载生效（盘中交易窗内零打断）。
 - **目标**：将 R89–R103 主板无前视螺旋沉淀的 **3 个最极简定型原型**，按档位 B 接入 `G:/git/backtesting` 每日信号调度、NAS MySQL 影子账本与 `quant_research_observatory` 看板，以 **100% 排除前视偏差与研究选择偏差** 的方式进入真实未来样本外影子验证，**零触碰券商/同花顺实盘资金与现网 6 个实盘策略**。
 - **关联文档**：[R89–R103 螺旋研究总结（已结束）](trend-debiased-aggressive-30-spiral-20261208.md) · [每日交易与数据调度](../../ops/daily/README.md) · [防前视治理需求](anti-lookahead-governance-requirements.md)
 
@@ -95,3 +95,27 @@
    - `auto_trade_daily_signals --check-config` 证实仅含原有实盘自动交易策略，3 个影子策略绝不进入自动下单；
    - 后端服务健康检查 `/api/health`、`/api/daily-signals/strategy-overview` 及 `quant_research_observatory.live.fetch_live_daily()` 均能读到 3 个 `shadow_strategies` 与 10 万元初始影子账及历史去前视基准。
 4. **收尾与提交（由 Root 执行）**：Astra 完成开发测试后**不在任一仓库执行 `git commit`**；由 Root 逐项复核 diff 与实测证据，提交 `quant-research` 与 `backtesting`，在提交后绑定真实 SHA 写入 `precommitment.py` 登记并清理所有临时产物。
+
+---
+
+## 五、部署验收记录与事前承诺摘要（2026-12-10 Root 独立复核通过）
+
+1. **反过度工程与代码走查**：
+   - `quant-research` 新增纯信号与结算模块仅 **129 行**（零公式重抄）、单测 **129 行**、看板微调 `+26/−12` 与 `+4` 行；`backtesting` 新增适配器 **192 行**、共享刷新脚本 **108 行**、单测 **120 行**，无新建表、无多余抽象、无静默兜底；受保护研究运行时文件 SHA 与默认 Rust 构建零变动。
+   - Root 走查就地补齐 1 处真实边界缺陷：`settle_shadow_day` 在持仓股遭遇全天停牌（当日 `instrument_daily` 无交易行）时保留前一日估值，非停牌缺收盘价仍硬报错 `shadow_close_missing`，并补全对应单测。
+2. **独立测试与实盘隔离核验**：
+   - `quant-research`：`test_trend_mainboard_shadow.py` **5 passed**（含实连 NAS 冻结 `stock-source.zip` 对 `2026-11-11` 的 `TS99-01` / `TS102-01` / `TS99-04` **15/15 席位逐席一致**），`ops/verify_gate.ps1` **111 passed**；
+   - `backtesting`：隔离单测 **17 passed**（完整套件 40 passed，零写生产库），5 项 pre-commit 守卫全过；
+   - `auto_trade_daily_signals --check-config` 返回原有 5 个实盘策略（`blockers=[]`, `warnings=[]`），3 个影子策略完全排除在自动交易之外；
+   - MySQL 核验：`instrument_daily` / `stock_daily_basic`（3,192 行）、`stk_limit`（3,194 行）、`suspend_d`（3 行）、`stock_dividend`（5 行）均已更新至 `20261209`；3 个影子策略生产库读回 **0 条伪运行 / 0 条伪意向 / 3 条 `2026-12-09` CNY 100,000 `research_shadow_ledger` 基线快照**。
+3. **双仓提交与事前承诺登记**：
+   - 代码提交：`quant-research@b36af7ac1` · `backtesting@bb53bfc75`（`config/local/daily_signal_scheduler.yaml` 已按 `.gitignore` 落盘本机并启用 3 个影子策略）；
+   - 事前承诺登记：[trend-mainboard-shadow-registry.json](../../reports/prospective-commitments/trend-mainboard-shadow-registry.json)（`committed_at = 2026-12-10T09:51:43+08:00` 严格早于 `first_prospective_session = 2026-12-11T00:00:00+08:00`，绑定 `git_commit = b36af7ac1cfd0f6ce97748ed8e99d5e1d88c074d`）：
+     - `TS99-01`：`definition_sha256 = dd0aae0e9f8881a75952fb773ce4254998f9ce9673ebf54730c11700b8839f8c`
+     - `TS102-01`：`definition_sha256 = dbc4186bd5b6161065c11d77981c24f5af8a418069cbf11a79b03eb99f040925`
+     - `TS99-04`：`definition_sha256 = cbdca6e132d7a62a7caad996ab345b2909bf98dbd960e7f26788a96133ab9f80`
+4. **上线生效时间线**：
+   - **2026-12-10 22:20**：例行 `QuantResearch-Daily-backend` 自动重启重载新代码与配置（避开今日盘中交易窗）；
+   - **2026-12-10 22:30**：共享主板刷新脚本更新 `20261210` 数据并将 3 本影子现金账幂等推进至 `2026-12-10`；
+   - **2026-12-11 09:00**：3 个影子策略按 `2026-12-10` 收盘数据首次盘前形成 5 股目标并落库时间戳；
+   - **2026-12-11 22:30**：按 `2026-12-11` 真实开盘价（+25 bps 滑点与真实费税）结算建仓并按收盘价盯市，写入 `research_shadow_ledger`，看板自动展示首日影子净值。
