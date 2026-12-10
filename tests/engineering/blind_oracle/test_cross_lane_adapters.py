@@ -73,7 +73,7 @@ def test_real_mainboard_seed_ledgers():
     assert len(set(runs)) == 2 and grids[0] == grids[1] and fingerprints[0] == fingerprints[1]
 
 @pytest.mark.skipif(not os.getenv("BT_ARCHIVE_ROOT"), reason="live NAS archive not configured")
-@pytest.mark.parametrize("start,end", [("2011-01-04", "2011-06-30"), ("2013-12-20", "2014-01-15")])
+@pytest.mark.parametrize("start,end", [("2011-01-04", "2011-06-30"), ("2013-06-03", "2013-07-25"), ("2013-12-20", "2014-01-15")])
 def test_real_early_stock_adjudications(start, end):
     from io import BytesIO
     class Slice(TrendMainboard):
@@ -83,16 +83,20 @@ def test_real_early_stock_adjudications(start, end):
     lane = Slice(SUPPLEMENT)
     vault = VaultSpec("V1", "contaminated_retest")
     early = start.startswith("2011")
-    names = ("000001.SZ", "600102.SH", "600455.SH") if early else ("000001.SZ", "000751.SZ", "600074.SH")
+    conv = start == "2013-06-03"
+    names = ("000001.SZ", "600102.SH", "600455.SH") if early else (
+            ("000001.SZ", "000738.SZ", "000010.SZ") if conv else ("000001.SZ", "000751.SZ", "600074.SH"))
     target = formed(lane, "m0c-"+start, vault, names, b"e"*32)
     dates = target.returns.index.tolist()
     assert (dates[0], dates[-1]) == (start, end)
-    # Carry the suspended name in the execution union, including when it cannot trade.
+    # Carry the suspended or corporate-action name in the execution union.
     weights = {start: {names[0]: .2, names[1]: .2}}
     if early:
         weights["2011-05-13"] = {names[2]: .2}
         i = dates.index("2011-05-16")
         assert target.features["halted"][i, 2] and not target.features["can_buy"][i, 2]
+    elif conv:
+        weights["2013-07-19"] = {names[2]: .2}
     else:
         weights["2014-01-08"] = {names[2]: .2}
     target.grid = target.base = target.neighbor = weights
@@ -112,6 +116,15 @@ def test_real_early_stock_adjudications(start, end):
         orders = book(account, "orders")
         rejected = orders[orders.trade_date.eq(pd.Timestamp("2011-05-16")) & orders.ts_code.eq("600455.SH")]
         assert rejected.status.tolist() == ["suspended"] and rejected.fill_quantity.tolist() == [0]
+    elif conv:
+        # M0d adjudicated 000010.SZ (3-for-1 conversion) & 000738.SZ (0.062 cash) must execute without issues.
+        assert not any(r["ts_code"] in ("000010.SZ", "000738.SZ") for r in issues)
+        match = [r for r in actions if r["ts_code"] == "000010.SZ" and r["record_date"] == "2013-07-17"]
+        assert len(match) == 1 and match[0]["share_ratio"] == 3.0
+        account, = [a for a in receipt["accounts"] if (a["role"], a["scenario"]) == ("candidate", "normal")]
+        credits = book(account, "corporate_actions")
+        rows = credits[credits.ts_code.eq("000738.SZ")]
+        assert len(rows) > 0 and rows.event_id.nunique() == 1 and rows.cash.gt(0).all()
     else:
         assert not any(r["ts_code"] == "000751.SZ" for r in actions + issues)
         assert [r["error"] for r in issues if r["ts_code"] == "600074.SH" and
@@ -122,7 +135,7 @@ def test_real_early_stock_adjudications(start, end):
             issues_book = book(account, "corporate_action_issues")
             block = issues_book.loc[issues_book.event_id.eq("600074.SH-2013-12-27-None")]
             assert block.error.tolist() == ["unresolved_adjudicated_corporate_action"]
-    print("M0c", start, end, receipt["run_id"], receipt["artifact"], receipt["verified_accounts"])
+    print("M0c/d", start, end, receipt["run_id"], receipt["artifact"], receipt["verified_accounts"])
 
 
 LANES = [TrendMainboard,TrendETF,AERETF]
@@ -376,16 +389,17 @@ def test_real_etf_feedback(cls):
 
 
 @pytest.mark.skipif(not os.getenv("BT_ARCHIVE_ROOT"), reason="live NAS archive not configured")
-def test_real_aer_halted_split_continuity():
+@pytest.mark.parametrize("start,end", [("2015-04-01", "2015-04-30"), ("2021-05-06", "2021-07-02")])
+def test_real_aer_halted_split_continuity(start, end):
     class SplitSlice(AERETF):
         def window(self, vault):
             super().window(vault)
-            return "2021-05-06", "2021-07-02"
+            return start, end
     lane = SplitSlice()
     vault = VaultSpec("V1", "contaminated_retest")
     entities = lane.symbols(vault)
-    target = formed(lane, "aer-split", vault, entities, b"d" * 32)
-    receipt = RustEvaluator().run("aer-split", target)
+    target = formed(lane, "aer-split-"+start, vault, entities, b"d" * 32)
+    receipt = RustEvaluator().run("aer-split-"+start, target)
     assert receipt["verified_accounts"] == 9
     data = observations(receipt, target)
     assert np.isfinite(data["net"]).all() and float(data["net"].abs().max()) < 0.15

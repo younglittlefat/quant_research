@@ -60,7 +60,9 @@ def account_market(inputs, market, days, codes):
         rec_i, eff_i = days.index(e["record_date"]), days.index(e["first_observed_post_record_open"])
         if any(projected["quotes"][days[i]].get(e["symbol"],{}).get("observed_open") is not None for i in range(rec_i+1, eff_i)):
             raise ValueError("Tradable session between split record and post-split open")
-        doc = next(d for d in e["document_refs"] if d["published"]==e["first_notice_with_parsed_ratio"])
+        doc = next((d for d in e["document_refs"]
+                    if d["published"] == e["first_notice_with_parsed_ratio"] and d["published"] <= days[eff_i-1]),
+                   min(e["document_refs"], key=lambda d: d["published"]))
         ratio = int(e["ratio"]) if e["rounding"]=="exact_integer" else e["ratio"]
         events.append(dict(ts_code=e["symbol"], event_id=e["symbol"]+"-"+e["record_date"],status="confirmed",
                            record_date=days[eff_i-1],effective_date=days[eff_i],
