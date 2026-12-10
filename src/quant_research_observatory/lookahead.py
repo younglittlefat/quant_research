@@ -52,6 +52,10 @@ HARD_STATUS_LABELS = {
 }
 
 LIVE_AUDIT_NOTES = {
+    **{f'trend_mainboard_{selector}_shadow': {
+        'recommendation': 'SHADOW', 'severity': 'caution', 'label': '未来影子验证',
+        'note': '冻结回放已核对防前视。开发历史已暴露，系列搜索 C5≥378，选择偏差仍待未来样本验证。',
+    } for selector in ('ts99_01', 'ts102_01', 'ts99_04')},
     'bank_income_v2_equal_weight': {
         'recommendation': 'FIX_OR_REPLACE',
         'severity': 'warning',

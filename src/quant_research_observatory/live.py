@@ -177,13 +177,7 @@ def _repaired_bt(metrics, *, window, basis, caveat=None):
 
 
 def _load_live_backtest_audit(workspace=None):
-    """Load ONLY debiased/repaired historical backtest ledgers for live daily strategies.
-
-    Strictly reads `reports/live-repaired-ledgers-20261208/summary.json` for backtest
-    return/risk metrics. NEVER falls back to pre-repair lookahead-contaminated metrics
-    from `reports/live-deployed-strategies-audit-20261208/summary.json` (which is read
-    only for audit recommendation/severity metadata, never for backtest performance).
-    """
+    """Load repaired live ledgers and the frozen continuous scorecards for shadow strategies."""
     root = Path(workspace) if workspace else Path(__file__).resolve().parents[2]
     audit_path = root / 'reports' / 'live-deployed-strategies-audit-20261208' / 'summary.json'
     repaired_path = root / 'reports' / 'live-repaired-ledgers-20261208' / 'summary.json'
@@ -260,6 +254,18 @@ def _load_live_backtest_audit(workspace=None):
                 basis='去前视修订 · 96对开盘守卫账本逐笔复核零差额',
             )
 
+    for report, roles in (('42f5b1855fb743cf92b3026089d89c32', {'TS99-01', 'TS99-04'}),
+                          ('719aa7013ca248c19aeab476eb9ef2aa', {'TS102-01'})):
+        path = Path('reports') / f'research-{report}' / 'scorecard.json'
+        if (root / path).exists():
+            for row in json.loads((root / path).read_text(encoding='utf-8'))['accounts']:
+                if row['role'] in roles and (row['cohort'], row['scenario']) == ('continuous_2020', 'normal'):
+                    metrics = row['metrics']
+                    sid = 'trend_mainboard_' + row['role'].lower().replace('-', '_') + '_shadow'
+                    repaired_bt[sid] = {**_repaired_bt(metrics, window='2020-01-02 — 2026-12-07',
+                                                       basis='冻结连续账户，年化采用日历 CAGR'),
+                                        'annual_return': metrics['calendar_cagr'], 'source': path.as_posix()}
+
     all_sids = set((audit_data.get('strategies') or {}).keys()) | set(repaired_bt.keys())
     out = {}
     for sid in all_sids:
@@ -313,22 +319,30 @@ def fetch_live_daily(store=None, service_url='http://127.0.0.1:8000', workspace=
     if active_ids:
         store = store or CentralStore()
         try:
-            placeholders = ','.join(['%s'] * len(active_ids))
+            sources = [(s['strategy_id'], 'ths_portfolio_sync') for s in raw_strategies if s.get('enabled', True)
+                       and (s.get('signal_level') != 'research_shadow_signal'
+                            or s.get('engine_id') != 'trend_mainboard_shadow_daily_signal')]
+            sources.extend((s['strategy_id'], 'research_shadow_ledger') for s in raw_strategies
+                           if s.get('enabled', True) and s.get('signal_level') == 'research_shadow_signal')
+            placeholders = ','.join(['(%s,%s)'] * len(sources))
             sql = (
-                'SELECT strategy_id, as_of_date, cash, total_value, initial_capital, '
+                'SELECT strategy_id, source, as_of_date, cash, total_value, initial_capital, '
                 'ledger_trade_count, metadata_json '
                 'FROM daily_signal_portfolio_snapshot '
-                f"WHERE strategy_id IN ({placeholders}) AND source = 'ths_portfolio_sync' "
+                f"WHERE (strategy_id, source) IN ({placeholders}) "
                 'AND total_value IS NOT NULL AND total_value > 100 '
                 'AND initial_capital IS NOT NULL AND initial_capital > 0 '
                 'ORDER BY strategy_id ASC, as_of_date ASC, updated_at ASC, id ASC'
             )
             with store.connection() as con, con.cursor() as cur:
-                cur.execute(sql, tuple(active_ids))
+                cur.execute(sql, tuple(value for pair in sources for value in pair))
                 cols = [c[0] for c in cur.description]
+                paper = {}
                 for row in cur.fetchall():
                     rec = dict(zip(cols, row))
-                    snapshots_by_sid.setdefault(rec['strategy_id'], []).append(rec)
+                    ledgers = paper if rec['source'] == 'research_shadow_ledger' else snapshots_by_sid
+                    ledgers.setdefault(rec['strategy_id'], []).append(rec)
+                snapshots_by_sid.update(paper)
         except Exception as exc:
             db_error = type(exc).__name__
 
