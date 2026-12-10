@@ -1,6 +1,6 @@
 # 跨 Lane 盲研黑箱（Blind Research Oracle）设计开发需求文档
 
-- **状态**：设计定稿（待用户审定窗期与命名后立项进入 M0，当前**未修改任何生产代码**）
+- **状态**：**已批准立项（2026-12-10）— M0a（只读历史净窗与 2010–2014 源审计）与 M1（跨 Lane 盲研核心层 + MCP Server）双线并行开发中**
 - **立项日期**：2026-12-10
 - **架构共创**：Root (Gemini 4 Neon) × Claude Opus 5.5 (High)
 - **适用范围**：全部 6 条已注册 lane（`trend_following`、`adaptive_etf_rotation`、`bank_fire_cashflow`、`a_share_dividend_income`、`equity_market_neutral`、`financial_sector_tactical_allocation`）及未来新增跨市场 lane（美股、港股、商品期货）
@@ -144,10 +144,10 @@ Existing Default Rust Order Service (four-lane-rust，100% 复用真实整手/�
 
 | 里程碑 | 负责 Agent | 隔离模式 | 核心交付 | Root 验收门禁 |
 |---|---|---|---|---|
-| **M0｜历史干净窗口核查与 2010–2014 主板源冻结** | **OpenCode** (`gpt-6.2-sol xhigh`) 先做纯只读中央历史查重与 Tushare `2010–2014` 可得性审计；**Codex Astra** (`high`) 负责冻结补充包（仅若需要补 2010–2014） | OpenCode: `worktree`（只读，用后即删）；Astra: `shared` | 核实中央历史是否碰过 `2010–2014`；形成覆盖 `2010–2026` 的主板无幸存冻结源清单（含退市/停牌/公司行动口径限制披露） | 核对中央查重原文与 NAS CAS SHA 回读；确认不改原 `2014–2026` 冻结原件 |
-| **M1｜跨 Lane 盲盒核心层 + MCP Server 实现** | **ChatGPT Codex Astra** (`gpt-6.2-astra` `high`，唯一生产写者) | `shared`（不自提交 Git） | 实现 `src/quant_research_blind_oracle/` 核心模块、4 个 MCP 工具入口 `ops/blind_oracle/` 与完整隔离单测 | Root 反过度工程走查（拒绝多余抽象/静默兜底）+ 未来投毒/沙盒越权/预算计数测试 + `ops/verify_gate.ps1` |
-| **M2｜首批双 Lane 适配器接入（`trend_following` + `adaptive_etf_rotation`）** | **ChatGPT Codex Astra** (`gpt-6.2-astra` `high`) | `shared`（不自提交 Git） | 接入 `trend_mainboard`、`trend_etf` 与 `aer` 三个适配器（证明非趋势 lane 同样零改动核心即可复用），打通 `client.ps1` Rust 回测与 V0/V1/V2/V3 切窗 | Root 核验换匿名种子后真实 Rust 账表逐字节 exact、双创 0 命中、V3 物理不可提前拆封、受保护文件 SHA 0 漂移 |
-| **M3｜红队去匿名对抗验收 & 首场盲盒试跑** | **Claude Opus 5.5 (High)** / **OpenCode** 担任只读红队攻击者；**全新无盘只读 MCP Agent** 担任首场盲化 Proposer | 隔离只读环境（Proposer 无 shell/无文件权） | 完成红队去匿名报告；若 Go，跑通首场 20–40 查询 MVP 盲盒战役，由 Root 解盲完成 V3 检验与经济复盘 | 红队猜年份/市场不超随机阈值；产出 Go/No-Go 报告并提交收口 |
+| **M0｜历史干净窗口核查与 2010–2014 主板源冻结** | **OpenCode Astra** (`kk-vibe/gpt-6.2-astra` `variant=xhigh`) 先做纯只读中央历史查重与 Tushare `2010–2014` 可得性审计；**Codex Astra** (`gpt-6.2-astra` `xhigh`) 负责冻结补充包（仅若需要补 2010–2014） | OpenCode: `worktree`（只读，用后即删）；Astra: `shared` | 核实中央历史是否碰过 `2010–2014`；形成覆盖 `2010–2026` 的主板无幸存冻结源清单（含退市/停牌/公司行动口径限制披露） | 核对中央查重原文与 NAS CAS SHA 回读；确认不改原 `2014–2026` 冻结原件 |
+| **M1｜跨 Lane 盲盒核心层 + MCP Server 实现** | **ChatGPT Codex Astra** (`gpt-6.2-astra` `xhigh`，唯一生产写者) | `shared`（不自提交 Git） | 实现 `src/quant_research_blind_oracle/` 核心模块、4 个 MCP 工具入口 `ops/blind_oracle/` 与完整隔离单测 | Root 反过度工程走查（拒绝多余抽象/静默兜底）+ 未来投毒/沙盒越权/预算计数测试 + `ops/verify_gate.ps1` |
+| **M2｜首批双 Lane 适配器接入（`trend_following` + `adaptive_etf_rotation`）** | **ChatGPT Codex Astra** (`gpt-6.2-astra` `xhigh`) | `shared`（不自提交 Git） | 接入 `trend_mainboard`、`trend_etf` 与 `aer` 三个适配器（证明非趋势 lane 同样零改动核心即可复用），打通 `client.ps1` Rust 回测与 V0/V1/V2/V3 切窗 | Root 核验换匿名种子后真实 Rust 账表逐字节 exact、双创 0 命中、V3 物理不可提前拆封、受保护文件 SHA 0 漂移 |
+| **M3｜红队去匿名对抗验收 & 首场盲盒试跑** | **OpenCode Astra** (`kk-vibe/gpt-6.2-astra` `xhigh`) 担任只读红队攻击者；**全新无盘只读 MCP Astra** (`xhigh`) 担任首场盲化 Proposer（全程不使用 Claude） | 隔离只读环境（Proposer 无 shell/无文件权） | 完成红队去匿名报告；若 Go，跑通首场 20–40 查询 MVP 盲盒战役，由 Root 解盲完成 V3 检验与经济复盘 | 红队猜年份/市场不超随机阈值；产出 Go/No-Go 报告并提交收口 |
 
 ### 5.2 精确开发文件夹与文件规划（控制总代码量，严防膨胀）
 
