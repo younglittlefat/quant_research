@@ -54,7 +54,7 @@ def public_report(body):
     valid = body in ({"status": "valid"}, {"threshold": "pass"}, {"threshold": "fail"})
     if set(body) == {"metrics", "prediction_hit"} and type(body["prediction_hit"]) is bool:
         metrics = body["metrics"]
-        valid = isinstance(metrics, dict) and set(metrics) in (METRICS, METRICS - {"value_rank"})
+        valid = isinstance(metrics, dict) and METRICS - {"value_rank", "size_rank"} <= metrics.keys() <= METRICS
         if valid:
             for key, values in metrics.items():
                 # [estimate, lower CI, upper CI]; CAGR adds its upper band edge.
@@ -83,7 +83,8 @@ def threshold_report(net, threshold, noise_scale, rng):
 def feedback(data, prediction, seed, *, value_certified=False):
     """Daily verified inputs share the session axis. Holding ages may have multiple seats per day."""
     require(prediction in PREDICTIONS, "INVALID_PREDICTION")
-    diagnostics = tuple(k for k in DIAGNOSTICS if k != "value_rank" or value_certified)
+    diagnostics = tuple(k for k in DIAGNOSTICS if (k != "value_rank" or value_certified)
+                        and (k != "size_rank" or k in data))
     columns = RETURNS + diagnostics + REGIMES + ("holding_age",)
     require(all(k in data for k in columns), "MISSING_DIAGNOSTIC")
     a = {k: np.asarray(data[k], dtype=float) for k in columns}

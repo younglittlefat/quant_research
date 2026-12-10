@@ -244,6 +244,19 @@ def form_stock_study(study, strategy, matrix, source_file, resolve, files, targe
         matrix = [r for r in matrix if r["role"] not in groups[1]]
         account_rows = [r for r in account_rows if r["role"] not in groups[1]]
         selection["engineering_report_only_passives"] = sorted(groups[1])
+    source_hashes[packet.source_path] = market["packet"]["sha256"]
+    source_hashes.update({Path(inspect.getfile(fn)): roles[r]["source_sha256"] for r, fn in functions.items()})
+    files.update(source_hashes)
+    return form_stock_books(study, strategy, market, declared, grids, shared, dates, matrix, account_rows,
+                            source_file, files, source_hashes, target, output, binary, timer, blind_check | selection)
+
+
+def form_stock_books(study, strategy, market, declared, grids, shared, dates, matrix, account_rows,
+                     source_file, files, source_hashes, target, output, binary, timer, checks):
+    """Size the bound close targets in Rust and archive the native inputs, orders and formation."""
+    roles = strategy["roles"]
+    source = study["source_execution"]
+    packed = output / "stock-market.zip"
     grids = {r: target_rows(grid) for r, grid in grids.items()}
     inputs = []
     for r in matrix:
@@ -262,10 +275,7 @@ def form_stock_study(study, strategy, matrix, source_file, resolve, files, targe
             )
         )
     source_hashes[packed] = shared["sha256"]
-    source_hashes[packet.source_path] = market["packet"]["sha256"]
     files.add(packed)
-    source_hashes.update({Path(inspect.getfile(fn)): roles[r]["source_sha256"] for r, fn in functions.items()})
-    files.update(source_hashes)
     for module in (signals, execution):
         files.add(Path(module.__file__))
 
@@ -328,8 +338,7 @@ def form_stock_study(study, strategy, matrix, source_file, resolve, files, targe
                 runtime_ref=study["market_ref"],
                 shared_market_ref=shared,
                 **signals.board_scope(market),
-                **blind_check,
-                **selection,
+                **checks,
             ),
             order_formation_build=execution.file_reference(binary)["sha256"],
         ),

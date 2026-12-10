@@ -1,8 +1,10 @@
 # 跨 Lane 盲研黑箱（Blind Research Oracle）设计开发需求文档
 
-- **状态**：**M0a 与 M1 已通过 Root 独立验收并入库（2026-12-10）— 启动 M2（2010–2013 不可变补充冻结 + `trend_mainboard` / `trend_etf` / `aer_etf` 三适配器接入默认 Rust 服务）**
-  - **M0a 实证归档**：[m0-audit.md](../../reports/blind-oracle-m0-audit-20261210/m0-audit.md) · [m0-audit.json](../../reports/blind-oracle-m0-audit-20261210/m0-audit.json)（`2010–2014` 对 `trend_following` / `adaptive_etf_rotation` 均如实标为 `contaminated_retest`；Tushare 原生 `stk_limit` 自 `2007-01-04` 起可得；现有 CAS 已含 2014 全年，M2 仅补冻 `2010–2013` 967 个交易日 + 2009 热身）。
-  - **M1 验收归档**：`src/quant_research_blind_oracle/` **893 / 1,200 行**（零 `eval/exec` 纯 AST 沙盒 + 4 截止日未来投毒金丝雀 + 密钥匿名化 + 脱敏分档反馈 + MySQL/SQLite 双兼容预算账本）、`ops/blind_oracle/` **188 / 250 行**（4 工具 stdio MCP Server + Root CLI）、隔离单测 **33 passed**，受保护文件与 Rust 二进制零改动。
+- **状态**：**M0a、M0b、M1 与 M2 已全部通过 Root 独立验收并入库（2026-12-10）— 启动 M3（红队去匿名漏风门禁 + 首场盲研 MVP 战役）**
+  - **M0a 实证归档**：[m0-audit.md](../../reports/blind-oracle-m0-audit-20261210/m0-audit.md) · [m0-audit.json](../../reports/blind-oracle-m0-audit-20261210/m0-audit.json)（`2010–2014` 对 `trend_following` / `adaptive_etf_rotation` 均如实标为 `contaminated_retest`；Tushare 原生 `stk_limit` 自 `2007-01-04` 起可得；现有 CAS 已含 2014 全年，仅补冻 `2009–2013`）。
+  - **M0b 补充冻结归档**：[freeze-report.md](../../reports/blind-oracle-m0b-freeze-20261210/freeze-report.md) · [manifest.json](../../reports/blind-oracle-m0b-freeze-20261210/manifest.json)（`stock-source-mainboard-2009-2013.zip`，`251,220,168` 字节，NAS CAS SHA-256 `734c59bb1d1fa55c935c1829e332f58c53315da38b71cd29b124ff3743d84491`，覆盖 2,132 只主板普通股、126 热身 + 967 金库交易日，0 双创，1,835,631 条原生涨跌停 / 0 代理，`2013-12-31 → 2014-01-02` 接缝全过）。
+  - **M1 验收归档**：`src/quant_research_blind_oracle/` 核心 **893 行**（零 `eval/exec` 纯 AST 沙盒 + 4 截止日未来投毒金丝雀 + 密钥匿名化 + 脱敏分档反馈 + MySQL/SQLite 双兼容预算账本）、`ops/blind_oracle/` MCP/CLI 薄壳、隔离单测 **33 passed**。
+  - **M2 验收归档**：跨 lane 适配器 `trend_mainboard`（102 行）、`trend_etf`（62 行）、`aer_etf`（14 行）、共用构建 `market.py`（134 行）与 Rust 工程服务桥接 `evaluator.py`（130 行），零改动 `BlindOracle`、`dynamic_stock_round.py`、`dynamic_stock_execution.py` 与 `rust/`；4 笔真实默认 Rust 运行（`8193cf6c...` / `9cf9a6fa...` 双密钥主板 **72/72 Parquet 账表逐字节一致**、`4ec350e6...` 趋势 ETF、`11f0f1a1...` AER ETF）及 1 笔 `2013-11-01..2014-02-28` M0b 真实跨年接缝运行（`e34e5c513fd04292818a0adc3a0b31e5`）全部通过 `client.ps1 verify --tables` 独立复验（`9/9` 账户认证）。
 - **立项日期**：2026-12-10
 - **架构共创**：Root (Gemini 4 Neon) × Claude Opus 5.5 (High)
 - **适用范围**：全部 6 条已注册 lane（`trend_following`、`adaptive_etf_rotation`、`bank_fire_cashflow`、`a_share_dividend_income`、`equity_market_neutral`、`financial_sector_tactical_allocation`）及未来新增跨市场 lane（美股、港股、商品期货）

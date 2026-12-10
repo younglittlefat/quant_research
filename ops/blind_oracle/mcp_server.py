@@ -5,7 +5,10 @@ import os
 import sys
 
 from quant_research_blind_oracle import OracleError
-from .cli import load_oracle
+if not __package__:
+    from pathlib import Path
+    sys.path.insert(0,str(Path(__file__).resolve().parents[2]))
+from ops.blind_oracle.cli import DEFAULT_FACTORY, load_oracle
 
 VERSION = "2025-06-18"
 STRING = {"type": "string"}
@@ -81,7 +84,7 @@ def serve(oracle, campaign, reader, writer):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--factory", required=True)
+    parser.add_argument("--factory", default=DEFAULT_FACTORY)
     parser.add_argument("--campaign", required=True)
     args = parser.parse_args()
     with os.fdopen(os.dup(sys.stdout.fileno()), "wb") as protocol, open(os.devnull, "wb") as quiet:

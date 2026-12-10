@@ -1,0 +1,102 @@
+"""PIT close features from the reconciled main-board projection of stock-source.zip."""
+from functools import cached_property
+from io import BytesIO
+import json
+from pathlib import Path
+import re
+from zipfile import ZipFile, is_zipfile
+
+import pandas as pd
+
+from quant_research_signal_runtime.dynamic_stock_round import projected_intervals
+from quant_research_signal_runtime.dynamic_stock_execution import file_reference
+from .market import MarketAdapter, verified
+from ..schema import require
+
+STOCK = "2cc6eb64fef6e5990c81ed652fcb07ada05ece163bd42aff78fcd0f6f5de1fb3"
+HALTS = "e8bc7c829e7711600b9073d67a6745dac71bb5254ca81ce0c31d52b3b895b359"
+
+
+def main_directory(packet):
+    rows = json.loads(packet.read("directory.json"))
+    rows = projected_intervals([r for r in rows if r["identity_state"] == "reconciled"], ["main"])
+    require(all(re.fullmatch(r"(?:60\d{4}\.SH|00\d{4}\.SZ)", r["ticker"]) for r in rows), "BOARD_DIFFERS")
+    return {r["entity_id"]: r for r in rows}
+
+
+class TrendMainboard(MarketAdapter):
+    name = "trend_mainboard"
+    tags = dict(asset_class="equity", market="cn_a_main", universe_type="cross_sectional")
+
+    def __init__(self, supplement_ref: str | None = None):
+        super().__init__()
+        self.supplement_ref = supplement_ref
+
+    @cached_property
+    def supplement(self):
+        ref = self.supplement_ref
+        path = verified(ref) if re.fullmatch("[0-9a-f]{64}", ref) else Path(ref)
+        if is_zipfile(path):
+            return path
+        member = json.loads(path.read_bytes())["zip_object"]
+        packet = verified(member["sha256"])
+        require(packet.stat().st_size == member["byte_size"], "SOURCE_DIFFERS")
+        return packet
+
+    def packets(self, early):
+        return ([self.supplement] if early and self.supplement_ref else []) + [verified(STOCK)]
+
+    @property
+    def early_view(self):
+        return file_reference(self.supplement)["sha256"] if self.supplement_ref else "original"
+
+    def symbols(self, vault):
+        names = set()
+        for path in self.packets(vault.name == "V3-Early"):
+            with ZipFile(path) as packet:
+                names.update(main_directory(packet))
+        return tuple(sorted(names))
+
+    def bars(self, entities, start, end):
+        names = ["price","size","amount","halted","up","down","tradable"]
+        numeric = {"price","size","amount"}
+        frames = {k: [] for k in names}
+        for path in self.packets(start < "2014-01-02"):
+            with ZipFile(path) as packet:
+                directory = main_directory(packet)
+                calendar = pd.read_parquet(BytesIO(packet.read("pool_width.parquet")), columns=["trade_date"])
+                days = pd.to_datetime(calendar.trade_date).dt.strftime("%Y-%m-%d").tolist()
+                if start < "2014-01-02" and path == self.supplement:
+                    days = [d for d in days if d < "2014-01-02"]
+                warm = [d for d in days if d < start][-64:]
+                use = warm + [d for d in days if start <= d <= end]
+                months = sorted({d[:7].replace("-", "") for d in use})
+                for month in months:
+                    cols = ["trade_date","entity_id","listed","close","adj_factor","vol","amount","circ_mv",
+                            "suspend_state","limit_state","limit_evidence","up_limit","down_limit"]
+                    raw = pd.read_parquet(BytesIO(packet.read(f"market/{month}.parquet")), columns=cols)
+                    raw = raw[raw.entity_id.isin(set(entities) & directory.keys()) & raw.listed].copy()
+                    raw["trade_date"] = pd.to_datetime(raw.trade_date).dt.strftime("%Y-%m-%d")
+                    known = raw.limit_state.eq("native") & raw.up_limit.notna() & raw.down_limit.notna()
+                    exempt = raw.limit_state.eq("unrestricted") & raw.limit_evidence.isin(["ipo_first_five","winddown_first"])
+                    raw = raw.assign(price=(raw.close * raw.adj_factor).where(raw.close.gt(0)),
+                                     size=raw.circ_mv, halted=raw.suspend_state.eq("full_day"),
+                                     up=known & raw.close.ge(raw.up_limit), down=known & raw.close.le(raw.down_limit),
+                                     tradable=(known | exempt) & raw.close.gt(0) & raw.vol.gt(0)
+                                     & raw.suspend_state.isin(["no_event","resumption"]))
+                    days_in_month = [d for d in use if d[:7].replace("-", "") == month]
+                    indexed = raw.set_index(["trade_date","entity_id"])
+                    for name in names:
+                        frame = indexed[name].unstack().reindex(index=days_in_month,columns=entities)
+                        frames[name].append(frame.astype(float) if name in numeric else frame.eq(True))
+        bars = {name: pd.concat(parts) for name,parts in frames.items()}
+        adjudications = json.loads(verified(HALTS).read_bytes())
+        require(adjudications["source_sha256"] == STOCK, "SOURCE_DIFFERS")
+        for row in adjudications["halt_intervals"]:
+            code = row["entity_id"]
+            if code in entities and row["adjudication_status"]=="resolved" and row["proven_full_session_halt"]:
+                require(row["known_at"] <= row["start_date"] <= row["end_date"], "INVALID_VAULT")
+                during = slice(row["start_date"],row["end_date"])
+                bars["halted"].loc[during,code] = True
+                bars["tradable"].loc[during,code] = False
+        return bars

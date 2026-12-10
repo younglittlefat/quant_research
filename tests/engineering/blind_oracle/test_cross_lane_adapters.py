@@ -1,0 +1,238 @@
+from hashlib import sha256
+from pathlib import Path
+import json
+import os
+import sqlite3
+import subprocess
+import sys
+from zipfile import ZipFile
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from ops.blind_oracle.cli import make_oracle
+from quant_research_blind_oracle import Ledger, Registry, OracleError
+from quant_research_blind_oracle.adapters.aer_etf import AERETF
+from quant_research_blind_oracle.adapters.market import FIELDS, WINDOWS
+from quant_research_blind_oracle.adapters.trend_etf import TrendETF
+from quant_research_blind_oracle.adapters.trend_mainboard import TrendMainboard
+from quant_research_blind_oracle.anonymizer import asset_halves, blind, keyed, real_scores
+from quant_research_blind_oracle.evaluator import RustEvaluator, observations
+from quant_research_blind_oracle.feedback import LEAK, feedback, rank_ic
+from quant_research_blind_oracle.sandbox import run_signal
+from quant_research_blind_oracle.schema import FORBIDDEN, FUNDAMENTALS, VaultSpec
+
+CONSTRUCTION = dict(top_k=5, volatility_target=.15, rebalance_step=5, weight_cap=.2, mode="long_only")
+CODE = "def f(X):\n return fillna(X['return_rank'], 0)"
+
+
+def formed(adapter, cid, vault, entities, key):
+    seed = keyed(key, "campaign", cid)
+    tensor, order = blind(adapter.features(cid, vault, entities, seed), entities, seed)
+    scores = real_scores(run_signal(CODE,tensor,42), order)
+    return adapter.target_weights(cid,vault,entities,scores,CONSTRUCTION)
+
+
+@pytest.mark.skipif(not os.getenv("BT_ARCHIVE_ROOT"), reason="live NAS archive not configured")
+def test_real_mainboard_seed_ledgers():
+    from ops.blind_oracle.stock_orders import prepare_stock
+    from quant_research_signal_runtime.dynamic_stock_round import packet_cache
+    class Slice(TrendMainboard):
+        def window(self, vault):
+            super().window(vault)
+            return "2025-01-02", "2025-04-30"
+    lane = Slice()
+    vault = VaultSpec("V3-Recent","contaminated_retest")
+    entities = tuple(sorted(("000001.SZ","000002.SZ","000333.SZ","000651.SZ","000858.SZ","600000.SH",
+                             "600028.SH","600036.SH","600519.SH","601318.SH","601398.SH","601988.SH")))
+    universe = lane.universe("smoke",vault)
+    assert len(universe)==3407 and all(not s.startswith(("688","689","300","301")) for s in universe)
+    assert set(entities) <= set(universe)
+    fingerprints, grids, runs = [], [], []
+    with packet_cache():
+        for key in (b"a"*32,b"b"*32):
+            cid = "smoke-"+key[:1].decode()
+            target = formed(lane,cid,vault,entities,key)
+            grids.append(json.dumps(target.grid, sort_keys=True).encode())
+            receipt = RustEvaluator(prepare_stock).run(cid,target)
+            runs.append(receipt["run_id"])
+            assert receipt["verified_accounts"] == 9 and receipt["formation_authenticated"] is True
+            data = observations(receipt,target)
+            assert np.ptp(data["net"]) > 0 and np.sum(data["turnover"]) > 0
+            diagnostics = rank_ic(target.scores.to_numpy(),data["asset_returns"],entities)
+            assert "size_rank" in feedback(data|diagnostics,"dispersion:high>low",3).public()["metrics"]
+            hashes = {}
+            for row in receipt["accounts"]:
+                for t in row["tables"]:
+                    raw = Path(t["path"]).read_bytes()
+                    assert (sha256(raw).hexdigest(),len(raw)) == (t["sha256"],t["bytes"])
+                    hashes[row["role"],row["scenario"],t["name"]] = t["sha256"]
+            fingerprints.append(hashes)
+            print("verified",receipt["run_id"],receipt["artifact"],len(hashes),sha256(grids[-1]).hexdigest())
+    assert len(set(runs)) == 2 and grids[0] == grids[1] and fingerprints[0] == fingerprints[1]
+
+LANES = [TrendMainboard,TrendETF,AERETF]
+
+
+def fixture_lane(cls):
+    lane = cls()
+    entities = tuple(f"600{i:03}.SH" for i in range(16)) if cls == TrendMainboard else tuple(
+               f"510{i:03}.SH" for i in range(16))
+    lane.symbols = lambda vault: entities
+    def bars(columns, start, end):
+        dates = pd.bdate_range(end=start, periods=22).append(pd.bdate_range(start,end,periods=None)[1:101])
+        dates = dates.append(pd.DatetimeIndex([end])).strftime("%Y-%m-%d").unique()
+        rng = np.random.default_rng(41)
+        shape = (len(dates),len(entities))
+        def frame(x):
+            return pd.DataFrame(x,index=dates,columns=entities).loc[:,list(columns)]
+        price = frame(np.exp(rng.normal(0,.012,shape).cumsum(axis=0)))
+        mask = price.lt(0)
+        mask.iloc[::9,0] = True
+        return dict(price=price,amount=frame(rng.uniform(100,10000,shape)),size=price*1000 if cls==TrendMainboard else None,
+                    halted=mask,up=price.lt(0),down=price.lt(0),tradable=~mask)
+    lane.bars = bars
+    return lane
+
+
+def offline_factory():
+    from test_sandbox_and_budget import observations as fixture_observations
+    def evaluate(cid,vault,target):
+        data = fixture_observations()
+        # Match every account vector to the admitted vault sessions.
+        n = len(target.returns)
+        for key, value in list(data.items()):
+            if isinstance(value,np.ndarray):
+                data[key] = np.resize(value,(n,*value.shape[1:]))
+        data["asset_returns"] = target.returns.to_dict("list")
+        if target.adapter.tags["asset_class"]=="etf":
+            del data["size_rank"]
+        return data
+    lanes = [fixture_lane(cls) for cls in LANES]
+    return make_oracle(ledger=Ledger(sqlite3.connect(os.environ["BLIND_TEST_DATABASE"])),
+                       adapters=Registry({a.name:a for a in lanes}),evaluator=evaluate,master_key=b"o"*32)
+
+
+@pytest.mark.parametrize("cls",LANES)
+def test_seed_invariant_targets(cls):
+    lane = fixture_lane(cls)
+    vault = VaultSpec("V3-Recent","contaminated_retest")
+    entities = lane.universe("seed",vault)
+    a,b = [formed(lane,"seed",vault,entities,x*32) for x in (b"a",b"b")]
+    assert json.dumps(a.grid,sort_keys=True).encode()==json.dumps(b.grid,sort_keys=True).encode()
+    for day, seats in a.grid.items():
+        assert sum(seats.values()) <= 1 and len(seats)<=5 and all(0<w<=.2 for w in seats.values())
+        assert all(a.features["can_buy"][a.returns.index.get_loc(day),entities.index(s)] for s in seats)
+    tied = np.ones(b.scores.shape)
+    assert not any(lane.target_weights("seed",vault,entities,tied,CONSTRUCTION).grid.values())
+    assert set(a.features)==set(FIELDS) and not set(a.features) & (FORBIDDEN | FUNDAMENTALS)
+    left,right = asset_halves(entities,keyed(b"a"*32,"campaign","seed"))
+    assert not left & right and left | right == set(entities) and abs(len(left)-len(right))<=1
+
+
+@pytest.mark.parametrize("cls",LANES)
+def test_stdio_lifecycle(cls,tmp_path,monkeypatch):
+    lane = fixture_lane(cls)
+    cid = lane.name
+    monkeypatch.setenv("BLIND_TEST_DATABASE",str(tmp_path/"m2.sqlite"))
+    oracle = offline_factory()
+    config = lane.config(budgets=dict(V1=1,V2=1),threshold=-1000.,noise_scale=.01,c5_baseline=0,finalist_limit=1)
+    oracle.init_campaign(cid,**config)
+    root = Path(__file__).resolve().parents[3]
+    env = dict(os.environ,PYTHONPATH=os.pathsep.join(map(str,(root/"src",root,Path(__file__).parent))))
+    argv = [sys.executable,str(root/"ops/blind_oracle/mcp_server.py"),"--campaign",cid,
+            "--factory","test_cross_lane_adapters:offline_factory"]
+    with subprocess.Popen(argv,env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True) as process:
+        def rpc(method,params):
+            process.stdin.write(json.dumps(dict(id=1,jsonrpc="2.0",method=method,params=params))+"\n")
+            process.stdin.flush()
+            return json.loads(process.stdout.readline())["result"]
+        def call(tool, **args):
+            result = rpc("tools/call",dict(name="oracle_"+tool,arguments=dict(campaign_id=cid,**args)))
+            assert not result.get("isError"), result
+            body = result["content"][0]["text"]
+            assert not LEAK.search(body) and "bt-archive" not in body
+            return json.loads(body)
+        try:
+            rpc("initialize",{})
+            desc = call("describe_schema")
+            assert desc["tags"]==lane.tags and set(desc["features"])==set(FIELDS)
+            for v in ("V0","V1","V2"):
+                trial = call("submit",vault=v,signal_code=CODE,construction=CONSTRUCTION,
+                             hypothesis="Dispersion raises excess returns.",regime_prediction="dispersion:high>low")
+                report = call("get_feedback",trial_id=trial["trial_id"])
+                if v=="V1":
+                    assert ("size_rank" in report["metrics"]) == (cls==TrendMainboard)
+                elif v=="V2":
+                    assert report=={"threshold":"pass"}
+            assert call("budget_status")["C5"]==2
+        finally:
+            process.stdin.close()
+    assert len(oracle.seal_finalists(cid))==1 and len(oracle.unseal_v3(cid))==2
+    trials = oracle.ledger.audit(cid)["trials"]
+    assert len(trials)==5 and all(t["status"]=="done" for t in trials)
+    oracle.ledger.store.close()
+
+
+def test_stock_supplement_seam(tmp_path,monkeypatch):
+    import quant_research_blind_oracle.adapters.trend_mainboard as stock
+    def pack(name,days):
+        path=tmp_path/name
+        with ZipFile(path,"w") as z:
+            symbols=["600000.SH","300001.SZ","301001.SZ","688001.SH","689001.SH"]
+            z.writestr("directory.json",json.dumps([dict(entity_id=s,ticker=s,identity_state="reconciled",
+              board="main" if i==0 else "chinext" if i<3 else "star") for i,s in enumerate(symbols)]))
+            z.writestr("pool_width.parquet",pd.DataFrame(dict(trade_date=days)).to_parquet(index=False))
+            for d in days:
+                frame = pd.DataFrame([dict(trade_date=d,entity_id=s,listed=True,close=10,adj_factor=1,vol=10,
+                        amount=100,circ_mv=1000,suspend_state="no_event",limit_state="native",
+                        limit_evidence="native",up_limit=10 if d<"2014" else 11,down_limit=9) for s in symbols])
+                z.writestr(f"market/{d[:6]}.parquet",frame.to_parquet(index=False))
+        return path
+    orig=pack("stock.zip",["20140102","20150105","20171229"])
+    extra=pack("supplement.zip",["20091231","20100104","20131231"])
+    halts = tmp_path/"halts.json"
+    halts.write_text(json.dumps(dict(source_sha256=stock.STOCK,halt_intervals=[])))
+    digest = sha256(extra.read_bytes()).hexdigest()
+    manifest = tmp_path/"manifest.json"
+    manifest.write_text(json.dumps({"zip_object":{"sha256":digest,"byte_size":extra.stat().st_size}}))
+    paths = {stock.HALTS:halts,stock.STOCK:orig,digest:extra}
+    monkeypatch.setattr(stock,"verified",paths.__getitem__)
+    assert TrendMainboard(str(manifest)).supplement == TrendMainboard(digest).supplement == extra
+    lane=TrendMainboard(str(extra))
+    vault=VaultSpec("V3-Early","contaminated_retest")
+    cols=lane.universe("test",vault)
+    assert cols==("600000.SH",)
+    panel=lane.bars(cols,*lane.window(vault))
+    assert list(panel["price"].index)==["2009-12-31","2010-01-04","2013-12-31","2014-01-02","2015-01-05","2017-12-29"]
+    assert panel["up"].loc["2013-12-31"].all() and not panel["up"].loc["2014-01-02"].any()
+    assert TrendMainboard().window(vault)==WINDOWS["V3-Early"] and lane.window(vault)[0]=="2010-01-04"
+    with pytest.raises(OracleError):
+        lane.window(VaultSpec("V3-Early","clean_lockbox"))
+
+
+@pytest.mark.skipif(not os.getenv("BT_ARCHIVE_ROOT"), reason="live NAS archive not configured")
+@pytest.mark.parametrize("cls",[TrendETF,AERETF])
+def test_real_etf_feedback(cls):
+    class Slice(cls):
+        def window(self,vault):
+            super().window(vault)
+            return "2025-01-02","2025-04-30"
+    lane=Slice()
+    entities=tuple(sorted(AERETF().symbols(None)))
+    pool = lane.symbols(None)
+    assert len(pool)==(17 if cls==AERETF else 1878) and set(entities)<=set(pool)
+    vault = VaultSpec("V3-Recent","contaminated_retest")
+    if cls == TrendETF:
+        # Empty quote histories and unknown listing dates must survive a full-pool feature read.
+        features = lane.features("full-pool",vault,pool,b"c"*32)
+        assert features["return_rank"].shape[1] == len(pool) and np.any(~features["can_buy"].any(axis=0))
+    target=formed(lane,"etf-smoke",vault,entities,b"c"*32)
+    receipt=RustEvaluator().run("etf-smoke",target)
+    assert receipt["verified_accounts"]==9
+    data=observations(receipt,target)
+    data.update(rank_ic(target.scores.to_numpy(),data["asset_returns"],entities))
+    report=feedback(data,"dispersion:high>low",3).public()
+    assert "size_rank" not in report["metrics"] and data["turnover"].sum()>0
+    print("verified",lane.name,receipt["run_id"],receipt["artifact"])

@@ -1,43 +1,32 @@
 # Blind research oracle
 
-Start both operator commands and the stdio server from the repository root. The operator supplies a trusted zero-argument factory returning `BlindOracle(Ledger(central_store), registry, evaluator, master_key)`. M2 supplies the real lane bindings. M1 includes a disposable SQLite binding in its engineering tests.
+From the repository root, bind the operator's persistent private key file (at least 32 raw bytes), the archive root and the current checkout. The bundled factory uses the daily Rust installation's engineering MySQL namespace for campaign state. Run it under the trusted operator identity. Give the fresh Proposer only the stdio transport and its four tools. Keep the factory, root CLI, repository, environment, seed store and service credentials outside the Proposer's workspace.
 
 ```powershell
 $env:PYTHONPATH = (Resolve-Path src).Path
-$binding = 'deployment_bindings:make_oracle'
+$env:BLIND_ORACLE_KEY_FILE = 'D:/private/blind-oracle.key'
+$env:BT_ARCHIVE_ROOT = '\\FNOS\quant\backtesting_archive'
+$binding = 'ops.blind_oracle.cli:make_oracle'
 $campaign = 'blind-01'
 python -m ops.blind_oracle.cli --factory $binding --campaign $campaign init-campaign frozen.json
 python -m ops.blind_oracle.mcp_server --factory $binding --campaign $campaign
 ```
 
-The example factory name is a deployment placeholder. Give the fresh Proposer only the server’s stdio transport and four advertised tools. Launch the server under the trusted operator identity. Keep the factory, root CLI, repository, environment, seed store and service credentials outside the Proposer’s workspace. The factory reads the same private key of at least 32 bytes on restart. Campaign-specific entity order, half-split, session offset and noise use separate keyed derivations. A key mismatch stops evaluation.
-
 ## Frozen campaign
 
-The UTF-8 JSON object for `init-campaign` has these fields.
+For the bundled factory, the operator supplies the following campaign inputs. Set the C5 baseline from the lane's ledger and the V2 threshold in net Sharpe units before opening admissions.
 
 ```json
-{
-  "adapter": "trend_mainboard",
-  "tags": {"asset_class": "equity", "market": "cn_a_main", "universe_type": "cross_sectional"},
-  "features": ["return_rank"],
-  "menu": {"top_k": [10], "volatility_target": [0.1], "rebalance_step": [5], "weight_cap": [0.1], "mode": ["long_only"]},
-  "vaults": [
-    {"name": "V0", "exposure_status": "synthetic"},
-    {"name": "V1", "exposure_status": "exploration"},
-    {"name": "V2", "exposure_status": "exploration"},
-    {"name": "V3-Early", "view": "audited-clean-portion", "exposure_status": "clean_lockbox"},
-    {"name": "V3-Early", "view": "exposed-portion", "exposure_status": "contaminated_retest"},
-    {"name": "V3-Recent", "exposure_status": "contaminated_retest"}
-  ],
-  "budgets": {"V1": 40, "V2": 8},
-  "asset_split": true, "finalist_limit": 3, "threshold": 0.5, "noise_scale": 0.1, "c5_baseline": 0
-}
+{"adapter":"trend_mainboard","budgets":{"V1":40,"V2":8},"finalist_limit":3,"threshold":0.5,"noise_scale":0.1,"c5_baseline":0}
 ```
 
-Set each exposure label from the central audit, the baseline from the lane’s existing C5 count, and the threshold in net Sharpe units. The example views need corresponding frozen slices in the adapter. Freeze the lane binding, verified input versions, costs and stress scenarios before opening admissions. Only certified fundamental ranks may enter an eligible lane; record its announcement-level first-version reference in `pit_evidence`. V0 supplies synthetic data. V1 and V2 share the V1 universe and use complementary keyed halves when splitting is enabled.
+The factory binds the feature names, market tags, construction menu and vault labels. Choose `trend_mainboard`, `trend_etf` or `aer_etf`. Stocks use disjoint keyed halves. ETFs default to the full pool and accept `"asset_split":true`. All real windows are contaminated retests. V0 uses synthetic data. V3-Early starts in 2015 with the original packets. For stocks, `BLIND_ORACLE_SUPPLEMENT_REF` attaches the pre-2014 stock packet and extends the window to 2010. Supply a CAS digest, a zip path, or the [M0b freeze manifest](../../reports/blind-oracle-m0b-freeze-20261210/manifest.json) carrying the verified `zip_object` reference. The current service treats a documented historical first-session IPO exemption as unavailable for execution because it has no corresponding auction rule. Retain the same input and key across operator and MCP launches.
+
+At formation close, eligible scores rank in descending order. Ties crossing the seat boundary stay in cash. Each selected seat receives up to 1/k, scaled down using its trailing 20-session volatility and the annual volatility target, then capped. The engineering benchmark ranks the same universe by traded amount and the neighbor adds one seat. Stocks and trend ETFs start each account with CNY 100,000, AER with CNY 50,000. The evaluator submits normal, cost and delay accounts for all three roles and verifies their tables. Its V3 p-value tests positive mean daily excess over that engineering benchmark with a one-sided paired t-test. The benchmark and this test are specific to the engineering comparison.
 
 ## Signals and feedback
+
+Stock size exposure is the held-weighted cross-sectional rank of PIT float capitalization (`circ_mv`). A held stock with no current quote uses its last observed rank. The ETF packet has no historical fund-size or shares-outstanding series, so its reports omit `size_rank`.
 
 Submit one deterministic function, for example `def f(X): return fillna(X["return_rank"], 0)`, a complete menu choice, a falsifiable hypothesis, and one advertised regime prediction. Set `vault` to V0, V1 or V2. Signals can assign local arrays, use arithmetic and comparisons, or call `shift`, `rolling_mean`, `mean`, `std`, `abs`, `minimum`, `maximum`, `where` and `fillna`. `X["t"]` is the anonymous session coordinate. A shift pads with zero. A trailing mean needs a full window. Submit finite scores with one entry per session and anonymous column. The worker interprets this grammar in an environment stripped of credentials with a 2 GiB memory limit and 30-second wall limit.
 
@@ -55,4 +44,4 @@ Run the following subcommands with the same factory and campaign arguments as ab
 - `break-glass "reason"` records each disclosure in the campaign contamination history.
 - `audit-export` writes the private campaign and trial records to stdout, including the exposure labels, receipts, contamination history and Holm results. Keep this output with the auditor.
 
-Run `python -m pytest tests/engineering/blind_oracle -v` for the isolated engineering suite. The tests create all account observations and campaign storage locally under pytest.
+Run `python -m pytest tests/engineering/blind_oracle -v` for the isolated engineering suite. With BT_ARCHIVE_ROOT configured, the suite also submits representative accounts to the engineering service and verifies the NAS books. With that variable unset, it runs the isolated fixtures.
