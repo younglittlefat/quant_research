@@ -25,6 +25,36 @@ For the bundled factory, the operator supplies the following campaign inputs. Se
 
 An optional `menu` object freezes campaign-specific construction choices. Set `finalist_rank_by` to `excess_cagr_band` to rank on the V1 lower band edge, then excess Sharpe. Existing campaigns default to Sharpe.
 
+New cash-timing campaigns opt in with `"construction_version":"cash_gate_v1"`,
+`"base_policy":"broad_liquid_20"` and `menu.cash_gate:["off","positive_score"]`.
+The positive-score option requires long-only mode. It removes missing, zero and
+negative scores **before** ranking; ties, volatility scaling and caps retain their
+existing rules. Each surviving seat still uses the declared `top_k` denominator;
+unfilled weight stays cash. The neighbor uses the same gate with `top_k+1`. Base
+has its own fixed formation clock and liquidity selection, with 15 main-board
+seats (or fewer if the universe is smaller), independent order slots, and 50 ETF
+seats. It never uses the gate. Empty scheduled targets are liquidation instructions
+for the existing next-open execution contract; trading restrictions can retain
+positions. Off-schedule holdings carry. ETF `top_k=1, weight_cap=1.0` already fit
+the existing menu validator.
+
+Omitting the opt-in leaves the original menu and frozen campaign untouched.
+Within an opt-in menu, omitted `cash_gate` means off if off is an offered choice;
+explicit off canonicalizes to the original five-field submission identity,
+including V2 noise and within-wave duplicate detection. Old off feedback is
+unchanged. For positive-score submissions only, undefined rank IC and monotonicity
+observations use zero, and resamples with no held seats use holding-age minimum 1.
+These are missing-data encodings, not measured zero IC or an actual one-day holding.
+Exactly zero-return V2 accounts fail the threshold; constant nonzero or malformed
+returns retain strict rejection. No new public metric or validity-count field is
+introduced. V1 target gross, actual held gross and actual cash/NAV are saved as
+daily `private_exposure` in the private audit ledger, never in MCP feedback.
+
+The R106 classification audit did **not** admit a non-money/non-pure-bond ETF pool:
+the frozen directory and available fund snapshot lack historical classification
+availability evidence. Do not label the existing full pool as that offensive pool.
+See the [stage1 evidence and launch boundaries](../../reports/blind-oracle-r106-20261211/stage1/README.md).
+
 The factory binds the feature names, market tags, construction menu and vault labels. Choose `trend_mainboard`, `trend_etf` or `aer_etf`. Stocks use disjoint keyed halves. ETFs default to the full pool and accept `"asset_split":true`. All real windows are contaminated retests. V0 uses synthetic data. V3-Early starts in 2015 with the original packets. For stocks, `BLIND_ORACLE_SUPPLEMENT_REF` attaches the pre-2014 stock packet and extends the window to 2010. Supply a CAS digest, a zip path, or the [M0b freeze manifest](../../reports/blind-oracle-m0b-freeze-20261210/manifest.json) carrying the verified `zip_object` reference. The current service treats a documented historical first-session IPO exemption as unavailable for execution because it has no corresponding auction rule. Retain the same input and key across operator and MCP launches.
 
 The 2009-2013 supplement binds the M0c halt intervals, 13 supplemental SSE nominal values, and M0d corporate-action adjudications (23 source keys / 35 rows) to their source digest in the signal and order readers. At the 2013/2014 seam, overlapping bridge decisions deduplicate by `event_id`: original ordinary shareholders of 000751.SZ receive zero new shares and the 600074.SH event emits one exposure block. [Frozen order inputs and bridge decisions](stock_orders.py)

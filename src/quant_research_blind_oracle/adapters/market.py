@@ -1,5 +1,5 @@
 """Shared close-time construction for the three cash-account adapters."""
-from dataclasses import asdict, dataclass, fields
+from dataclasses import dataclass
 from functools import lru_cache
 from hashlib import sha256
 import os
@@ -132,7 +132,7 @@ class MarketAdapter:
             asset_split = self.tags["asset_class"] == "equity"
         require(type(asset_split) is bool and (asset_split or self.tags["asset_class"]=="etf"), "ASSET_SPLIT_REQUIRED")
         choices = ConstructionMenu() if menu is None else ConstructionMenu(**menu)
-        return dict(adapter=self.name, tags=self.tags, features=list(FIELDS), menu=asdict(choices),
+        return dict(adapter=self.name, tags=self.tags, features=list(FIELDS), menu=choices.record(),
                     vaults=[dict(name=v, view=self.early_view if v=="V3-Early" else "",
                                  exposure_status="synthetic" if v=="V0" else "contaminated_retest")
                             for v in VAULTS], asset_split=asset_split, **campaign)
@@ -238,9 +238,14 @@ class MarketAdapter:
 
     def target_weights(self, campaign, vault, entities, scores, construction, *, base_policy="coupled"):
         # submit() checks membership in the frozen campaign menu before reserving a trial.
-        require(set(construction) == {f.name for f in fields(ConstructionMenu)}, "INVALID_CONSTRUCTION")
+        required = set(ConstructionMenu().record())
+        require(set(construction) in (required, required | {"cash_gate"}), "INVALID_CONSTRUCTION")
         require(base_policy in ("coupled", "broad_liquid_20"), "INVALID_BASE_POLICY")
         ConstructionMenu(**{k: (v,) for k, v in construction.items()})
+        gate = construction.get("cash_gate", "off") == "positive_score"
+        require(not gate or base_policy == "broad_liquid_20", "INVALID_BASE_POLICY")
+        if construction.get("cash_gate") == "off":
+            construction = {k: v for k, v in construction.items() if k != "cash_gate"}
         returns, full_vol, size = self._session.last
         features = self._session.raw
         require(vault.name != "V0" and self._session.key[:3] == (campaign, vault, entities)
@@ -262,7 +267,8 @@ class MarketAdapter:
                 grid[weights.index[i]][entities[j]] = float(w)
             return grid
         liquid = pd.DataFrame(features["turnover_rank"], index=scores.index, columns=entities)
-        ranked = ranks(scores)
+        # Filter before ranking; retain the original seat denominator and tie rule.
+        ranked = ranks(scores, mask=valid & scores.iloc[formation].gt(0).to_numpy()) if gate else ranks(scores)
         if base_policy == "broad_liquid_20":
             # Fixed low-turnover broad liquidity reference, invariant to candidate step/top_k/cap.
             # Main-board 100-share lots on 100,000 CNY capital need >=6% weight (~15 names) so

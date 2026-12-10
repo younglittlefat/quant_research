@@ -132,13 +132,16 @@ def active_sharpe(active):
     return 0. if active[0] == 0 else np.nan
 
 
-def threshold_report(net, threshold, noise_scale, rng):
+def threshold_report(net, threshold, noise_scale, rng, *, cash_gate=False):
     require(np.isfinite(threshold) and np.isfinite(noise_scale) and noise_scale > 0, "INVALID_THRESHOLD")
-    passed = sharpe(np.asarray(net, dtype=float)) >= threshold + rng.laplace(scale=noise_scale)
+    net = np.asarray(net, dtype=float)
+    if cash_gate and net.ndim == 1 and len(net) >= 2 and (net == 0).all():
+        return public_report({"threshold": "fail"})
+    passed = sharpe(net) >= threshold + rng.laplace(scale=noise_scale)
     return public_report({"threshold": "pass" if passed else "fail"})
 
 
-def feedback(data, prediction, seed, *, value_certified=False):
+def feedback(data, prediction, seed, *, value_certified=False, cash_gate=False):
     """Daily verified inputs share the session axis. Holding ages may have multiple seats per day."""
     require(prediction in PREDICTIONS, "INVALID_PREDICTION")
     diagnostics = tuple(k for k in DIAGNOSTICS if (k != "value_rank" or value_certified)
@@ -154,6 +157,11 @@ def feedback(data, prediction, seed, *, value_certified=False):
             require(np.isfinite(v).all() and np.all(v > -1), "INVALID_RETURN")
         if k in REGIMES:
             require(np.all((v >= 0) & (v <= 1)), "INVALID_PIT_PERCENTILE")
+    if cash_gate:
+        # Only score diagnostics can be undefined for constant/one-seat scores.
+        # Preserve missing-value reduction otherwise; never mask malformed returns.
+        for k in (*IC, "monotonicity"):
+            a[k] = np.where(np.isnan(a[k]), 0., a[k])
     buckets = {r: np.minimum((a[r]*3).astype(int), 2) for r in REGIMES}
     excess = a["net"] - a["base"]
     ages = a["holding_age"]
@@ -204,6 +212,9 @@ def feedback(data, prediction, seed, *, value_certified=False):
                             (lengths <= 5, (lengths > 5) & (lengths <= 20), lengths > 20)):
             out[k] = np.bincount(rows[valid], weights=lengths[valid], minlength=len(ix))/n
         ages = a["holding_age"][ix].reshape(len(ix), -1)
+        if cash_gate:
+            ages = ages.copy()
+            ages[np.isnan(ages).all(axis=1), 0] = 1.
         for q, values in zip((25, 50, 75), np.nanpercentile(ages, [25, 50, 75], axis=1)):
             out[f"holding_p{q}"] = values
         return out

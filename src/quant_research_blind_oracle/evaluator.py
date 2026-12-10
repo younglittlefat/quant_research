@@ -100,7 +100,11 @@ def observations(receipt, target, *, vault=None):
         halt = orders.status.eq("suspended")
         bought = orders.fill_quantity.clip(lower=0).groupby([orders.trade_date,orders.ts_code]).cumsum()
         wanted = -orders.requested_quantity
-        retained = (wanted > (orders.old_quantity-bought).clip(lower=0)) & (bought>0) & (-orders.fill_quantity < wanted)
+        # The stock service's typed empty order table omits optional old_quantity.
+        if orders.empty and target.construction.get("cash_gate") == "positive_score":
+            retained = pd.Series(False, index=orders.index, dtype=bool)
+        else:
+            retained = (wanted > (orders.old_quantity-bought).clip(lower=0)) & (bought>0) & (-orders.fill_quantity < wanted)
     else:
         ledger = table("candidate","normal","daily_account").set_index("trade_date").loc[dates]
         prior = ledger.reported_nav.shift(1,fill_value=100000.)
@@ -133,6 +137,13 @@ def observations(receipt, target, *, vault=None):
                 top5_weight=np.sort(np.partition(values, -min(5,len(entities)), axis=1)[:,-5:], axis=1).sum(axis=1),
                 asset_returns=target.returns, p_value=float(p),
                 receipt=result["receipt"])
+    if target.construction.get("cash_gate") == "positive_score":
+        # Auditor-only daily series; never part of feedback's metric allowlist.
+        cash_fraction = equity.cash_cny / equity.nav_cny if aer or stock else ledger.cash_after / ledger.reported_nav
+        target_gross = pd.Series({d: sum(w.values()) for d, w in target.grid.items()}).reindex(dates).ffill().fillna(0.)
+        data["private_exposure"] = dict(
+            dates=list(dates), target_gross=target_gross.tolist(),
+            actual_gross=pos.sum(axis=1).tolist(), cash_fraction=cash_fraction.tolist())
     for r in REGIMES:
         data[r] = target.features[r+"_percentile"][:,0]
     for name, ranks in (("volatility_rank",target.features["volatility_rank"]),("momentum_rank",target.features["return_rank"])):

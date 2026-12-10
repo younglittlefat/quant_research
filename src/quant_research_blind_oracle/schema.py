@@ -78,13 +78,18 @@ class ConstructionMenu:
     rebalance_step: tuple = (1, 5, 20)
     weight_cap: tuple = (0.1, 0.2)
     mode: tuple = ("long_only",)
+    cash_gate: tuple | None = None
 
     def __post_init__(self):
         for name, values in asdict(self).items():
+            if name == "cash_gate" and values is None:
+                continue
             values = tuple(values)
             require(values, "INVALID_MENU")
             for v in values:
-                if name == "mode":
+                if name == "cash_gate":
+                    ok = type(v) is str and v in ("off", "positive_score")
+                elif name == "mode":
                     ok = v in ("long_only", "long_short")
                 elif name in ("top_k", "rebalance_step"):
                     ok = type(v) is int and v > 0
@@ -92,9 +97,18 @@ class ConstructionMenu:
                     ok = type(v) in (int, float) and 0 < v <= 1
                 require(ok, "INVALID_MENU")
             object.__setattr__(self, name, values)
+        require(not self.cash_gate or "positive_score" not in self.cash_gate or
+                self.mode == ("long_only",), "INVALID_MENU")
+
+    def record(self):
+        # Absent opt-in preserves the original five-field frozen menu.
+        return {k: v for k, v in asdict(self).items() if v is not None}
 
     def validate(self, construction):
-        options = asdict(self)
+        options = self.record()
+        construction = dict(construction)
+        if self.cash_gate is not None:
+            construction.setdefault("cash_gate", "off")
         def matches(key, value, option):
             if key in ("volatility_target", "weight_cap"):
                 return type(value) in (int, float) and float(value) == float(option)
@@ -160,7 +174,10 @@ class SubmissionSpec:
         object.__setattr__(self, "construction", MappingProxyType(dict(self.construction)))
 
     def record(self):
-        return dict(signal_code=self.signal_code, construction=dict(self.construction),
+        construction = dict(self.construction)
+        if construction.get("cash_gate") == "off":
+            del construction["cash_gate"]
+        return dict(signal_code=self.signal_code, construction=construction,
                     hypothesis=self.hypothesis, regime_prediction=self.regime_prediction)
 
 

@@ -23,7 +23,8 @@ class BlindOracle:
 
     def init_campaign(self, campaign_id, *, adapter, tags, features, menu, vaults, budgets,
                       finalist_limit, threshold, noise_scale, c5_baseline, asset_split=True,
-                      pit_evidence=None, finalist_rank_by="excess_sharpe", base_policy="coupled"):
+                      pit_evidence=None, finalist_rank_by="excess_sharpe", base_policy="coupled",
+                      construction_version=None):
         self.adapters.resolve(adapter)
         fields_ok(features)
         require(finalist_rank_by in ("excess_sharpe", "excess_cagr_band"), "INVALID_FINALIST_RANK")
@@ -45,11 +46,18 @@ class BlindOracle:
         require({v["name"] for v in vaults} == set(VAULTS) and
                 len({(v["name"], v["view"]) for v in vaults}) == len(vaults) and
                 all(not v["view"] for v in vaults if not v["name"].startswith("V3")), "INVALID_VAULTS")
-        config = dict(adapter=adapter, tags=tags, features=sorted(features), menu=asdict(ConstructionMenu(**menu)),
+        choices = ConstructionMenu(**menu)
+        require((construction_version is None and choices.cash_gate is None) or
+                (construction_version == "cash_gate_v1" and choices.cash_gate is not None), "INVALID_CONSTRUCTION")
+        require(not choices.cash_gate or "positive_score" not in choices.cash_gate or
+                base_policy == "broad_liquid_20", "INVALID_BASE_POLICY")
+        config = dict(adapter=adapter, tags=tags, features=sorted(features), menu=choices.record(),
                       vaults=vaults, budgets=budgets, finalist_limit=finalist_limit, threshold=threshold,
                       finalist_rank_by=finalist_rank_by, base_policy=base_policy,
                       noise_scale=noise_scale, c5_baseline=c5_baseline, asset_split=asset_split,
                       pit_evidence=pit_evidence, key_id=keyed(self.key, "identity", campaign_id).hex())
+        if construction_version is not None:
+            config["construction_version"] = construction_version
         self.ledger.initialize(campaign_id, config)
 
     def describe_schema(self, campaign_id):
@@ -106,9 +114,12 @@ class BlindOracle:
             data = self.evaluate(cid, vault, weights)
         require(isinstance(data.get("receipt"), str) and data["receipt"].strip(), "VERIFIED_RECEIPT_REQUIRED")
         result = {"receipt": data["receipt"]}
+        cash_gate = spec.construction.get("cash_gate") == "positive_score"
+        if cash_gate and "private_exposure" in data:
+            result["private_exposure"] = data["private_exposure"]
         if vault.name == "V2":
             report = threshold_report(data["net"], c["threshold"], c["noise_scale"],
-                                      np.random.default_rng(number("threshold")))
+                                      np.random.default_rng(number("threshold")), cash_gate=cash_gate)
         elif vault.name.startswith("V3"):
             p = data.get("p_value")
             require(type(p) in (float, int) and 0 <= p <= 1, "INVALID_P_VALUE")
@@ -119,7 +130,7 @@ class BlindOracle:
                 ic = rank_ic(canonical, data["asset_returns"], entities,
                              cache=weights.cache if isinstance(weights, Targets) else None)
             report = feedback({**data, **ic}, spec.regime_prediction, number("bootstrap"),
-                              value_certified="value_rank" in c["features"])
+                              value_certified="value_rank" in c["features"], cash_gate=cash_gate)
         return dict(result, feedback=report.public())
 
     def _execute(self, cid, tid, config, vault, spec, seed):
@@ -136,8 +147,11 @@ class BlindOracle:
         require(vault in ("V0", "V1", "V2"), "VAULT_SEALED")
         c = self.ledger.state(campaign_id)["config"]
         seed = self._key(campaign_id, c)
-        spec = SubmissionSpec(signal_code, construction, hypothesis, regime_prediction)
         ConstructionMenu(**c["menu"]).validate(construction)
+        # Explicit off is the old definition, including its noise seed and order identity.
+        if construction.get("cash_gate") == "off":
+            construction = {k: v for k, v in construction.items() if k != "cash_gate"}
+        spec = SubmissionSpec(signal_code, construction, hypothesis, regime_prediction)
         v = VaultSpec(**next(v for v in c["vaults"] if v["name"] == vault))
         tid = self.ledger.reserve(campaign_id, vault, spec.record())
         self._execute(campaign_id, tid, c, v, spec, seed)
