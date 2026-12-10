@@ -619,11 +619,20 @@ def create_app(service=None, *, start=True):
     def blind_response(read, *args):
         try:
             return JSONResponse(read(*args), headers={'Cache-Control': 'no-store'})
-        except HTTPException:
+        except HTTPException as exc:
+            exc.headers = {'Cache-Control': 'no-store'}
             raise
         except Exception:
             LOG.exception('Blind research source unavailable')
-            raise HTTPException(503, '盲测研究来源暂不可用') from None
+            raise HTTPException(503, '盲测研究来源暂不可用', headers={'Cache-Control': 'no-store'}) from None
+
+    @app.get('/api/blind-research/lanes')
+    def blind_lanes():
+        return blind_response(service.blind_research.lanes)
+
+    @app.get('/api/blind-research/lanes/{lane_id}')
+    def blind_lane(lane_id: str):
+        return blind_response(service.blind_research.lanes, lane_id)
 
     @app.get('/api/blind-research/batches')
     def blind_batches():

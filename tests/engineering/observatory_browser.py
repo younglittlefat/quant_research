@@ -1,5 +1,6 @@
 """Read-only browser acceptance against the running observatory; never refreshes it."""
 import argparse
+from contextlib import contextmanager
 from datetime import datetime, timezone
 import json
 from pathlib import Path
@@ -7,6 +8,35 @@ import time
 import traceback
 
 from playwright.sync_api import sync_playwright
+
+
+@contextmanager
+def ephemeral_observatory():
+    import socket
+    from threading import Thread
+
+    import uvicorn
+    from quant_research_observatory.app import DashboardService, create_app
+    from quant_research_observatory.data import ObservatoryData
+
+    app = create_app(DashboardService(reader=ObservatoryData(), refresh_seconds=0), start=False)
+    server = uvicorn.Server(uvicorn.Config(app, log_level='warning'))
+    with socket.socket() as sock:
+        sock.bind(('127.0.0.1', 0))
+        port = sock.getsockname()[1]
+        worker = Thread(target=server.run, kwargs={'sockets': [sock]}, daemon=True)
+        worker.start()
+        try:
+            deadline = time.monotonic()+30
+            while not server.started:
+                if not worker.is_alive() or time.monotonic() > deadline:
+                    raise RuntimeError('Ephemeral Observatory startup failed')
+                time.sleep(.05)
+            print(f'Engineering browser on 127.0.0.1:{port}', flush=True)
+            yield f'http://127.0.0.1:{port}'
+        finally:
+            server.should_exit = True
+            worker.join(30)
 
 
 def verify_blind_research(base_url):
@@ -19,58 +49,74 @@ def verify_blind_research(base_url):
         page.on('console', lambda m: errors.append(m.text) if m.type == 'error' else None)
         page.on('requestfailed', lambda r: errors.append((r.url, r.failure)))
         page.on('response', lambda r: errors.append((r.url, r.status)) if r.status >= 400 else None)
+        page.set_default_timeout(60000)
         page.goto(base_url + '/#blind-research')
-        page.locator('#blind-batch').select_option('m3b-aer-mvp-01')
+        page.locator('.blind-lane').first.wait_for()
+        page.locator('button[data-font-scale=xlarge]').click()
+
+        def responsive():
+            for width, height in [(3840,2160), (1440,1000), (390,844)]:
+                page.set_viewport_size({'width':width, 'height':height})
+                assert page.evaluate("document.documentElement.dataset.fontScale === 'xlarge'")
+                assert page.evaluate('document.documentElement.scrollWidth <= innerWidth'), (page.url, width)
+            page.set_viewport_size({'width':1440, 'height':1000})
+
+        responsive()
+        assert page.locator('.blind-lane').count() >= 3
+        page.locator('.blind-lane[href$="/aer_etf"]').click()
         chart = page.locator('#blind-chart')
-        chart.locator('path[data-series="aer255_live_base"]').wait_for()
-        assert page.locator('#breadcrumb-current').inner_text() == '盲测研究'
-        assert page.locator('[data-pick]').count() == 3
-        assert page.locator('.blind-kpis .summary-item').count() == 4
-        assert 'Holm p · 1.0' in page.locator('.blind-kpis').inner_text()
-        assert '补充诊断' in page.locator('[data-candidate]').first.inner_text()
-        assert chart.locator('.blind-bars > div').count() == 12
-        assert chart.locator('input:checked').count() == 2
-        checks = chart.locator('input[type=checkbox]')
-        assert checks.count() == 6 and chart.locator('input:disabled').count() == 0
-        for box in checks.all():
+        chart.locator('.blind-source').wait_for()
+        responsive()
+        rows = page.locator('[data-candidate]')
+        groups = rows.evaluate_all('(rows) => rows.map(r => r.dataset.batch)')
+        assert groups.count('m3b-aer-mvp-01') == 3 and groups.count('r104d-aer17-offense') == 3
+        for batch_id in ('r104d-aer17-offense', 'm3b-aer-mvp-01'):
+            button = page.locator(f'[data-batch="{batch_id}"] button').first
+            with page.expect_response(lambda r: f'/batches/{batch_id}/candidates/' in r.url) as response:
+                button.focus()
+                button.press('Enter')
+            assert response.value.ok
+            chart.locator('.blind-source').wait_for()
+            assert button.get_attribute('aria-pressed') == 'true'
+        assert chart.locator('[data-group="market"] input').count() == 6
+        assert chart.locator('[data-group="live"] input').count() == 6
+        assert chart.locator('input[value="treasury_etf"]').is_checked()
+        assert chart.locator('input:disabled').count() == 0
+        for box in chart.locator('input').all():
             box.check()
             path = chart.locator(f'path[data-series="{box.input_value()}"]')
             assert path.evaluate('(p) => p.getTotalLength() > 0')
-        assert chart.locator('path[data-series]').count() == 7
+        assert chart.locator('path[data-series]').count() == 13
         assert '2020-01-02 至 2024-12-31' in chart.inner_text()
+        assert chart.locator('.blind-bars > div').count() == 12
         chart.locator('[value="sp500_etf"]').uncheck()
         assert chart.locator('path[data-series="sp500_etf"]').count() == 0
         for label in ('早段留出 (V3-Early) · 补充诊断', '近段留出 (V3-Recent)', '探索期 (V1)'):
             chart.locator('select').select_option(label=label)
             assert chart.locator('path[data-series="strategy"]').is_visible()
             assert chart.locator('input[value="aer255_live_base"]').is_enabled() == ('Early' not in label)
-        print('First-ranked V1:', page.locator('[data-candidate]').first.inner_text(), flush=True)
-        print('Year-by-year excess:', chart.locator('.blind-bars').inner_text(), flush=True)
-        for button in page.locator('[data-pick]').all()[1:]:
-            button.focus()
-            button.press('Enter')
-            chart.locator('.blind-source').wait_for()
-            assert button.get_attribute('aria-pressed') == 'true'
+        assert chart.locator('.blind-exposure').is_visible()
+        page.locator('#blind-batch').select_option('m3b-aer-mvp-01')
         page.get_by_text('迭代推理日志', exact=True).click()
-        assert page.locator('.blind-view details pre').is_visible()
-        page.locator('button[data-font-scale=xlarge]').click()
-        for width, height in [(3840,2160), (1440,1000), (390,844)]:
-            page.set_viewport_size({'width':width, 'height':height})
-            assert page.evaluate("document.documentElement.dataset.fontScale === 'xlarge'")
-            assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
-            assert chart.locator('.blind-exposure').is_visible()
-            assert chart.locator('figure').count() == 2
-        batch = dict(id='fixture', phase='sealed', counts={'V1':0,'V2':0,'V3':0}, budgets={'V1':5,'V2':2},
-                     c5=1, feature_count=3, asset_class='etf', contamination_count=0, promotion_status='探索/锁定中')
-        page.route('**/api/blind-research/batches', lambda r: r.fulfill(json={'batches':[batch]}))
-        page.route('**/api/blind-research/batches/fixture', lambda r: r.fulfill(json={**batch, 'trials':[], 'shortlisted':[]}))
-        page.reload()
-        page.get_by_text('已锁定', exact=True).wait_for()
+        assert page.locator('#blind-records pre').is_visible()
+        page.locator('.blind-tabs a[href$="/trend_etf"]').click()
+        page.locator('[data-batch="r104c-etf1878-rot"]').first.wait_for()
+        chart.locator('path[data-series="live_t43_opening"]').wait_for()
+        assert chart.locator('input[value="pool_equal_weight"]').is_disabled()
+        responsive()
+        page.locator('.blind-tabs a[href$="/trend_mainboard"]').click()
+        for batch_id in ('r104a-main-mom','r104b-main-rev'):
+            page.locator('#blind-batch').select_option(batch_id)
+            page.locator('#blind-records h3', has_text=batch_id).wait_for()
+            assert '验真后' in page.locator('#blind-records').inner_text()
+            assert page.locator('#blind-records pre, #blind-records code').count() == 0
         assert chart.locator('svg,input,select').count() == 0 and '验真后' in chart.inner_text()
+        responsive()
         page.wait_for_load_state('networkidle')
         assert not errors, errors
-        print('PASS: six benchmark paths, overlap, windows, candidate keyboard selection, log, '
-              '4K/desktop/mobile layout; zero console, page, request or HTTP errors.')
+        print('PASS: lane cards, six cross-batch AER rows, both benchmark groups, 13 SVG paths, '
+              'paired intervals, windows, keyboard selection, iteration log, ETF and locked stock lanes, '
+              '4K/desktop/mobile xlarge; zero console, page, request or HTTP errors.')
         browser.close()
 
 
@@ -352,14 +398,18 @@ def run(base_url, output, annual=False):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
-    parser.add_argument('--url',default='http://127.0.0.1:8788')
+    parser.add_argument('--url')
     parser.add_argument('--output',type=Path)
     parser.add_argument('--blind', action='store_true', help='Verify the blind batch, archived curves and responsive layout')
     parser.add_argument('--annual',action='store_true',help='Request one real annual lane/window; never refresh')
     args=parser.parse_args()
     if args.blind:
-        verify_blind_research(args.url.rstrip('/'))
+        if args.url:
+            verify_blind_research(args.url.rstrip('/'))
+        else:
+            with ephemeral_observatory() as url:
+                verify_blind_research(url)
         raise SystemExit(0)
     if not args.output:
         parser.error('--output is required for the overview and lane checks')
-    raise SystemExit(0 if run(args.url.rstrip('/'),args.output,args.annual) else 1)
+    raise SystemExit(0 if run((args.url or 'http://127.0.0.1:8788').rstrip('/'),args.output,args.annual) else 1)

@@ -1618,13 +1618,17 @@ async function route(preferredBatch) {
     state.windowFilter = 'all';
     state.cohort = 'continuous';
   }
-  state.view = location.hash === '#blind-research' ? 'blind' : isLiveDaily ? 'live_daily' : nextLane ? 'lane' : 'overview';
+  const blindRoute = location.hash.match(/^#blind-research(?:\/lane\/([^/]+))?$/);
+  state.view = blindRoute ? 'blind' : isLiveDaily ? 'live_daily' : nextLane ? 'lane' : 'overview';
   state.laneId = nextLane;
   if (dialog.open) dialog.close();
   renderNavigation();
   if (state.view === 'blind') {
+    let blindLane;
+    try { blindLane = blindRoute[1] && decodeURIComponent(blindRoute[1]); }
+    catch { renderError(page, '研究方向地址无效'); return; }
     await showBlindResearch({ page, api, esc, pct, signedPct, decimal, navChart, bindInteractiveChart,
-      loading, renderError, preferredBatch, active: () => version === state.routeVersion });
+      loading, renderError, preferredBatch, laneId: blindLane, active: () => version === state.routeVersion });
     return;
   }
   if (state.view === 'overview') {

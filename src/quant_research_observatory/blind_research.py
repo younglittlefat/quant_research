@@ -11,12 +11,31 @@ from fastapi import HTTPException
 from quant_research.core.evaluation import metrics
 from quant_research_backtest_service.daily import daily_release
 from quant_research_blind_oracle.feedback import public_report
-from .blind_benchmarks import LABELS, market_series, verified_frame
+from .blind_benchmarks import GROUPS, LABELS, market_series, verified_frame
 
 
 LOG = logging.getLogger(__name__)
 MVP = 'm3b-aer-mvp-01'
 HEX = re.compile('[a-f0-9]{64}')
+
+
+LANES = {
+    'aer_etf': ('自适应 ETF 轮动（17 全球核心）', '17 只全球核心 ETF', 'adaptive_etf_rotation',
+                ['aer255_live_base', 'live_aer228_gold_bond', 'live_aer_top1']),
+    'trend_etf': ('趋势跟随（全市场 ETF）', '全市场 ETF', 'trend_following', ['live_t43_opening']),
+    'trend_mainboard': ('趋势跟随（A 股主板股票）', 'A 股主板股票', 'trend_following', ['live_t43_opening']),
+}
+
+
+def lane_info(adapter, asset):
+    name, pool, live_lane, defaults = LANES.get(adapter, (adapter, asset, None, []))
+    return dict(id=adapter, name=name, pool_label=pool, asset_class=asset, live_lane_id=live_lane,
+                default_benchmarks=['liquidity_base', *defaults, 'csi300_etf', 'treasury_etf'])
+
+
+def verified_v1(candidate):
+    return next((w['metrics'] for w in candidate['windows'] if w['vault'] == 'V1' and
+                 w['status'] == 'done' and 'metrics' in w), {})
 
 
 def governance(batch_id, state):
@@ -59,7 +78,7 @@ def read_account(root, run, account):
 
     def table(name):
         path = computation + '/' + name + '.parquet'
-        ref, = [r for r in account['evidence'] if r['path'] == path]
+        ref, = [r for r in account['evidence'] if r['path'] in (path, 'accounts/' + path)]
         digest = ref['sha256']
         if not HEX.fullmatch(digest):
             raise ValueError('账表摘要无效')
@@ -67,7 +86,7 @@ def read_account(root, run, account):
         try:
             return verified_frame(cas, digest, ref['bytes'])
         except FileNotFoundError:
-            return verified_frame(root / 'runs/engineering' / run / 'audited' / path, digest, ref['bytes'])
+            return verified_frame(root / 'runs/engineering' / run / 'audited' / ref['path'], digest, ref['bytes'])
 
     equity = table('daily_equity')
     if 'cash_cny' in equity:
@@ -116,7 +135,7 @@ class BlindResearch:
     def _snapshot(self, batch_id, *, curves=False):
         prefix, _ = self.installation
         with self.store.connection() as con, con.cursor() as cur:
-            cur.execute('SET TRANSACTION READ ONLY')
+            cur.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY')
             cur.execute('START TRANSACTION WITH CONSISTENT SNAPSHOT')
             cur.execute(f'SELECT body FROM {prefix}blind_campaign WHERE cid=%s', (batch_id,))
             found = cur.fetchone()
@@ -197,10 +216,18 @@ class BlindResearch:
         detail['shortlisted'] = []
         if not unsealed:
             return detail
+        detail['shortlisted'] = self._shortlist(batch, state, rows)
+        detail['proposer_log'] = self._report_file(batch, 'proposer-log.md')
+        return detail
+
+    def _shortlist(self, batch, state, rows):
+        if state['phase'] != 'unsealed':
+            return []
+        result = []
         indexed = {r['id']: r for r in rows}
         for tid in state['finalists']:
             candidate = indexed[tid]
-            windows = self._windows(batch, candidate, rows, detail['holm'])
+            windows = self._windows(batch, candidate, rows, state.get('holm', {}))
             for window in windows:
                 if not window['receipt']:
                     continue
@@ -211,10 +238,57 @@ class BlindResearch:
                                   cash_ratio=1. - exposure, base_metrics=metrics(base.daily_return) if base is not None else None)
                 except (OSError, ValueError, KeyError):
                     window['error'] = '账户账表暂不可核验'
-            detail['shortlisted'].append(dict(id=tid, definition=candidate['definition'], spec=candidate['spec'],
-                                               windows=windows))
-        detail['proposer_log'] = self._report_file(batch, 'proposer-log.md')
-        return detail
+            result.append(dict(id=tid, definition=candidate['definition'], spec=candidate['spec'], windows=windows))
+        return result
+
+    def lanes(self, lane_id=None):
+        prefix, _ = self.installation
+        grouped = {}
+        with self.store.connection() as con, con.cursor() as cur:
+            cur.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY')
+            cur.execute('START TRANSACTION WITH CONSISTENT SNAPSHOT')
+            cur.execute(f'SELECT cid,body FROM {prefix}blind_campaign ORDER BY cid')
+            for batch, raw in cur.fetchall():
+                state = json.loads(raw)
+                adapter = state['config']['adapter']
+                if lane_id is not None and lane_id != adapter:
+                    continue
+                rows = []
+                if state['phase'] == 'unsealed':
+                    cur.execute(f'SELECT body FROM {prefix}blind_trial WHERE cid=%s ORDER BY id', (batch,))
+                    rows = [json.loads(r[0]) for r in cur.fetchall()]
+                grouped.setdefault(adapter, []).append((batch, state, rows))
+
+        lanes = []
+        for adapter, records in sorted(grouped.items()):
+            batches, leaders = [], []
+            for batch, state, rows in records:
+                summary = governance(batch, state)
+                batches.append({k: summary[k] for k in ('id', 'phase', 'counts', 'contamination_count', 'promotion_status')})
+                leaders.extend(dict(r, batch_id=batch, batch_phase='unsealed', rank_in_batch=i)
+                               for i, r in enumerate(self._shortlist(batch, state, rows), 1))
+            def rank(r):
+                stats = verified_v1(r)
+                return tuple(-stats[k] if stats.get(k) is not None else float('inf') for k in ('annual_return', 'sharpe'))
+            leaders.sort(key=rank)
+            best = None
+            if leaders and verified_v1(leaders[0]):
+                first = leaders[0]
+                best = dict(batch_id=first['batch_id'], id=first['id'], v1=verified_v1(first),
+                            v3=[{'vault': w['vault'], 'view': w.get('view'), 'diagnostic': w['diagnostic'],
+                                 'metrics': w['metrics']} for w in first['windows']
+                                if w['vault'].startswith('V3') and 'metrics' in w])
+            lane = lane_info(adapter, records[0][1]['config']['tags']['asset_class'])
+            lane.update(batch_count=len(batches), unsealed_count=sum(b['phase']=='unsealed' for b in batches),
+                        open_count=sum(b['phase']=='open' for b in batches), sealed_count=sum(b['phase']=='sealed' for b in batches),
+                        shortlisted_count=len(leaders), contamination_count=sum(b['contamination_count'] for b in batches),
+                        batches=batches, best_verified=best)
+            if lane_id is not None:
+                return dict(lane, leaderboard=leaders)
+            lanes.append(lane)
+        if lane_id is not None:
+            raise HTTPException(404, '研究方向不存在')
+        return {'lanes': lanes}
 
     def curves(self, batch, tid):
         state, rows = self._snapshot(batch, curves=True)
@@ -241,4 +315,6 @@ class BlindResearch:
             except (OSError, ValueError, KeyError):
                 LOG.warning('Blind account readback unavailable for %s', window['id'], exc_info=True)
                 window['error'] = '账户账表暂不可核验'
-        return dict(locked=False, trial_id=tid, benchmarks=LABELS, windows=windows)
+        info = lane_info(state['config']['adapter'], state['config']['tags']['asset_class'])
+        return dict(locked=False, trial_id=tid, benchmarks=LABELS, benchmark_groups=GROUPS,
+                    default_benchmarks=info['default_benchmarks'], windows=windows)

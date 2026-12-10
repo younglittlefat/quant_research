@@ -14,7 +14,7 @@ import pytest
 
 from quant_research_observatory.app import DashboardService, create_app
 from quant_research_observatory.benchmarks import BenchmarkStore
-from quant_research_observatory.blind_benchmarks import LABELS, live_nav, overlay
+from quant_research_observatory.blind_benchmarks import GROUPS, LABELS, MANIFEST, ledger_returns, live_nav, live_series, overlay, pool_levels
 from quant_research_observatory.blind_research import MVP, governance, read_account
 from quant_research_observatory.data import ObservatoryData
 from quant_research.core.evaluation import metrics
@@ -78,6 +78,18 @@ def test_locked_routes_never_leak_private_dates_receipts_market_or_shortlist(tmp
         body = response.json()
         assert body['shortlisted'] == [] and len(body['trials']) == 18
         assert {t['vault'] for t in body['trials']} == {'V1', 'V2'}
+        store.reads.clear()
+        lanes_url = '/api/blind-research/lanes'
+        for path in [lanes_url, lanes_url+'/aer_etf']:
+            response = client.get(path)
+            assert response.status_code == 200 and response.headers['cache-control'] == 'no-store'
+            lane = response.json().get('lanes', [response.json()])[0]
+            assert (lane['shortlisted_count'], lane['best_verified']) == (0, None)
+            assert lane.get('leaderboard', []) == []
+            assert all(secret not in response.text for secret in (
+                'private-market', '2018-01-02', 'receipt', 'vaults', 'signal_code', 'private disclosure', FIRST))
+        assert not any('blind_trial' in sql for sql in store.reads)
+        assert client.get(lanes_url+'/missing').status_code == 404
         for tid in (FIRST, 'unknown-candidate'):
             store.reads.clear()
             res = client.get(f'{ROOT}/{MVP}/candidates/{tid}/curves')
@@ -180,7 +192,7 @@ def test_readback_checks_exact_cas_and_fallback_bytes(tmp_path):
 
 
 @pytest.mark.skipif(not os.getenv('BT_ARCHIVE_ROOT'), reason='requires engineering NAS')
-def test_real_m3b_receipts_and_six_benchmarks():
+def test_real_m3b_receipts_and_both_benchmark_groups():
     svc = DashboardService(reader=ObservatoryData())
     with TestClient(create_app(svc, start=False)) as client:
         assert MVP in [b['id'] for b in client.get(ROOT).json()['batches']]
@@ -194,6 +206,8 @@ def test_real_m3b_receipts_and_six_benchmarks():
         assert detail['shortlisted'][0]['id'] == FIRST
         payload = client.get(f'{ROOT}/{MVP}/candidates/{FIRST}/curves').json()
         windows = {(w['vault'], w['diagnostic']):w for w in payload['windows']}
+        assert payload['benchmark_groups'] == GROUPS
+        assert {'liquidity_base', 'treasury_etf', 'aer255_live_base'} <= set(payload['default_benchmarks'])
         initial = windows['V1', False]
         assert set(initial['series']) == {'strategy', *LABELS}
         assert initial['annual_excess'].keys() == set(map(str, range(2018,2025)))
@@ -204,6 +218,9 @@ def test_real_m3b_receipts_and_six_benchmarks():
         assert live['dates'][0] == '2020-01-02' and live['nav'][0] == strategy['nav'][i]
         recent = windows['V3-Recent', False]['series']
         assert recent['aer255_live_base']['dates'][-1] == '2026-11-17'
+        bank = recent['live_bank_income']
+        assert bank['provenance']['trial_id'] == 'blind-live-bank-recent-20261210'
+        assert bank['metrics']['sessions'] == 467 and bank['nav'][0] != 1.
         assert recent['strategy']['metrics']['total_return'] == pytest.approx(.1059, abs=.0001)
         early = windows['V3-Early', False]
         assert early['status'] == 'failed' and early['p_holm'] == 1. and 'series' not in early
@@ -238,3 +255,69 @@ def test_generic_unsealed_batch_resolves_proposer_log(tmp_path):
     br = BlindResearch(SimpleNamespace(archive_root=tmp_path), None, tmp_path)
     assert br._report_file('r104d-aer17-offense', 'proposer-log.md') == '# sample log'
     assert br._report_file('../escape', 'proposer-log.md') is None
+
+
+def test_live_entries_reject_changed_bytes_sizes_and_interior_gaps(tmp_path):
+    days = pd.date_range('2025-01-02', periods=5).strftime('%Y-%m-%d')
+    candidate = pd.Series([1., 1.05, 1.04, 1.06, 1.08], index=days)
+    def write(name, dates):
+        path = tmp_path/name
+        pd.DataFrame({'trade_date': dates, 'daily_return': [.01]*len(dates)}).to_parquet(path)
+        raw = path.read_bytes()
+        return dict(path=name, start=dates[0], end=dates[-1], sessions=len(dates),
+                    bytes=len(raw), daily_equity_sha256=sha256(raw).hexdigest(),
+                    computation_id='id', scope='engineering', source='four-lane-rust',
+                    trial_id=name, run_id='run', artifact_sha256='sha', coverage_note='test')
+    partial = write('partial', days[1:])
+    exact = write('exact', days)
+    for entries in ([exact, partial], [partial, exact]):
+        line = live_series(candidate, tmp_path, entries)
+        assert line['provenance']['trial_id'] == 'exact' and line['nav'][0] == pytest.approx(1.01)
+    assert live_series(candidate, tmp_path, [write('gap', days.delete(2))]) is None
+    assert live_series(candidate, tmp_path, [dict(exact, bytes=exact['bytes']-1)]) is None
+    path = tmp_path/'exact'
+    raw = path.read_bytes()
+    path.write_bytes(bytes([raw[0]^1]) + raw[1:])
+    assert live_series(candidate, tmp_path, [exact]) is None
+    overlap = live_series(candidate, tmp_path, [exact, partial])
+    assert overlap['candidate_metrics']['total_return'] == pytest.approx(1.08/1.05-1)
+
+
+@pytest.mark.skipif(not os.getenv('BT_ARCHIVE_ROOT'), reason='requires engineering NAS')
+def test_manifest_and_live_market_comparisons_on_both_trend_adapters():
+    from quant_research_observatory.blind_benchmarks import market_series
+    manifest = json.loads(MANIFEST.read_bytes())
+    archive = Path(os.environ['BT_ARCHIVE_ROOT'])
+    assert set(manifest['accounts']) == set(GROUPS['live']) == {
+        'aer255_live_base','live_aer_top1','live_aer228_gold_bond','live_t43_opening','live_fire_i9a3','live_bank_income'}
+    for entries in manifest['accounts'].values():
+        for entry in entries:
+            m = metrics(ledger_returns(archive, entry))
+            assert [entry['cagr'], entry['max_dd'], entry['sharpe']] == pytest.approx(
+                [m['annual_return'], m['max_drawdown'], m['sharpe']])
+    svc = DashboardService(reader=ObservatoryData())
+    days = ['2025-01-02', '2025-01-03', '2025-01-06']
+    for adapter in ('trend_etf', 'trend_mainboard'):
+        data = market_series(adapter, pd.Series([1.,1.02,1.01], index=days), archive, svc.benchmarks)
+        assert set(data) == set(LABELS) - {'pool_equal_weight', 'liquidity_base'}
+    with TestClient(create_app(svc, start=False)) as client:
+        url = '/api/blind-research/lanes'
+        catalog = {l['id']: l for l in client.get(url).json()['lanes']}
+        lane = client.get(url+'/aer_etf').json()
+        board = lane['leaderboard']
+        assert len(board) == catalog['aer_etf']['shortlisted_count']
+        assert {r['batch_id'] for r in board} >= {MVP, 'r104d-aer17-offense'}
+        returns = [next(w['metrics']['annual_return'] for w in r['windows'] if w['vault']=='V1') for r in board]
+        assert returns == sorted(returns, reverse=True)
+        assert all(r['batch_phase'] == 'unsealed' for r in board)
+        assert lane['best_verified']['v1']['annual_return'] == returns[0]
+
+
+def test_pool_marks_only_disclosed_suspensions():
+    days = pd.Index(['2020-01-02','2020-01-03','2020-01-06'])
+    prices = pd.DataFrame({'a':[10., None, 11.], 'b':[20., 22., 22.]}, index=days)
+    halts = pd.DataFrame(False, index=days, columns=prices.columns)
+    assert pool_levels(prices, halts, days).empty
+    halts.at[days[1], 'a'] = True
+    assert pool_levels(prices, halts, days).tolist() == pytest.approx([1., 1.05, 1.10])
+    assert pool_levels(prices.drop(days[1]), halts, days).empty

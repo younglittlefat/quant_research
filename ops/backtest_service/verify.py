@@ -86,6 +86,14 @@ def verified_result(root, response, args, *, live_settings=None):
         # An in-place queue migration can retire the historical NAS share name.
         # Keep the original plan/build and verify every byte at the active queue's root.
         archive_root = live_settings['archive_root']
+    # Some original signed plans predate the NAS share move. Resolve only the
+    # registered relative location; all plan, signature and object checks still run.
+    old_share = Path('//FNOS/backtesting_archive')
+    registered = Path(archive_root)
+    if registered.is_relative_to(old_share) and not registered.is_dir():
+        relocated = Path('//FNOS/quant/backtesting_archive') / registered.relative_to(old_share)
+        if relocated.is_dir():
+            archive_root = str(relocated)
     archive = CentralStore(prefix=settings["store_prefix"], archive_root=archive_root)
 
     resolved = {}

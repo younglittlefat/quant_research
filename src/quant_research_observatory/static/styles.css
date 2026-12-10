@@ -2812,6 +2812,26 @@ tbody tr.row-clean td:first-child {
 .blind-bar-track i { display: block; position: absolute; left: 50%; height: 100%; background: var(--teal); }
 .blind-bar-track i.negative { right: 50%; left: auto; background: var(--neg); }
 .blind-exposure { width: 100%; margin-top: 1rem; }
-.blind-source { overflow-wrap: anywhere; }
+.blind-source, .blind-ledger-source { overflow-wrap: anywhere; }
 @media (max-width: 1100px) { .blind-view .blind-kpis { grid-template-columns: repeat(2,minmax(0,1fr)); } }
 @media (max-width: 720px) { .blind-figures, .blind-view .blind-kpis { grid-template-columns: 1fr; } }
+
+.blind-lanes { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr)); gap: 1rem; }
+.blind-lane { display: flex; flex-direction: column; color: var(--ink); text-decoration: none; }
+.blind-lane:hover, .blind-lane:focus-visible { border-color: var(--teal); }
+.blind-lane-head, .blind-lane footer { display: flex; align-items: baseline; justify-content: space-between; gap: .65rem; }
+.blind-lane h3 { margin: 0; }
+.blind-lane-head > span { color: var(--teal-dark); }
+.blind-lane dl { display: flex; flex-wrap: wrap; gap: .75rem 2rem; margin: .5rem 0; }
+.blind-lane dt, .blind-lane footer { color: var(--muted); font-size: .85rem; }
+.blind-lane dd { margin: .25rem 0; color: var(--teal-dark); font-size: 1.35rem; font-variant-numeric: tabular-nums; }
+.blind-lane footer { border-top: 1px solid var(--line); padding-top: .75rem; margin-top: auto; }
+.blind-lane small { padding-bottom: 1rem; }
+.blind-tabs { display: flex; flex-wrap: wrap; gap: .4rem; margin: 0 0 1.25rem; }
+.blind-tabs a { padding: .45rem .85rem; border: 1px solid var(--line); border-radius: var(--radius-sm); color: var(--ink); text-decoration: none; }
+.blind-tabs a[aria-current=page] { background: var(--teal-soft); border-color: var(--teal); color: var(--teal-dark); }
+.blind-checks { min-width: 0; padding: .75rem; background: var(--surface-subtle); }
+.blind-checks legend { padding: 0 .25rem; color: var(--teal-dark); }
+.blind-checks[data-group=live] { border-inline-start: .2rem solid #ab7840; }
+.blind-checks[data-group=market] { border-inline-start: .2rem solid var(--teal); }
+.blind-checks label { display: inline-flex; align-items: center; min-height: 1.9rem; }
