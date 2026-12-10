@@ -228,3 +228,5 @@ A/B/C合计72次查询，54个V1定义、18个V2重放；各批无入围，未�
 `blind-r106b`已注销。B提案日志逐字复制、NAS归档并读回后，`C:/Users/zijunliu/.t3/worktrees/quant-research/t3-6d615562-bca6a51a82f68d64`和`t3/blind-compression-breakout-research`成功移除。当前仅D worktree保留。
 
 报告复查发现先前A/C人读正文被PowerShell管道编码损坏，账户JSON和原日志不受影响。已从原verified JSON生成UTF-8报告并重新归档，旧正文摘要保留于`review-archive-ref.json.previous`；未重算金融账户。生成器起初假定ETF Base角色名固定，随后按现有evaluator规则读取每行唯一`base`/`base-*`角色，C批真实输入验证通过；原两次失败保留于本记录。三批报告均逐项展示真实收益、费用、滑点、标的/年度贡献、C2/C9及V2，不留乱码。
+
+本里程碑已提交为`f2c464b805b91944ffefac44d1f1f2db69f08e62`。主树pre-commit门禁docs+python通过，191 passed / 24 warnings，140.26s；warnings来自既有空样本/全NaN诊断fixture。R105-D原临时目录搬离后，再在D盘恢复目录执行只读复盘，仍得到原完整摘要。8788只读API显示A/B/C均18/6/0及open，无入围批次的旧展示状态未强行改写。当前仅D路委托和worktree仍活动，本轮尚未结案。
