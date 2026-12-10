@@ -236,3 +236,19 @@ def test_real_etf_feedback(cls):
     report=feedback(data,"dispersion:high>low",3).public()
     assert "size_rank" not in report["metrics"] and data["turnover"].sum()>0
     print("verified",lane.name,receipt["run_id"],receipt["artifact"])
+
+
+@pytest.mark.skipif(not os.getenv("BT_ARCHIVE_ROOT"), reason="live NAS archive not configured")
+def test_real_aer_halted_split_continuity():
+    class SplitSlice(AERETF):
+        def window(self, vault):
+            super().window(vault)
+            return "2021-05-06", "2021-07-02"
+    lane = SplitSlice()
+    vault = VaultSpec("V1", "contaminated_retest")
+    entities = lane.symbols(vault)
+    target = formed(lane, "aer-split", vault, entities, b"d" * 32)
+    receipt = RustEvaluator().run("aer-split", target)
+    assert receipt["verified_accounts"] == 9
+    data = observations(receipt, target)
+    assert np.isfinite(data["net"]).all() and float(data["net"].abs().max()) < 0.15

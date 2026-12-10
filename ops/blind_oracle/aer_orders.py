@@ -45,7 +45,8 @@ def form_aer(inputs, store, binary, task, market, target):
     quotes, marks = [], []
     for day in days:
         tick = [projected["quotes"][day].get(s,{}) for s in codes]
-        quotes.append([{k:q.get(k) for k in ("open","close","volume","pre_close","high","low")} for q in tick])
+        quotes.append([{k: (q.get("open") if k == "pre_close" and q.get("pre_close") is None and q.get("observed_open") is None
+                            else q.get(k)) for k in ("open","close","volume","pre_close","high","low")} for q in tick])
         marks.append([dict(eligible=q.get("observed_open") is not None, valuation_open=q.get("open"),
                            valuation_close=q.get("close")) for q in tick])
     actions = [e for e in projected["corporate_actions"] if e["kind"]=="cash_dividend"]
@@ -57,10 +58,13 @@ def form_aer(inputs, store, binary, task, market, target):
     for e in splits:
         if e["symbol"] not in codes or not days[0] <= e["record_date"] < e["first_observed_post_record_open"] <= days[-1]:
             continue
+        rec_i, eff_i = days.index(e["record_date"]), days.index(e["first_observed_post_record_open"])
+        if any(projected["quotes"][days[i]].get(e["symbol"],{}).get("observed_open") is not None for i in range(rec_i+1, eff_i)):
+            raise ValueError("Tradable session between split record and post-split open")
         doc = next(d for d in e["document_refs"] if d["published"]==e["first_notice_with_parsed_ratio"])
         ratio = int(e["ratio"]) if e["rounding"]=="exact_integer" else e["ratio"]
         events.append(dict(ts_code=e["symbol"], event_id=e["symbol"]+"-"+e["record_date"],status="confirmed",
-                           record_date=e["record_date"],effective_date=e["first_observed_post_record_open"],
+                           record_date=days[eff_i-1],effective_date=days[eff_i],
                            known_date=doc["published"], source_uri=doc["url"],source_sha256=doc["sha256"],
                            ratio=ratio,rounding=rules[e["rounding"]]))
     share_basis = {e["symbol"]+"-"+e["ex_date"]:dict(ts_code=e["symbol"],record_date=e["record_date"],
