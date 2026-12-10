@@ -1,9 +1,7 @@
 """Trusted evaluation through the standard engineering client and verified account tables."""
-import json
 from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
-import subprocess
 from tempfile import TemporaryDirectory
 
 import numpy as np
@@ -13,38 +11,33 @@ from scipy.stats import ttest_1samp
 from .schema import REGIMES, require
 
 
-def client_command(*args):
-    client = Path(__file__).resolve().parents[2] / "ops/backtest_service/client.ps1"
-    out = subprocess.run(["powershell.exe","-NoProfile","-NonInteractive","-File",str(client),*map(str,args)],
-                         capture_output=True, check=True)
-    return json.loads(out.stdout.decode("utf-8-sig"))
-
-
 class RustEvaluator:
     def __init__(self, prepare=None):
         self.prepare = prepare
 
-    def run(self, campaign, targets):
+    def run(self, campaign, targets, *, vault=None):
         from ops.backtest_service.service_client import ServiceClient
         from ops.blind_oracle.stock_orders import prepare_stock
         from ops.blind_oracle.etf_orders import prepare_etf
         form = self.prepare or (prepare_stock if targets.adapter.name == "trend_mainboard" else prepare_etf)
         with ServiceClient() as client, TemporaryDirectory() as tmp:
-            spec = form(client, Path(tmp), campaign, targets)
-            job = client_command("submit-orders", "--spec", spec)
-            client.poll_until_done(job["run_id"])
-            receipt = client_command("verify", job["run_id"], job["trial_id"], job["definition_sha256"], "--tables")
-            require(receipt["run_id"] == job["run_id"] and receipt["trial_id"] == job["trial_id"]
+            options = {"vault": vault} if vault and self.prepare is None else {}
+            spec = form(client, Path(tmp), campaign, targets, **options)
+            plan = client.prepare_orders(spec)
+            job = client.submit(plan)
+            client.poll_until_done(job["run_id"], initial_delay=.05, max_delay=.2)
+            receipt = client.verify(job["run_id"], plan["trial_id"], plan["definition_sha256"], tables=True)
+            require(receipt["run_id"] == job["run_id"] and receipt["trial_id"] == plan["trial_id"]
                     and receipt["scope"] == "engineering" and receipt["build_sha256"] == client.settings["build_sha256"]
                     and receipt["formation_authenticated"] is True
                     and receipt["verified_accounts"] == len(receipt["accounts"]), "VERIFIED_RECEIPT_REQUIRED")
             return receipt
 
     def __call__(self, campaign, vault, targets):
-        return observations(self.run(campaign, targets), targets)
+        return observations(self.run(campaign, targets, vault=vault.name), targets, vault=vault.name)
 
 
-def observations(receipt, target):
+def observations(receipt, target, *, vault=None):
     dates, entities = target.returns.axes
     rows = {(r["role"],r["scenario"]):r for r in receipt["accounts"]}
     def table(role, scenario, name):
@@ -62,6 +55,15 @@ def observations(receipt, target):
 
     equity = daily("candidate","normal")
     net = equity.daily_return
+    result = dict(net=net, receipt=receipt["run_id"]+"/"+receipt["artifact"]["sha256"])
+    if vault == "V2":
+        return result
+    base_role, = {r for r,s in rows if r=="base" or r.startswith("base-")}
+    base = daily(base_role,"normal").daily_return
+    excess = net - base
+    p = ttest_1samp(excess, 0., alternative="greater").pvalue if excess.nunique() > 1 else 1.
+    if vault and vault.startswith("V3"):
+        return dict(result, p_value=float(p))
     aer = target.adapter.name == "aer_etf"
     stock = target.adapter.name == "trend_mainboard"
     positions = table("candidate","normal","holding_ledger" if aer else "positions")
@@ -92,31 +94,39 @@ def observations(receipt, target):
         halt = orders.reason.eq("known_opening_halt")
         retained = orders.reason.eq("t_plus_one_block")
     pos = positions.pivot(index="trade_date", columns="ts_code", values="weight").reindex(index=dates,columns=entities).fillna(0)
-    holding = pos.gt(0)
-    ages = holding.cumsum() - holding.cumsum().where(~holding).ffill().fillna(0)
+    values = pos.to_numpy()
+    day, asset = np.nonzero(values > 0)
+    counts = np.bincount(day, minlength=len(dates))
+    ages = np.full((len(dates), counts.max(initial=1)), np.nan)
+    if len(day):
+        sequence = np.lexsort((day, asset))
+        breaks = np.r_[True, (np.diff(asset[sequence]) != 0) | (np.diff(day[sequence]) != 1)]
+        ix = np.arange(len(day))
+        seats = ix - (counts.cumsum() - counts)[day]
+        ages[day[sequence], seats[sequence]] = ix - np.maximum.accumulate(np.where(breaks, ix, 0)) + 1
     n = orders.groupby("trade_date").size().reindex(dates,fill_value=0).clip(lower=1)
     def sum_daily(x):
         return x.groupby(orders.trade_date).sum().reindex(dates,fill_value=0)
     slippage = sum_daily(slip)/prior
-    base_role, = {r for r,s in rows if r=="base" or r.startswith("base-")}
-    base = daily(base_role,"normal").daily_return
-    excess = net - base
-    p = ttest_1samp(excess, 0., alternative="greater").pvalue if excess.nunique() > 1 else 1.
     data = dict(net=net, gross=net+fee+slippage, base=base, delayed=daily("candidate","delay").daily_return,
                 double_cost=daily("candidate","cost").daily_return, neighbor_delta=daily("neighbor","normal").daily_return-net,
                 slippage=slippage, commission_tax=fee, turnover=turnover,
                 limit_rejection=sum_daily(limit)/n, halt_fraction=sum_daily(halt)/n, t1_retention=sum_daily(retained)/n,
-                holding_age=ages.where(holding), holding_hhi=(pos**2).sum(axis=1),
+                holding_age=ages, holding_hhi=(pos**2).sum(axis=1),
                 top5_weight=np.sort(pos.to_numpy(), axis=1)[:,-5:].sum(axis=1),
                 asset_returns={s:target.returns[s].to_numpy() for s in entities}, p_value=float(p),
-                receipt=receipt["run_id"]+"/"+receipt["artifact"]["sha256"])
+                receipt=result["receipt"])
     for r in REGIMES:
         data[r] = target.features[r+"_percentile"][:,0]
     for name, ranks in (("volatility_rank",target.features["volatility_rank"]),("momentum_rank",target.features["return_rank"])):
         data[name] = (pos*ranks).sum(axis=1)
     if stock:
         require(target.size is not None, "MISSING_DIAGNOSTIC")
-        ranks = target.size.where(target.size>0).rank(axis=1,pct=True).ffill().loc[dates]
+        if "size_ranks" not in target.cache:
+            ranks = target.size.where(target.size>0).rank(axis=1,pct=True).ffill().loc[dates]
+            ranks.to_numpy(copy=False).flags.writeable = False
+            target.cache["size_ranks"] = ranks
+        ranks = target.cache["size_ranks"]
         known = ~((pos>0) & ranks.isna()).any(axis=1)
         require((ranks.notna() & (pos>0)).any().any() or not (pos>0).any().any(), "MISSING_DIAGNOSTIC")
         data["size_rank"] = (pos*ranks).sum(axis=1).where(known)
@@ -126,5 +136,10 @@ def observations(receipt, target):
     groups = np.ceil(5 * target.scores.rank(axis=1,pct=True))
     future = target.returns.shift(-1)
     means = pd.DataFrame({q:future.where(groups.eq(q)).mean(axis=1) for q in range(1,6)})
-    data["monotonicity"] = means.rank(axis=1).corrwith(pd.Series(range(1,6),index=means.columns),axis=1)
+    # Only the ordering of the five means enters the correlation. Zero is a
+    # missing-rank sentinel; use the original paired pandas operation once per ordering.
+    patterns, inverse = np.unique(means.rank(axis=1).fillna(0).to_numpy(), axis=0, return_inverse=True)
+    ranked = pd.DataFrame(patterns, columns=means.columns).replace(0, np.nan)
+    correlations = ranked.corrwith(pd.Series(range(1,6), index=means.columns), axis=1)
+    data["monotonicity"] = pd.Series(correlations.to_numpy()[inverse.ravel()], index=dates)
     return data

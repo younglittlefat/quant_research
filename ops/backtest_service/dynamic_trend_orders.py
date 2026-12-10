@@ -10,7 +10,7 @@ from quant_research_signal_runtime.dynamic_etf_execution import pack_market
 from quant_research_signal_runtime.trend_provider import declared_close_orders
 from quant_research_signal_runtime.trend_deployed import FrozenFamilyMix
 
-from .admit_research_orders import immutable, reference, source_objects
+from .admit_research_orders import archive_order_inputs, immutable, reference, source_objects
 from .form_trend_orders import standard_orders, stress_orders, trend_batch
 from .formed_research_orders import study_matrix
 
@@ -90,7 +90,8 @@ def diagnostic_references(study, protocol, strategy, peer_roles, release):
     return dict(parent_run=parent, accounts=books)
 
 
-def form_dynamic_study(study, strategy, matrix, source_file, resolve, files, target, output, binary, timer):
+def form_dynamic_study(study, strategy, matrix, source_file, resolve, files, target, output, binary, timer,
+                       *, market_packer=None, io_workers=1):
     def load(ref):
         return parse_json(resolve(ref).read_bytes())
 
@@ -165,7 +166,8 @@ def form_dynamic_study(study, strategy, matrix, source_file, resolve, files, tar
             del scopes[role]
         cash_scopes -= bases
     universe = set.union(*scopes.values())
-    raw, closes = pack_market(resolve(market['packet']), market['packet'], sessions, universe,
+    pack = market_packer or pack_market
+    raw, closes = pack(resolve(market['packet']), market['packet'], sessions, universe,
                               halts, events, decisions, payments, basis, scopes=scopes, cash_scopes=cash_scopes)
     shared_ref = dict(sha256=sha256(raw).hexdigest(), bytes=len(raw))
     packed = output / shared_ref['sha256']
@@ -253,8 +255,5 @@ def form_dynamic_study(study, strategy, matrix, source_file, resolve, files, tar
                               attribution_unavailable='Dynamic ETF universe has no frozen regime label history.')))
     files.add(proof)
     with stage(timer, 'order_input_archive'):
-        objects=[target.stage_object(path,reference(path)['sha256']) for path in files]
-        target.register_objects(objects)
-        sizes={r['sha256']:r['byte_size'] for r in objects}
-        target.resolve_many(sizes,expected_sizes=sizes)
+        archive_order_inputs(target, {p: reference(p)['sha256'] for p in files}, io_workers=io_workers)
     return {**study,'accounts':bindings}, reference(proof), sessions[-1], rows

@@ -1,6 +1,8 @@
 """Interpret a small vector-Python grammar. Submitted source never reaches eval or exec."""
 import ast
-import io
+from hashlib import sha256
+import json
+import mmap
 import operator
 import os
 import subprocess
@@ -97,13 +99,14 @@ def score(tree, tensor, shape):
 
 
 def worker():
-    request = io.BytesIO(sys.stdin.buffer.read())
-    with np.load(request, allow_pickle=False) as data:
-        code, seed, offset = str(data["source"]), int(data["seed"]), int(data["offset"])
-        features = {k: data[k].astype(float, copy=False) for k in data.files if k not in ("source", "seed", "offset")}
+    code, seed, offset, shape, fd, fingerprints = json.load(sys.stdin.buffer)
+    shape = tuple(shape)
+    if os.name == "nt":
+        import msvcrt
+        fd = msvcrt.open_osfhandle(fd, os.O_RDONLY)
+    with os.fdopen(fd, "rb") as packet:
+        mapped = mmap.mmap(packet.fileno(), 0, access=mmap.ACCESS_READ)
     rng = np.random.default_rng(seed)
-    shape = next(iter(features.values())).shape
-    features["t"] = np.broadcast_to(np.arange(offset, offset + shape[0])[:, None], shape)
 
     def audit(event, args):
         if event in {"open", "import", "os.system", "subprocess.Popen"} or event.startswith("socket."):
@@ -120,11 +123,32 @@ def worker():
             or tree.args.kwonlyargs or tree.args.posonlyargs or tree.args.vararg or tree.args.kwarg
             or tree.returns or tree.args.args[0].annotation or len(list(ast.walk(tree))) > 512):
         raise SignalFailure("SIGNAL_PermissionError:1")
+    used = {n.value for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str)}
+    keys = [*fingerprints, "t"]
+    features = {}
+    for key in fingerprints.keys() & used:
+        start, dtype, digest = fingerprints[key]
+        a = np.ndarray(shape, dtype=dtype, buffer=mapped, offset=start)
+        if sha256(a).hexdigest() != digest:
+            raise SignalFailure("SANDBOX_FAILED")
+        features[key] = a.astype(float, copy=False)
+    if "t" in used:
+        features["t"] = np.broadcast_to(np.arange(offset, offset + shape[0])[:, None], shape)
     base = score(tree, features, shape)
-    for cutoff in rng.choice(shape[0]-1, min(4, shape[0]-1), replace=False):
+    cutoffs = rng.choice(shape[0]-1, min(4, shape[0]-1), replace=False)
+    for i, cutoff in enumerate(cutoffs):
         changed = {}
-        for key, original in features.items():
-            a = original.copy()
+        for key in keys:
+            if key not in features:
+                if i == len(cutoffs)-1 and not (features.keys() - changed.keys()):
+                    break
+                # Preserve every subsequent poisoning draw at the original offset.
+                if key == "t":
+                    rng.integers(1, 100000)
+                else:
+                    rng.standard_normal((shape[0]-cutoff-1, shape[1]))
+                continue
+            a = features[key].copy()
             tail = a[cutoff+1:]
             if key == "t":
                 tail += rng.integers(1, 100000)
@@ -140,21 +164,32 @@ def worker():
 def run_signal(code, tensor, seed, timeout=30):
     from .schema import OracleError, require
     require(isinstance(code, str) and len(code) <= 8192, "INVALID_SUBMISSION")
-    request = io.BytesIO()
-    np.savez(request, source=code, seed=seed, offset=tensor.offset, **tensor.features)
+    shape = next(iter(tensor.features.values())).shape
+    packet, fingerprints = tensor._worker_input
+    fd = packet.fileno()
+    descriptors = {} if os.name == "nt" else {"pass_fds": (fd,)}
     env = {k: os.environ[k] for k in ("SystemRoot", "WINDIR") if k in os.environ}
     env["OPENBLAS_NUM_THREADS"] = env["MKL_NUM_THREADS"] = "1"
     guard = None
     with subprocess.Popen([sys.executable, "-I", "-B", os.path.abspath(__file__)], env=env,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)) as proc:
+                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), **descriptors) as proc:
         try:
             if os.name == "nt":
                 from quant_research.adapters.placement import MemoryGuard
                 guard = MemoryGuard(LIMIT)
                 guard.add(proc.pid)
                 require(guard.status == "applied", "SANDBOX_LIMIT")
-            output, _ = proc.communicate(request.getvalue(), timeout=timeout)
+                import _winapi
+                import msvcrt
+                process = _winapi.OpenProcess(_winapi.PROCESS_DUP_HANDLE, False, proc.pid)
+                try:
+                    fd = _winapi.DuplicateHandle(_winapi.GetCurrentProcess(), msvcrt.get_osfhandle(fd),
+                                                 process, _winapi.GENERIC_READ, False, 0)
+                finally:
+                    _winapi.CloseHandle(process)
+            request = json.dumps([code, int(seed), tensor.offset, shape, fd, fingerprints]).encode()
+            output, _ = proc.communicate(request, timeout=timeout)
         except subprocess.TimeoutExpired:
             raise OracleError("SANDBOX_TIMEOUT") from None
         finally:

@@ -96,6 +96,25 @@ def fixture_lane(cls):
     return lane
 
 
+def test_vault_panel_reuse_is_immutable_and_scoped():
+    lane = fixture_lane(AERETF)
+    vault = VaultSpec("V1", "contaminated_retest")
+    names = lane.symbols(vault)
+    def panel(campaign, view, entities, seed):
+        raw = lane.features(campaign, view, entities, seed)
+        return raw, lane.blind_panel(raw, entities, seed)[0]
+    raw, tensor = panel("a", vault, names, b"a")
+    again, same = panel("a", vault, names, b"a")
+    assert raw is again and tensor is same
+    with pytest.raises(ValueError):
+        raw["return_rank"].setflags(write=True)
+    for args in (("b", vault, names, b"a"), ("a", vault, names, b"b"),
+                 ("a", vault, names[:-1], b"a"), ("a", VaultSpec("V2", "contaminated_retest"), names, b"a")):
+        raw, tensor = panel("a", vault, names, b"a")
+        other, different = panel(*args)
+        assert other is not raw and different is not tensor
+
+
 def offline_factory():
     from test_sandbox_and_budget import observations as fixture_observations
     def evaluate(cid,vault,target):

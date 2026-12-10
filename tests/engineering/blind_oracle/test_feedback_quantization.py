@@ -5,6 +5,7 @@ import subprocess
 import sys
 
 import numpy as np
+import pandas as pd
 import pytest
 
 from quant_research_blind_oracle import OracleError
@@ -52,6 +53,33 @@ def test_feedback_only_quantized_aggregate_diagnostics():
     body["metrics"]["net_sharpe"][0] = .234567
     with pytest.raises(OracleError, match="^FEEDBACK_LEAK$"):
         public_report(body)
+
+
+def test_sparse_ages_preserve_bootstrap_and_draw_order():
+    data = observations()
+    ages = data["holding_age"].astype(float)
+    ages[::3, :2] = np.nan
+    ages[::7] = np.nan
+    sparse = np.full((len(ages), 1600), np.nan)
+    sparse[:, ::320] = ages
+    assert feedback(data | {"holding_age": ages}, SUBMIT["regime_prediction"], 92) == feedback(
+        data | {"holding_age": sparse}, SUBMIT["regime_prediction"], 92)
+
+
+def test_cached_ic_exact_with_ties_missing_prices_and_replaced_inputs():
+    rng = np.random.default_rng(19)
+    scores = rng.integers(0, 4, (100, 17)).astype(float)
+    daily = pd.DataFrame(rng.normal(0, .02, scores.shape))
+    cache = {}
+    for change in (np.nan, -1.0):
+        daily.iloc[::12, ::3] = change
+        observed = rank_ic(scores, daily, tuple(daily), cache=cache)
+        for h in (1, 5, 10, 20, 60):
+            wiped = daily.eq(-1)
+            growth = np.log1p(daily.mask(wiped, 0)).rolling(h).sum()
+            future = growth.mask(growth.notna() & wiped.rolling(h).max().eq(1), -np.inf).shift(-h)
+            expected = pd.DataFrame(scores).where(future.notna()).rank(axis=1).corrwith(future.rank(axis=1), axis=1)
+            np.testing.assert_array_equal(observed[f"rank_ic_{h}"], expected)
 
 
 @pytest.mark.parametrize("value", ["2025-03-04", "600000.SH", "AAPL", "N(t)", [1, 2, 3]])

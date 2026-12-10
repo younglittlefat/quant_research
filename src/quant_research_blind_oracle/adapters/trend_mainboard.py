@@ -4,13 +4,15 @@ from io import BytesIO
 import json
 from pathlib import Path
 import re
+from shutil import copyfile
+from tempfile import TemporaryDirectory
 from zipfile import ZipFile, is_zipfile
 
 import pandas as pd
 
 from quant_research_signal_runtime.dynamic_stock_round import projected_intervals
 from quant_research_signal_runtime.dynamic_stock_execution import file_reference
-from .market import MarketAdapter, verified
+from .market import MarketAdapter, verified, _verified
 from ..schema import require
 
 STOCK = "2cc6eb64fef6e5990c81ed652fcb07ada05ece163bd42aff78fcd0f6f5de1fb3"
@@ -43,8 +45,24 @@ class TrendMainboard(MarketAdapter):
         require(packet.stat().st_size == member["byte_size"], "SOURCE_DIFFERS")
         return packet
 
+    def stock_path(self):
+        source = verified(STOCK)
+        if not str(source).startswith("\\\\"):
+            return source
+        if getattr(self._session, "source_path", None) != source:
+            directory = TemporaryDirectory()
+            path = Path(directory.name) / "stock-source.zip"
+            copyfile(source, path)
+            path.chmod(0o400)
+            stat = path.stat()
+            _verified(path, STOCK, stat.st_mtime_ns, stat.st_size)
+            self._session.source_dir, self._session.source_path = directory, source
+        path = Path(self._session.source_dir.name) / "stock-source.zip"
+        stat = path.stat()
+        return _verified(path, STOCK, stat.st_mtime_ns, stat.st_size)
+
     def packets(self, early):
-        return ([self.supplement] if early and self.supplement_ref else []) + [verified(STOCK)]
+        return ([self.supplement] if early and self.supplement_ref else []) + [self.stock_path()]
 
     @property
     def early_view(self):

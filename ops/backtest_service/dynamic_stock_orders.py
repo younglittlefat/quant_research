@@ -20,7 +20,7 @@ from quant_research_signal_runtime import (
     dynamic_stock_round as signals,
 )
 
-from .admit_research_orders import immutable, store_for
+from .admit_research_orders import archive_order_inputs, immutable, store_for
 from quant_research.core.experiment import canonical_hash
 from .formed_research_orders import AXES, study_matrix
 
@@ -252,7 +252,7 @@ def form_stock_study(study, strategy, matrix, source_file, resolve, files, targe
 
 
 def form_stock_books(study, strategy, market, declared, grids, shared, dates, matrix, account_rows,
-                     source_file, files, source_hashes, target, output, binary, timer, checks):
+                     source_file, files, source_hashes, target, output, binary, timer, checks, *, io_workers=1):
     """Size the bound close targets in Rust and archive the native inputs, orders and formation."""
     roles = strategy["roles"]
     source = study["source_execution"]
@@ -344,13 +344,8 @@ def form_stock_books(study, strategy, market, declared, grids, shared, dates, ma
         ),
     )
     with stage(timer, "order_input_archive"):
-        objects = [
-            target.stage_object(path, source_hashes.get(path) or execution.file_reference(path)["sha256"])
-            for path in files
-        ]
-        target.register_objects(objects)
-        sizes = {r["sha256"]: r["byte_size"] for r in objects}
-        target.resolve_many(sizes, expected_sizes=sizes)
+        archive_order_inputs(target, {p: source_hashes.get(p) or execution.file_reference(p)["sha256"] for p in files},
+                             io_workers=io_workers)
     return dict(study, accounts=bindings), proof, dates[-1], rows
 
 

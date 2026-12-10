@@ -7,6 +7,7 @@ import numpy as np
 from quant_research.core.evaluation import holm
 
 from .anonymizer import asset_halves, blind, keyed, real_scores
+from .adapters.market import Targets
 from .feedback import feedback, public_report, rank_ic, threshold_report
 from .ledger import identity
 from .sandbox import run_signal
@@ -74,7 +75,7 @@ class BlindOracle:
         raw = adapter.features(cid, vault, entities, seed)
         fields_ok(raw)
         require(set(raw) == set(c["features"]), "FEATURE_CONTRACT")
-        tensor, order = blind(raw, entities, seed)
+        tensor, order = getattr(adapter, "blind_panel", blind)(raw, entities, seed)
         def number(domain):
             return int.from_bytes(keyed(seed, domain, identity(spec.record()))[:8], "big")
         scores = run_signal(spec.signal_code, tensor, number("canary"))
@@ -94,7 +95,8 @@ class BlindOracle:
             return dict(result, p_value=p)
         else:
             require("asset_returns" in data, "MISSING_DIAGNOSTIC")
-            ic = rank_ic(canonical, data["asset_returns"], entities)
+            ic = rank_ic(canonical, data["asset_returns"], entities,
+                         cache=weights.cache if isinstance(weights, Targets) else None)
             report = feedback({**data, **ic}, spec.regime_prediction, number("bootstrap"),
                               value_certified="value_rank" in c["features"])
         return dict(result, feedback=report.public())

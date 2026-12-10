@@ -19,11 +19,11 @@ from quant_research_signal_runtime import dynamic_stock_round as stock, dynamic_
 MARKET = "efd9256ad7a07723dca82c9ccf4cd96dcd9d02af12b083bb602b911db1f07832"
 
 
-def packed_market(output, dates, symbols, market, supplement, runtime):
+def market_panel(dates, symbols, market, supplement, packet_path):
     sources = {k: json.loads(verified(market[k+"_ref"]["sha256"]).read_bytes())
                for k in ("halt_adjudications","action_adjudications")}
     with ExitStack() as stack:
-        packet = stack.enter_context(stock.verified_packet(verified(STOCK), market["packet"], **sources))
+        packet = stack.enter_context(stock.verified_packet(packet_path, market["packet"], **sources))
         packets = [packet]
         if supplement is not None:
             early = stack.enter_context(stock.verified_packet(supplement,market["supplement_ref"]))
@@ -35,17 +35,6 @@ def packed_market(output, dates, symbols, market, supplement, runtime):
             raise ValueError("Funded calendar differs from stock packet")
         intervals = [r for p in packets for r in stock.projected_intervals(p.intervals, ["main"])]
         directory = {r["entity_id"]: r for r in intervals}
-        instruments = []
-        for s in symbols:
-            row = directory[s]
-            if row["lot_min"] != 100 or row["lot_step"] != 100:
-                raise ValueError("Unsupported main-board lot")
-            sh = row["ticker"].endswith(".SH")
-            face = market["face_values"].get(s)
-            if sh and dates[0] < "2015-08-01" and row["listing"] < "20150801" and not face:
-                raise ValueError("Missing frozen nominal share value")
-            instruments.append(dict(ledger_id=int.from_bytes(sha256(s.encode()).digest()[:8],"big"),
-                                    exchange="SSE" if sh else "SZSE", face_value=face or 1., board_lot_rule="main"))
         exits = {s: stock.iso(directory[s]["delisting_exclusive"]) for s in symbols if directory[s]["delisting_exclusive"]}
         dividends = packet.dividends if len(packets)==1 else pd.concat(
             [p.dividends for p in packets], ignore_index=True).drop_duplicates()
@@ -66,12 +55,64 @@ def packed_market(output, dates, symbols, market, supplement, runtime):
         quotes = SimpleNamespace(aligned_month=aligned_month,
                                  opening_events=lambda day,ids: months_by_source[day[:7].replace("-","")].opening_events(day,ids))
         evidence = stock._pack_aligned_quotes(quotes, months, pd.Index(symbols), scope, symbols, dates, matrix)
-        return execution.pack_market(output, sessions=dates, codes=symbols, instruments=instruments,
-                                     read_shard=lambda i,j: matrix[:,i:j], source_ref=runtime if supplement else market["packet"],
-                                     actions=actions, action_issues=issues, delisted=exits, unlimited_evidence=evidence)
+        matrix.flags.writeable = False
+        return directory, matrix, actions, issues, exits, evidence
 
 
-def prepare_stock(client, folder, campaign, targets):
+def packed_market(output, dates, symbols, market, supplement, runtime, inventory, targets):
+    # Keep the original execution union in the archive. Extra codes change the
+    # corporate_action_issues book even when no account held those codes.
+    # A one-column NumPy mean can use a different reduction order for ADV20.
+    universe = tuple(symbols if len(symbols) == 1 or supplement is not None else sorted(inventory))
+    key = (runtime["sha256"], tuple(dates), universe)
+    cache = targets.cache
+    zip_key = (key, tuple(symbols))
+    if cache.get("stock_zip_key") == zip_key:
+        raw, ref = cache["stock_zip"]
+        output.write_bytes(raw)
+        return ref.copy()
+    if cache.get("stock_key") != key:
+        packet_path = targets.adapter.stock_path()
+        try:
+            panel = market_panel(dates, universe, market, supplement, packet_path)
+        except ValueError as error:
+            if universe == tuple(symbols) or str(error) not in {
+                "Unsupported source limit state", "Unsubstantiated unlimited stock session"
+            }:
+                raise
+            # An unrelated instrument may lack evidence. Validate every quote
+            # in the actual execution union using the same frozen decoder.
+            universe = tuple(symbols)
+            key = (runtime["sha256"], tuple(dates), universe)
+            panel = market_panel(dates, universe, market, supplement, packet_path)
+        cache["stock_panel"] = panel
+        cache["stock_key"] = key
+    directory, matrix, actions, issues, exits, evidence = cache["stock_panel"]
+    columns = pd.Index(universe).get_indexer(symbols)
+    selected = set(symbols)
+    instruments = []
+    for s in symbols:
+        row = directory[s]
+        if row["lot_min"] != 100 or row["lot_step"] != 100:
+            raise ValueError("Unsupported main-board lot")
+        sh = row["ticker"].endswith(".SH")
+        face = market["face_values"].get(s)
+        if sh and dates[0] < "2015-08-01" and row["listing"] < "20150801" and not face:
+            raise ValueError("Missing frozen nominal share value")
+        instruments.append(dict(ledger_id=int.from_bytes(sha256(s.encode()).digest()[:8],"big"),
+                                exchange="SSE" if sh else "SZSE", face_value=face or 1., board_lot_rule="main"))
+    ref = execution.pack_market(output, sessions=dates, codes=symbols, instruments=instruments,
+                                read_shard=lambda i,j: matrix[:,columns[i:j]], source_ref=runtime if supplement else market["packet"],
+                                actions=[r for r in actions if r["ts_code"] in selected],
+                                action_issues=[r for r in issues if r["ts_code"] in selected],
+                                delisted={s:exits[s] for s in symbols if s in exits},
+                                unlimited_evidence={s:evidence[s] for s in symbols if s in evidence})
+    cache["stock_zip"] = output.read_bytes(), ref.copy()
+    cache["stock_zip_key"] = zip_key
+    return ref
+
+
+def prepare_stock(client, folder, campaign, targets, *, vault=None):
     store = store_for(client.settings)
     binary = client.release / "qr-backtest.exe"
     if execution.file_reference(binary)["sha256"] != client.settings["build_sha256"]:
@@ -99,7 +140,7 @@ def prepare_stock(client, folder, campaign, targets):
         market["supplement_ref"] = execution.file_reference(supplement)
         files.add(supplement)
     runtime = freeze("market", market)
-    shared = packed_market(folder/"stock-market.zip", dates, symbols, market, supplement, runtime)
+    shared = packed_market(folder/"stock-market.zip", dates, symbols, market, supplement, runtime, inventory, targets)
     roles = {role: dict(slots=targets.construction["top_k"] + int(role == "neighbor")) for role in grids}
     strategy = dict(schema="blindbox-scored-construction", roles=roles, construction=targets.construction,
                     program={p.name: reference(p) for p in (Path(__file__), Path(__file__).parents[2] /
@@ -110,17 +151,22 @@ def prepare_stock(client, folder, campaign, targets):
     policy = "trend_stock_round_v1"
     source_execution = dict(schema=policy, runtime_ref=runtime, definition_ref=definition, initial_cash=100000,
                             opening_clock="pre_open_v2", cost_policy=policy, opening_policy=policy, cohort=cohort)
-    matrix = [dict(role=r, cohort=cohort, scenario=s) for r in grids for s in ("normal","cost","delay")]
+    funded = list(grids)
+    if vault == "V2":
+        funded = ["candidate"]
+    elif vault and vault.startswith("V3"):
+        funded = ["candidate", "base"]
+    matrix = [dict(role=r, cohort=cohort, scenario=s) for r in funded for s in ("normal","cost","delay")]
     task = "blind-eng-"+sha256(campaign.encode()).hexdigest()[:20]
     study = dict(schema="qr-formed-research-study-v1", task_id=task, lane="trend_following", formation_contract=policy,
-                 source_execution=source_execution, accounts=matrix, candidate_roles=["candidate"], base_roles=["base"],
-                 control_roles=["neighbor"], matrix_ref=freeze("matrix",matrix), formation_ref=freeze("targets",dict(targets=grid)),
+                 source_execution=source_execution, accounts=matrix, candidate_roles=["candidate"], base_roles=[r for r in funded if r=="base"],
+                 control_roles=[r for r in funded if r=="neighbor"], matrix_ref=freeze("matrix",matrix), formation_ref=freeze("targets",dict(targets=grid)),
                  strategy_ref=definition, market_ref=runtime)
     study_ref = freeze("study", study)
-    with store.batch_connections():
+    with store.batch_connections(), store.verified_cas_scope():
         formed, proof, cutoff, rows = form_stock_books(
             study, strategy, market, dict(targets=grid), grids, shared, dates, matrix, matrix, folder/"study.json",
-            files, {}, store, folder, binary, None, {})
+            files, {}, store, folder, binary, None, {}, io_workers=4)
     trial = "blind-stock-" + study_ref["sha256"][:40]
     admission = {k: formed[k] for k in ("formation_contract","task_id","lane","accounts","strategy_ref",
                                          "market_ref","source_execution")}

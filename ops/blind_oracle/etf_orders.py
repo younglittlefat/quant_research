@@ -9,6 +9,8 @@ from ops.backtest_service.dynamic_trend_orders import form_dynamic_study
 from quant_research_blind_oracle.adapters.market import verified
 from quant_research_blind_oracle.adapters.trend_etf import ETF
 from quant_research_signal_runtime.dynamic_stock_execution import file_reference
+from quant_research_signal_runtime.dynamic_etf_execution import pack_market
+from quant_research.core.experiment import canonical_hash
 
 # R89 adjudicated ETF prices, action terms and opening suspensions.
 MARKET = "85c8253dd4b5af7e36b7f180fbe7a74899add95ff67e8798cbf64aa3d4d7b3ae"
@@ -37,7 +39,7 @@ class EngineeringInputs:
         return path
 
 
-def prepare_etf(client, folder, campaign, targets):
+def prepare_etf(client, folder, campaign, targets, *, vault=None):
     binary = client.release/"qr-backtest.exe"
     if file_reference(binary)["sha256"] != client.settings["build_sha256"]:
         raise ValueError("Installed Rust build differs")
@@ -49,10 +51,10 @@ def prepare_etf(client, folder, campaign, targets):
     if market["packet"]["sha256"] != ETF:
         raise ValueError("Wrong frozen ETF packet")
     market.update(sessions=list(targets.returns.index), empty_account_quote_symbol="510050.SH")
-    with store.batch_connections():
+    with store.batch_connections(), store.verified_cas_scope():
         if targets.adapter.name == "aer_etf":
             from .aer_orders import form_aer
-            study, proof, cutoff, rows = form_aer(inputs, store, binary, task, market, targets)
+            study, proof, cutoff, rows = form_aer(inputs, store, binary, task, market, targets, vault)
         else:
             step = targets.construction["rebalance_step"]
             base = "base-"+str(step)
@@ -72,9 +74,17 @@ def prepare_etf(client, folder, campaign, targets):
                 path = inputs.resolve(ref)
                 files.add(path)
                 return path
+            market_sha = canonical_hash(market)
+            def pack(*args, scopes, cash_scopes):
+                key = (market_sha, tuple(sorted((r, tuple(sorted(v))) for r, v in scopes.items())),
+                       tuple(sorted(cash_scopes)))
+                if targets.cache.get("etf_pack_key") != key:
+                    targets.cache["etf_pack"] = pack_market(*args, scopes=scopes, cash_scopes=cash_scopes)
+                    targets.cache["etf_pack_key"] = key
+                return targets.cache["etf_pack"]
             study, proof, cutoff, rows = form_dynamic_study(
                 study,json.loads(resolve(strategy).read_bytes()),study["accounts"],path,resolve,files,
-                store,folder/"formation",binary,None)
+                store,folder/"formation",binary,None,market_packer=pack,io_workers=4)
     admission = {k:study[k] for k in ("task_id","lane","formation_contract","strategy_ref","market_ref",
                                         "source_execution","accounts") if k in study}
     trial = "blind-etf-"+proof["sha256"][:40]

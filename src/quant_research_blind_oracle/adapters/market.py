@@ -5,11 +5,12 @@ import os
 from pathlib import Path
 import re
 from threading import local
+from types import MappingProxyType
 
 import numpy as np
 import pandas as pd
 
-from ..anonymizer import regime_percentile, trailing_clusters
+from ..anonymizer import blind, regime_percentile, trailing_clusters
 from ..schema import ConstructionMenu, REGIMES, VAULTS, require
 from quant_research_signal_runtime.dynamic_stock_execution import file_reference
 
@@ -48,6 +49,17 @@ class Targets:
     features: dict
     construction: dict
     size: pd.DataFrame | None
+    cache: dict
+
+
+def readonly(a):
+    a = np.asarray(a)
+    order = "F" if a.flags.f_contiguous else "C"
+    return np.frombuffer(a.tobytes(order), a.dtype).reshape(a.shape, order=order)
+
+
+def frozen_frame(frame):
+    return pd.DataFrame(readonly(frame.to_numpy()), index=frame.index, columns=frame.columns, copy=False)
 
 
 class MarketAdapter:
@@ -83,6 +95,10 @@ class MarketAdapter:
 
     def features(self, campaign, vault, entities, seed):
         window = self.window(vault)
+        source_view = self.early_view if vault.name == "V3-Early" else self.supplement_ref
+        key = (campaign, vault, entities, seed, window, os.getenv("BT_ARCHIVE_ROOT"), source_view)
+        if key == getattr(self._session, "key", None):
+            return self._session.raw
         if window is None:
             rng = np.random.default_rng(109)
             price = pd.DataFrame(np.exp(rng.normal(0, .02, (100, len(entities))).cumsum(axis=0)), columns=entities)
@@ -107,28 +123,52 @@ class MarketAdapter:
                  can_buy=valid & ~masks["up"], can_sell=valid & ~masks["down"], halted=masks["halted"],
                  limit_up_hit=masks["up"], limit_down_hit=masks["down"], t_plus_1=np.ones(valid.shape, dtype=bool),
                  cluster_id=pd.DataFrame(trailing_clusters(returns, entities, seed), index=price.index).loc[index].to_numpy("uint8"))
-        for key, series in zip(REGIMES, (vol.median(axis=1), returns.std(axis=1),
+        for regime, series in zip(REGIMES, (vol.median(axis=1), returns.std(axis=1),
                                         returns.gt(0).where(returns.notna()).mean(axis=1))):
             pct = pd.Series(regime_percentile(series), index=price.index).ffill().fillna(.5).loc[index]
-            x[key+"_percentile"] = np.broadcast_to(pct.to_numpy()[:,None], valid.shape)
-        if window:
-            self._session.last = ((campaign, vault, entities), returns.loc[index], vol.loc[index], bars.get("size"), x)
-        return x
+            x[regime+"_percentile"] = np.broadcast_to(pct.to_numpy()[:,None], valid.shape)
+        raw = MappingProxyType({k: readonly(v) for k, v in x.items()})
+        cache = {}
+        if window and self.name == "aer_etf":
+            cache["source_amount"] = frozen_frame(bars["amount"])
+        self._session.last = (frozen_frame(returns.loc[index]), frozen_frame(vol.loc[index]),
+                              frozen_frame(bars["size"]) if bars.get("size") is not None else None)
+        self._session.key, self._session.raw, self._session.cache = key, raw, cache
+        return raw
+
+    def blind_panel(self, raw, entities, seed):
+        require(raw is self._session.raw and (entities, seed) == self._session.key[2:4], "FEATURE_CONTRACT")
+        cache = self._session.cache
+        if "blind" not in cache:
+            tensor, order = blind(raw, entities, seed)
+            cache["blind"] = tensor, readonly(order)
+        return cache["blind"]
 
     def target_weights(self, campaign, vault, entities, scores, construction):
         ConstructionMenu().validate(construction)
-        key, returns, vol, size, features = self._session.last
-        require(key == (campaign, vault, entities) and scores.shape == returns.shape, "FEATURE_CONTRACT")
+        returns, vol, size = self._session.last
+        features = self._session.raw
+        require(vault.name != "V0" and self._session.key[:3] == (campaign, vault, entities)
+                and scores.shape == returns.shape, "FEATURE_CONTRACT")
         scores = pd.DataFrame(scores, index=returns.index, columns=entities)
         k = construction["top_k"]
-        valid = features["can_buy"] & vol.gt(0).to_numpy()
-        def construct(signal, count):
-            ranked = signal.where(valid).rank(axis=1, ascending=False, method="max")
-            risk = construction["volatility_target"] / (vol * np.sqrt(252))
+        formation = slice(None, -1, construction["rebalance_step"])
+        vol = vol.iloc[formation]
+        valid = features["can_buy"][formation] & vol.gt(0).to_numpy()
+        risk = construction["volatility_target"] / (vol * np.sqrt(252))
+        def ranks(signal):
+            return signal.iloc[formation].where(valid).rank(axis=1, ascending=False, method="max")
+        def construct(ranked, count):
             weights = (risk.clip(upper=1.) / count).clip(upper=construction["weight_cap"]).where(ranked <= count, 0.)
-            return {day: row[row > 0].to_dict() for day, row in
-                    weights.iloc[:-1:construction["rebalance_step"]].iterrows()}
+            values = weights.to_numpy()
+            days, cols = np.nonzero(values > 0)
+            grid = {day: {} for day in weights.index}
+            for i, j, w in zip(days, cols, values[days, cols]):
+                grid[weights.index[i]][entities[j]] = float(w)
+            return grid
         # Benchmark and neighbor use the same execution clock, cost policy and risk budget.
         liquid = pd.DataFrame(features["turnover_rank"], index=scores.index, columns=entities)
-        return Targets(self, construct(scores, k), construct(liquid, k), construct(scores, k+1),
-                       returns, scores, features, construction, size)
+        ranked = ranks(scores)
+        return Targets(self, construct(ranked, k), construct(ranks(liquid), k), construct(ranked, k+1),
+                       returns.copy(deep=False), scores, features, construction,
+                       size.copy(deep=False) if size is not None else None, self._session.cache)

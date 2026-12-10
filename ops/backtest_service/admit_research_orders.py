@@ -28,6 +28,18 @@ def store_for(settings):
     return CentralStore(prefix=settings['store_prefix'], archive_root=settings['archive_root'])
 
 
+def archive_order_inputs(store, files, *, io_workers=1):
+    """Register the consumed files and read back each distinct digest and size."""
+    if io_workers > 1:
+        refs = [{"path": str(p.resolve(strict=True)), "sha256": digest} for p, digest in files.items()]
+        store.archive_evidence(refs, Path.cwd(), io_workers=io_workers)
+    else:
+        objects = [store.stage_object(path, digest) for path, digest in files.items()]
+        store.register_objects(objects)
+        sizes = {r["sha256"]: r["byte_size"] for r in objects}
+        store.resolve_many(sizes, expected_sizes=sizes)
+
+
 def immutable(path, value):
     publish_once(path, canonical_bytes(value))
 

@@ -11,11 +11,12 @@ from quant_research_backtest_service.protocol import canonical_bytes
 from quant_research_signal_runtime.dynamic_etf_execution import projected_market
 from quant_research_signal_runtime.dynamic_stock_execution import file_reference
 from quant_research.core.experiment import canonical_hash
+from ops.backtest_service.admit_research_orders import archive_order_inputs
 
 
 def capacity(inputs, store, target, dates, symbols):
     """Freeze the source amounts, including the 20 sessions preceding the first decision."""
-    amount = target.adapter.bars(tuple(symbols), dates[0], dates[-1])["amount"]
+    amount = target.cache["source_amount"].loc[:, symbols]
     series = amount.rename_axis(index="trade_date",columns="ts_code").stack().rename("amount").reset_index()
     series.trade_date = pd.to_datetime(series.trade_date).astype("datetime64[ns]").astype("int64")
     path = inputs.root/"amounts.parquet"
@@ -31,11 +32,9 @@ def capacity(inputs, store, target, dates, symbols):
     return dict(ref,path=str(store.resolve(ref["sha256"])))
 
 
-def form_aer(inputs, store, binary, task, market, target):
+def account_market(inputs, market, days, codes):
     def load(key):
         return json.loads(inputs.resolve(market[key]).read_bytes())
-    days = market["sessions"]
-    codes = sorted(target.returns.columns)
     opening = {(s,d):v for s,d,v in load("opening")}
     splits = load("splits")["events"]
     cash = {(r["symbol"],r["ex_date"]):(r["record_date"],r["pay_date"],r["div_cash"]) for r in load("cash")}
@@ -70,15 +69,28 @@ def form_aer(inputs, store, binary, task, market, target):
     share_basis = {e["symbol"]+"-"+e["ex_date"]:dict(ts_code=e["symbol"],record_date=e["record_date"],
                    ratio=e["entitlement_basis"]["ratio"],rounding=rules[e["entitlement_basis"]["rounding"]])
                    for e in actions if "entitlement_basis" in e}
-    account = dict(opening_clock="pre_open_v2",sessions=days,codes=codes,quotes=quotes,
+    return dict(opening_clock="pre_open_v2",sessions=days,codes=codes,quotes=quotes,
                    session=dict(clock="first_tradable_print",marks=marks),initial_cash=50000.,
                    dividends=dividends,split_events=events,dividend_share_actions=share_basis)
+
+
+def form_aer(inputs, store, binary, task, market, target, vault=None):
+    days, codes = market["sessions"], sorted(target.returns.columns)
+    key = (canonical_hash(market), tuple(codes), str(store.archive_root))
+    if target.cache.get("aer_market_key") != key:
+        account = account_market(inputs, market, days, codes)
+        capacity_ref = capacity(inputs, store, target, days, codes)
+        target.cache["aer_market"] = account, capacity_ref
+        target.cache["aer_market_key"] = key
+    account, capacity_ref = target.cache["aer_market"]
     grids = dict(candidate=target.grid,base=target.base,neighbor=target.neighbor)
     strategy = inputs.save("strategy",dict(schema="blindbox-scored-construction",construction=target.construction,
                                            grids=grids,base="turnover_rank"))
-    market_ref = inputs.save("market",dict(market,execution=dict(aer_inputs_ref=capacity(inputs,store,target,days,codes))))
+    market_ref = inputs.save("market",dict(market,execution=dict(aer_inputs_ref=capacity_ref)))
     bindings, rows, roles, members = [], [], {}, {}
     for role, grid in grids.items():
+        if vault == "V2" and role != "candidate" or vault and vault.startswith("V3") and role == "neighbor":
+            continue
         last = {}
         dense = []
         for day in days:
@@ -93,7 +105,8 @@ def form_aer(inputs, store, binary, task, market, target):
             table.reset_index().to_parquet(path,index=False)
             members[name] = inputs.pin(path)
             roles[role][label] = dict(file=name,ref=members[name])
-        for scenario in ("normal","cost","delay"):
+        stress = vault is None or vault == "V1" and role == "candidate"
+        for scenario in (("normal","cost","delay") if stress else ("normal",)):
             axes = dict(role=role,cohort="blind_vault",scenario=scenario)
             formed = dict(account,item_id=role,targets=dense,target_event_dates=sorted(grid),
                           execution_lag=2 if scenario=="delay" else 1,cost_bps=10 if scenario=="cost" else 5)
@@ -107,9 +120,6 @@ def form_aer(inputs, store, binary, task, market, target):
             rows.append(dict(**axes,input_sha256=ref["sha256"],orders_ref=oref))
     proof = inputs.save("formation",dict(schema="qr-order-aer-formation-v1",roles=roles,members=members,
                                          order_formation_build=file_reference(binary)["sha256"]))
-    objs = [store.stage_object(p,h) for h,p in inputs.paths.items()]
-    store.register_objects(objs)
-    sizes = {o["sha256"]:o["byte_size"] for o in objs}
-    store.resolve_many(sizes,expected_sizes=sizes)
+    archive_order_inputs(store, {p:h for h,p in inputs.paths.items()}, io_workers=4)
     return dict(task_id=task,lane="adaptive_etf_rotation",formation_contract="aer_reconstruction",
                 accounts=bindings,strategy_ref=strategy,market_ref=market_ref), proof, days[-1], rows

@@ -1,5 +1,8 @@
 """Public tensor contracts. All coordinates and features on this side are anonymous."""
 from dataclasses import asdict, dataclass
+from functools import cached_property
+from hashlib import sha256
+from tempfile import TemporaryFile
 from types import MappingProxyType
 from typing import Mapping
 import json
@@ -122,6 +125,16 @@ class BlindTensor:
     @property
     def sessions(self):
         return range(self.offset, self.offset + next(iter(self.features.values())).shape[0])
+
+    @cached_property
+    def _worker_input(self):
+        packet = TemporaryFile()
+        fields = {}
+        for key, value in self.features.items():
+            fields[key] = (packet.tell(), value.dtype.str, sha256(value).hexdigest())
+            packet.write(value.data)
+        packet.flush()
+        return packet, fields
 
 
 @dataclass(frozen=True)

@@ -1,5 +1,6 @@
 """Quantize verified session-level evaluator observations before crossing the MCP boundary."""
 import json
+from hashlib import sha256
 import re
 
 import numpy as np
@@ -20,20 +21,62 @@ METRICS = set(DIAGNOSTICS + BUCKETS) | {
 LEAK = re.compile(r"\b(?:19|20)\d{2}[-/]\d{1,2}[-/]\d{1,2}\b|\b\d{6,8}\b|\b[A-Z]{1,6}\.(?:SH|SZ|HK|US)\b|N\s*\(\s*t\s*\)", re.I)
 
 
-def rank_ic(scores, asset_returns, entities):
-    """Spearman IC pairs scores at t with compounded verified returns over (t,t+h]."""
-    require(set(asset_returns) == set(entities), "INVALID_DIAGNOSTIC")
-    daily = pd.DataFrame({e: asset_returns[e] for e in entities})
-    require(daily.shape == scores.shape and not (daily < -1).any().any(), "INVALID_DIAGNOSTIC")
-    x = pd.DataFrame(scores, columns=entities)
+def future_ranks(daily):
+    require(not (daily < -1).any().any(), "INVALID_DIAGNOSTIC")
     wipeout = daily.eq(-1)
     logs = np.log1p(daily.mask(wipeout, 0))
     out = {}
     for h in HORIZONS:
         growth = logs.rolling(h).sum()
         future = growth.mask(growth.notna() & wipeout.rolling(h).max().eq(1), -np.inf).shift(-h)
-        ranks = x.where(future.notna()).rank(axis=1)
-        out[f"rank_ic_{h}"] = ranks.corrwith(future.rank(axis=1), axis=1).to_numpy()
+        values = future.rank(axis=1).to_numpy()
+        values.flags.writeable = False
+        out[h] = values
+    return out
+
+
+def rank_ic(scores, asset_returns, entities, *, cache=None):
+    """Spearman IC pairs scores at t with compounded verified returns over (t,t+h]."""
+    require(set(asset_returns) == set(entities), "INVALID_DIAGNOSTIC")
+    daily = pd.DataFrame({e: asset_returns[e] for e in entities})
+    require(daily.shape == scores.shape, "INVALID_DIAGNOSTIC")
+    identity = (tuple(entities), daily.shape, sha256(np.ascontiguousarray(daily, dtype=float)).digest()) if cache is not None else None
+    if cache is not None and cache.get("ic_key") == identity:
+        forward = cache["future_ranks"]
+    else:
+        forward = future_ranks(daily)
+        if cache is not None:
+            cache["ic_key"], cache["future_ranks"] = identity, forward
+    if not np.isfinite(scores).all():
+        # A partially observed score can discard an asset after the return
+        # ranks have been assigned. Keep pandas' paired reduction order.
+        x = pd.DataFrame(np.asarray(scores))
+        return {f"rank_ic_{h}": x.where(~np.isnan(y)).rank(axis=1).corrwith(
+                pd.DataFrame(y), axis=1).to_numpy() for h, y in forward.items()}
+    order = np.argsort(scores, axis=1, kind="stable")
+    sorted_scores = np.take_along_axis(scores, order, axis=1)
+    ties = sorted_scores[:, 1:] == sorted_scores[:, :-1]
+    cols = np.arange(scores.shape[1], dtype=np.int32)
+    first = np.maximum.accumulate(np.where(np.pad(ties, ((0,0),(1,0))), 0, cols), axis=1)
+    last = np.minimum.accumulate(np.where(np.pad(ties, ((0,0),(0,1))), cols[-1], cols)[:, ::-1], axis=1)[:, ::-1]
+    out = {}
+    for h, raw in forward.items():
+        require(raw.shape == scores.shape, "INVALID_DIAGNOSTIC")
+        y = np.take_along_axis(raw, order, axis=1)
+        valid = ~np.isnan(y)
+        cumulative = np.cumsum(valid, axis=1, dtype=np.int32)
+        # Average rank of the observable members of each tied score group.
+        left = np.take_along_axis(cumulative - valid, first, axis=1)
+        right = np.take_along_axis(cumulative, last, axis=1)
+        count = cumulative[:, -1:]
+        center = (count + 1) * .5
+        x = np.where(valid, (left + right + 1)*.5 - center, 0.)
+        y = np.where(valid, y - center, 0.)
+        divisor = count[:, 0] - 1
+        with np.errstate(invalid="ignore", divide="ignore"):
+            sx = np.sqrt((x*x).sum(axis=1) / divisor)
+            sy = np.sqrt((y*y).sum(axis=1) / divisor)
+            out[f"rank_ic_{h}"] = (x*y).sum(axis=1) / (divisor * sx * sy)
     return out
 
 
@@ -98,6 +141,15 @@ def feedback(data, prediction, seed, *, value_certified=False):
             require(np.all((v >= 0) & (v <= 1)), "INVALID_PIT_PERCENTILE")
     buckets = {r: np.minimum((a[r]*3).astype(int), 2) for r in REGIMES}
     excess = a["net"] - a["base"]
+    ages = a["holding_age"]
+    if ages.ndim == 2:
+        held = ~np.isnan(ages)
+        rows, cols = np.nonzero(held)
+        counts = held.sum(axis=1)
+        offsets = counts.cumsum() - counts
+        seats = np.full((n, counts.max(initial=1)), np.nan)
+        seats[rows, np.arange(len(rows)) - offsets[rows]] = ages[rows, cols]
+        a["holding_age"] = seats
 
     def summarize(ix):
         net, gross = a["net"][ix], a["gross"][ix]
