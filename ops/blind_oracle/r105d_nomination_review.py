@@ -99,11 +99,11 @@ def read_central():
     return books, refs
 
 
-def read_book(book):
+def read_book(book, *, start=START):
     daily = book['daily_equity'].set_index('trade_date')
     prior = daily.nav_cny.shift(fill_value=50000.)
     np.testing.assert_allclose(daily.daily_return, daily.nav_cny / prior - 1, atol=1e-12, rtol=0)
-    if str(daily.index[0].date()) != START or tuple(daily.iloc[0][['cash_cny', 'position_count', 'receivable_cny']]) != (50000., 0, 0.):
+    if str(daily.index[0].date()) != start or tuple(daily.iloc[0][['cash_cny', 'position_count', 'receivable_cny']]) != (50000., 0, 0.):
         raise ValueError('Expected an independently funded cash start')
     holdings, orders, actions = (book[key] for key in ('holding_ledger', 'order_ledger', 'corporate_action_ledger'))
     def total(rows, field):
