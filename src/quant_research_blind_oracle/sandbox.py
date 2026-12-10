@@ -45,42 +45,44 @@ class SignalFailure(Exception):
     pass
 
 
+def _eval_expr(node, name, variables, tensor):
+    if isinstance(node, ast.Constant) and type(node.value) in (int, float):
+        return node.value
+    if isinstance(node, ast.Name) and node.id in variables:
+        return variables[node.id]
+    if (isinstance(node, ast.Subscript) and isinstance(node.value, ast.Name) and node.value.id == name
+            and isinstance(node.slice, ast.Constant) and node.slice.value in tensor):
+        return tensor[node.slice.value]
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub):
+        return -_eval_expr(node.operand, name, variables, tensor)
+    if isinstance(node, ast.BinOp) and type(node.op) in BINARY:
+        return BINARY[type(node.op)](_eval_expr(node.left, name, variables, tensor),
+                                     _eval_expr(node.right, name, variables, tensor))
+    if isinstance(node, ast.Compare) and len(node.ops) == 1 and type(node.ops[0]) in BINARY:
+        return BINARY[type(node.ops[0])](_eval_expr(node.left, name, variables, tensor),
+                                         _eval_expr(node.comparators[0], name, variables, tensor))
+    if isinstance(node, ast.Call) and not node.keywords:
+        method = isinstance(node.func, ast.Attribute)
+        op = node.func.attr if method else getattr(node.func, "id", None)
+        if op in OPS:
+            args = [node.func.value, *node.args] if method else node.args
+            # Never pass user arguments into numpy's optional out/dtype parameters.
+            arity = {"shift": (1, 2), "rolling_mean": (2,), "mean": (1,), "std": (1,),
+                     "abs": (1,), "minimum": (2,), "maximum": (2,), "where": (3,), "fillna": (2,)}
+            if len(args) in arity[op]:
+                return OPS[op](*(_eval_expr(arg, name, variables, tensor) for arg in args))
+    raise PermissionError()
+
+
 def score(tree, tensor, shape):
     name = tree.args.args[0].arg
     variables = {}
-
-    def expr(node):
-        if isinstance(node, ast.Constant) and type(node.value) in (int, float):
-            return node.value
-        if isinstance(node, ast.Name) and node.id in variables:
-            return variables[node.id]
-        if (isinstance(node, ast.Subscript) and isinstance(node.value, ast.Name) and node.value.id == name
-                and isinstance(node.slice, ast.Constant) and node.slice.value in tensor):
-            return tensor[node.slice.value]
-        if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub):
-            return -expr(node.operand)
-        if isinstance(node, ast.BinOp) and type(node.op) in BINARY:
-            return BINARY[type(node.op)](expr(node.left), expr(node.right))
-        if isinstance(node, ast.Compare) and len(node.ops) == 1 and type(node.ops[0]) in BINARY:
-            return BINARY[type(node.ops[0])](expr(node.left), expr(node.comparators[0]))
-        if isinstance(node, ast.Call) and not node.keywords:
-            method = isinstance(node.func, ast.Attribute)
-            op = node.func.attr if method else getattr(node.func, "id", None)
-            if op in OPS:
-                args = [node.func.value, *node.args] if method else node.args
-                # Never pass user arguments into numpy's optional out/dtype parameters.
-                arity = {"shift": (1, 2), "rolling_mean": (2,), "mean": (1,), "std": (1,),
-                         "abs": (1,), "minimum": (2,), "maximum": (2,), "where": (3,), "fillna": (2,)}
-                if len(args) in arity[op]:
-                    return OPS[op](*(expr(arg) for arg in args))
-        raise PermissionError()
-
     for stmt in tree.body:
         try:
             if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name):
-                variables[stmt.targets[0].id] = expr(stmt.value)
+                variables[stmt.targets[0].id] = _eval_expr(stmt.value, name, variables, tensor)
             elif isinstance(stmt, ast.Return):
-                out = np.ascontiguousarray(expr(stmt.value), dtype="<f8")
+                out = np.ascontiguousarray(_eval_expr(stmt.value, name, variables, tensor), dtype="<f8")
                 if out.shape != shape or not np.isfinite(out).all():
                     raise ValueError()
                 return out
@@ -156,8 +158,9 @@ def worker():
                 tail[:] = rng.normal(size=tail.shape) * 11
             changed[key] = a
         result = score(tree, changed, shape)
-        if result[:cutoff+1].tobytes() != base[:cutoff+1].tobytes():
+        if not np.array_equal(result[:cutoff+1].view(np.uint8), base[:cutoff+1].view(np.uint8)):
             raise SignalFailure("FUTURE_DEPENDENCE")
+        del changed, result
     sys.stdout.buffer.write(b"O" + base.tobytes())
 
 

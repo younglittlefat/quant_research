@@ -161,6 +161,50 @@ def test_concurrent_reservation_is_atomic(oracle_scratch):
         assert oracle.budget_status(CAMPAIGN)["C5"] == 20
 
 
+def test_sandbox_score_has_no_closure_reference_cycle():
+    import ast
+    import gc
+    import weakref
+    from quant_research_blind_oracle.sandbox import score
+
+    class TrackedDict(dict):
+        pass
+
+    tree = ast.parse("def f(X):\n a = X['return_rank'] + 1.0\n return a\n").body[0]
+    was_enabled = gc.isenabled()
+    gc.disable()
+    try:
+        tensor = TrackedDict(return_rank=np.ones((8, 4), dtype="<f8"))
+        ref = weakref.ref(tensor)
+        out = score(tree, tensor, (8, 4))
+        del tensor
+        assert ref() is None, "score() leaked a reference cycle retaining tensor/intermediates"
+        np.testing.assert_equal(out, np.full((8, 4), 2.0))
+    finally:
+        if was_enabled:
+            gc.enable()
+
+
+def test_sandbox_large_unsplit_v3_panel_fits_memory_limit():
+    # Regression for R105-A V3-Early (1944 x 3426): 4 canary passes must fit well inside the 2 GiB guard.
+    shape = (1944, 3426)
+    base = np.zeros(shape, dtype="<f8")
+    features = {k: base for k in ("return_60_rank", "return_20_rank", "cluster_rel_return_rank",
+                                  "turnover_rank", "volatility_rank")}
+    code = (
+        "def f(X):\n"
+        "    r = rolling_mean(minimum(X['return_60_rank'], X['return_20_rank']), 10)\n"
+        "    c = rolling_mean(X['cluster_rel_return_rank'], 10)\n"
+        "    t = rolling_mean(X['turnover_rank'], 10)\n"
+        "    v = rolling_mean(X['volatility_rank'], 10)\n"
+        "    s = r + 0.75 * c - t - 0.5 * v\n"
+        "    return fillna(s, -999.0)\n"
+    )
+    out = run_signal(code, BlindTensor(0, features), 12345)
+    assert out.shape == shape and np.isfinite(out).all()
+    assert out[0, 0] == -999.0 and out[-1, 0] == 0.0
+
+
 def test_injected_central_store_uses_its_namespace_and_transactions(oracle_scratch):
     from quant_research.adapters.central import CentralStore
     path = oracle_scratch / "central.sqlite"
