@@ -1,6 +1,6 @@
 # 盲测螺旋激进年化天花板研究计划（承接 R89–R103 · R104+ · 含机器与流程双 10× 墙钟优化）
 
-> **当前进度（2026-12-11）**：用户已授权 R106 冲击净年化 **25% 以上**，配置 `3 × ChatGPT gpt-6-astra xhigh + 3 × OpenCode kk-vibe/gpt-6.2-astra xhigh`。Stage 1 已独立验收合入 `24668990f` 并清理工程 worktree；四批已冻结、归档及预检。A/C/D 已派发，与 R105-D 体检共同占用四个计算名额；B 待首个名额释放后派发。Root 负责派发、验收、文档、提交及 worktree 清理。以下 R104/R105 状态及旧模型记录保留为历史。
+> **当前进度（2026-12-11）**：用户已授权 R106 冲击净年化 **25% 以上**，配置 `3 × ChatGPT gpt-6-astra xhigh + 3 × OpenCode kk-vibe/gpt-6.2-astra xhigh`。Stage 1 已验收；六个授权名额均已派发。A/B/C 各完成18 V1+6 V2，均0入围，已逐账户验收、复盘及归档，MCP/worktree已清理。R105-D连续账户补证已验收，两位候选均不可点名，目录已清理。仅D路继续；本轮未结案，未达25%目标。Root负责派发、验收、记录、提交及清理。以下历史状态按发生顺序保留。
 
 - **文档状态**：**R105 第二轮四路并行盲测 + Pre-R106 准备已全部结案（2026-12-11，[R105 结案报告](../../reports/blind-oracle-r105-20261210/README.md)）— `r105d-aer17-regime-offense` 三支入围全线打穿 `18%–20%` 主力目标线（12 年连乘 `7.02×–7.34×`），`r105a-main-lowvol-breakout` 首次打通主板 50% 半拆 V2（V1 `+13.90%`）；已完成 R105 暴露的 3 项工程缺陷（沙箱 2 GiB 闭包泄漏、主板 `broad_liquid_20` 整手买不足与 `slots` 耦合、V2 同波次重复拦截）修复及永久回归测试，Observatory `#blind-research` UI/UX 已重构上线 `8788`**
 - **立项日期**：2026-12-10
@@ -124,10 +124,10 @@ M3b 首场低波 MVP（`m3b-aer-mvp-01`）证明盲化 24 维 PIT 特征足以�
 | 名额 | 模型 | 任务及边界 | 当前状态 |
 |---|---|---|---|
 | ChatGPT 1 | `gpt-6-astra / xhigh` | Stage 1：现金门控、ETF Top1/cap=1 兼容、历史可得分类下排除货币/纯债 ETF；只做本轮实际所需的框架改动 | 门控/Top1已验收提交，worktree已清理；分类子项未准入 |
-| ChatGPT 2 | `gpt-6-astra / xhigh` | R106-A：主板中期趋势持续与簇内一致领涨，低拥挤/稳健延续；与 B 的突破事件机制分开 | 已冻结、预检并派发 |
-| ChatGPT 3 | `gpt-6-astra / xhigh` | R106-C：原全市场 ETF 池的相对动量与量能持续、集中配置及现金门控；分类剔除缺证据后的替代假设见下 | 替代假设已冻结、预检并派发；债/货基分类排除未完成 |
-| OpenCode 1 | `kk-vibe/gpt-6.2-astra / xhigh` | R105-D：`62b1fc04`、`c5e6d94d` 的 2020 起连续账户及 C1–C10，同窗比较当前 AER255/Top1 | 已派发，独立 worktree；本补证唯一执行 owner |
-| OpenCode 2 | `kk-vibe/gpt-6.2-astra / xhigh` | R106-B：主板波动压缩后的量价突破与簇内加速，事件启动机制；不重复 A 的稳态领涨排序 | 已冻结、预检；待名额释放派发 |
+| ChatGPT 2 | `gpt-6-astra / xhigh` | R106-A：主板中期趋势持续与簇内一致领涨，低拥挤/稳健延续；与 B 的突破事件机制分开 | 18+6完成，0入围；Root已验收/复盘，worktree已清理 |
+| ChatGPT 3 | `gpt-6-astra / xhigh` | R106-C：原全市场 ETF 池的相对动量与量能持续、集中配置及现金门控；分类剔除缺证据后的替代假设见下 | 18+6完成，0入围；Root已验收/复盘，worktree已清理；分类排除未完成 |
+| OpenCode 1 | `kk-vibe/gpt-6.2-astra / xhigh` | R105-D：`62b1fc04`、`c5e6d94d` 的 2020 起连续账户及 C1–C10，同窗比较当前 AER255/Top1 | 已独立验收，均不可点名；worktree已移除，两个临时副本已入D盘cleanup |
+| OpenCode 2 | `kk-vibe/gpt-6.2-astra / xhigh` | R106-B：主板波动压缩后的量价突破与簇内加速，事件启动机制；不重复 A 的稳态领涨排序 | 18+6完成，0入围；Root已验收/复盘，MCP/worktree已清理 |
 | OpenCode 3 | `kk-vibe/gpt-6.2-astra / xhigh` | R106-D：17 全球核心 ETF 的绝对趋势/市场状态现金择时与集中大类配置 | 已冻结、预检并派发 |
 
 这里的“正交”指事前分工的研究问题及资产范围不同，不预先声称收益统计不相关。四个盲测 Agent 用全新上下文，仅接各自 Oracle MCP，不参与工程或接触真实标的/日期/历史收益。每个独立批次沿用 `18 V1 / 6 V2 / 最多 3 入围` 的预算计划；准确菜单、源码及输入摘要、父策略/必要控制、C5 累计基线和历史曝光快照在开批前冻结。累计搜索分母从中央逐项核对，不能拿 R105 并行批次最大值冒充全 lane 精确值，也不能重置。
@@ -187,3 +187,44 @@ C5 查询消耗核对：趋势为历史下界 378 + R104 三批 76 + R105 三批
 - [R106-D blind exploration: concentrated allocation and trend cash timing](t3-thread://v2/abc1586d-4c34-4c47-85be-14ecad9ed3fb/thread:delegated-task:command%3Amcp%3Aba5754b4-257c-41ba-a17f-b2e4a302aeb2%3Adelegate-task%3Ar106d-trend-cash-opencode-astra62-xhigh-20261211)。任务 ID `node:delegated-task:command%3Amcp%3Aba5754b4-257c-41ba-a17f-b2e4a302aeb2%3Adelegate-task%3Ar106d-trend-cash-opencode-astra62-xhigh-20261211`。
 
 B 的批次 `r106b-main-compression-cash` 与 `blind-r106b` 已就绪，尚未创建第六个 Agent；当前 A/C/D 与 R105 补证占四个计算名额，收到首个完成事件后派 B，期间不抢占或轮询。研究收益尚未验收，不声明25%目标达成。
+
+### A/C 阴性实账验收与 B 接续（2026-12-11）
+
+C完成后立即注销 `blind-r106c`，B沿原冻结定义重新预检（18/6预算未动）并启动：[R106-B blind exploration: compression breakout and cluster acceleration](t3-thread://v2/abc1586d-4c34-4c47-85be-14ecad9ed3fb/thread:delegated-task:command%3Amcp%3Aba5754b4-257c-41ba-a17f-b2e4a302aeb2%3Adelegate-task%3Ar106b-compression-cash-opencode-astra62-xhigh-20261211)。任务ID `node:delegated-task:command%3Amcp%3Aba5754b4-257c-41ba-a17f-b2e4a302aeb2%3Adelegate-task%3Ar106b-compression-cash-opencode-astra62-xhigh-20261211`。至此3个ChatGPT和3个OpenCode名额均已按指定模型派发，无额外子Agent。
+
+A随后也完成。两批中央各核18个不同定义V1、6个不同定义且精确匹配V1的V2，所有24条均done、V2均fail、无pending、无工具错误。各自显示C5=558只含534起点加本批24，**不是本轮全趋势累计总数**；最终仍需加总B等兄弟批次。没有入围，不执行V3，不强行把中央open阴性档案改成unsealed。
+
+| 批次 | Root读回 | V1最佳实际净CAGR / DD | 最佳双成本 / 延迟 | V2真实范围 | 判断 |
+|---|---|---|---|---|---|
+| A 主板稳态领涨 | 24运行、180账户角色行、1,440表 | 9.17% / -20.59% | 7.05% / 14.26% | CAGR -10.61%至-9.42%，全部负Sharpe | 半池泛化失败，无入围 |
+| C 全市场ETF | 24运行、216账户角色行、3,024表 | 2.63% / -58.03% | -2.95% / -1.40% | CAGR -4.32%至2.52%，Sharpe0.029–0.239 | 低收益且压力恶化，无入围 |
+
+计数为各回执核验的账户角色行，包含复用Base，非新增计算数或独立策略数。采用现有 `dynamic_etf_round.account_results` 核原NAV、费用和逐标的P&L守恒，未生成目标、订单或重算账户。[只读复核脚本](../../tools/research/blind-oracle-r106-20261211/read_completed_accounts.py) 及两批每项经济解释：[A复盘](../../reports/blind-oracle-r106-20261211/r106a-main-steady-cash/README.md)、[C复盘](../../reports/blind-oracle-r106-20261211/r106c-etf1878-momentum-cash/README.md)。原始审计大文件、结果与人读复盘已沿现有CAS归档并按摘要读回，引用在各目录；所有V1候选及V2对应账户均保留，无新回测。
+
+关键学习：A最佳实际实仓37.51%、Base55.46%，Base净CAGR为-16.01%，因此约25.18pp相对年化差不能冒充25%净年化；C最佳实仓96.05%，多组gate on/off汇总结果相同，实际未建立有益的现金择时。两者都不是再次出现99%空仓假收益。固定Base在各自V1批次内保持同一账户指标，仍须明示其实际仓位及局限，不能叫充分投资的指数。
+
+C部分“量能”解释与输入有误：`vol_ratio_5_20`是收益波动率比的横截面排名，非成交量比；`amount_ratio_5_20`是成交额比的横截面排名。均在[0,1]，不是原始比值。原公式与失败不改、不补槽；澄清已送达运行中的B/D，A/C已结束不重启。下一轮开批前应补现有schema的字段单位说明，当前冻结引擎不改。阴性结论仅约束实际测试公式，不能证伪尚未正确实现的量能机制。
+
+`blind-r106a/c`均已注销；报告逐字复制并核验、原件归档回读后，worktree `t3-742bb9c1-57cd03c375941328` / `t3-47575f0d-3def61e2f254426c`及对应分支已成功移除，无需搬至cleanup。B/D与R105补证目录继续保留。
+
+### R105-D 连续账户补证验收（2026-12-11）
+
+[完整报告](../../reports/blind-oracle-r106-20261211/r105d-nomination/README.md)及[Root读回记录](../../reports/blind-oracle-r106-20261211/r105d-nomination/root-acceptance.json)已集成。两位候选从2020-01-02以50,000元空仓独立起账至2026-12-07（1,679交易日），`c5e6d94d`/`62b1fc04`普通净年化分别为19.701980%/20.604564%，最大回撤-32.807549%/-27.406346%。累计净收益231.410%/248.419%不能称为年化；两者未达25%探索目标。双成本净年化18.126%/19.162%，延迟15.106%/17.234%。
+
+两者在可比实盘区间均收益更高，但C3优势未超过噪声余量，回撤和两项压力回撤均更深，故**不列可点名名单**。AER255止于2026-11-17、修复Top1止于2026-09-30，采用原连续账户的精确共同交易日前缀；截至12月7日的完整实盘对照仍未观察。AER255旧成本格是4倍，Agent另外复用原目标形成真实Rust 2倍成本账户；不把4倍格冒充2倍，也不替换中央旧账户身份。`62b1fc04`对原campaign Base通过经济条件，不代表对现行实盘通过。
+
+Root从NAS索引`c0f977c01d7af05ee7497013f49f0010a13ec48b956d324d315b361e65b42aa6`（11,665 bytes）恢复全部89文件至D盘独立目录，核三个工具源码摘要；重新verify四个原回执，包含19个新账户及Top1原20账户/420表回执。主树独立重读25本选定账，复算收益、现金、费用、收息、C3与C1–C10，`review.json`与原`7096b9fa290ed042e7417890ae4ea4b1e536aef48a5d0399691686b9b4384e05`逐字一致。初次Root比较误用LF对原Windows CRLF，解析值完全一致；保留原换行后摘要一致，未发现账务差异。未重提任何账户。
+
+完整C5统计、C6已验证谱系、C7前瞻证据、部分源版本和开盘深度仍未观察；固定AER17池不声称全市场PIT覆盖。历史匿名种子不可得，通过替代种子精确复现原V1候选/Base/neighbor目标及第二种子不变性验证，限制留在原报告。历史搜索计数565保留原含义；本次是两个已有候选的连续账户补证及控制，不把19账户记作19个新策略，也不重置曝光。机器阶段最大为原队列9.209s，Rust单运行0.841–2.704s，核验1.858–3.833s；没有证据支持再开性能工程项目。
+
+四个交付文件复制并核摘要后，`C:/Users/zijunliu/.t3/worktrees/quant-research/t3-cd9cd9d2-3ec184a25a525121`及`t3/r105d-candidate-account-validation`成功移除。原`C:/Users/zijunliu/AppData/Local/Temp/opencode/`下`r105d-nomination-20261211`和`r105d-nomination-20261211-readback`各90文件已逐个核NAS摘要，迁至`D:/cleanup/blind-oracle-r106-20261211/`同名目录。NAS原件、Rust计划和安装版本保留；B/D worktree继续保留。
+
+### B 阴性实账验收及趋势计数收口（2026-12-11）
+
+B中央18个V1定义、6个精确V2重放全部done，V2全部fail、无pending。Root读取24个原成功运行，180条账户角色行/1,440表，未重新计算账户。[B全量经济复盘](../../reports/blind-oracle-r106-20261211/r106b-main-compression-cash/README.md)。最佳`a73a964d830141c98e81a97196c3a1e4`为宽度高于0.72的压缩后释放门控、k8/step10；净CAGR4.801489%、回撤-15.735265%，双成本1.493895%、延迟3.239733%，平均实仓28.301811%、现金71.698405%。固定Base净CAGR-11.268007%、实仓47.338725%；相对Base约16.07pp不能当作候选收益。六个V2净CAGR -5.986992%至3.764324%，均未过冻结阈值；阳性的单项收益不等于V2通过。
+
+A/B/C合计72次查询，54个V1定义、18个V2重放；各批无入围，未产生V3。沿原趋势查询下界534加72，当前为**C5≥606**，不能继续报单批558，也不把54定义称为54种独立经济机制。Root合计核72运行、576条账户角色行、5,904表引用，内含复用Base。
+
+`blind-r106b`已注销。B提案日志逐字复制、NAS归档并读回后，`C:/Users/zijunliu/.t3/worktrees/quant-research/t3-6d615562-bca6a51a82f68d64`和`t3/blind-compression-breakout-research`成功移除。当前仅D worktree保留。
+
+报告复查发现先前A/C人读正文被PowerShell管道编码损坏，账户JSON和原日志不受影响。已从原verified JSON生成UTF-8报告并重新归档，旧正文摘要保留于`review-archive-ref.json.previous`；未重算金融账户。生成器起初假定ETF Base角色名固定，随后按现有evaluator规则读取每行唯一`base`/`base-*`角色，C批真实输入验证通过；原两次失败保留于本记录。三批报告均逐项展示真实收益、费用、滑点、标的/年度贡献、C2/C9及V2，不留乱码。

@@ -4,6 +4,14 @@ All notable evolutions to the 1-Root + Multi-Agent Spiral Research methodology, 
 
 ---
 
+## 2026-12-11 — R106 input semantics and negative-account acceptance
+
+- R106-C and two early R106-B hypotheses confused `vol_ratio_5_20` with trading volume. It is a cross-sectional rank of return volatility; `amount_ratio_5_20` is a turnover-amount rank. Template D now states their units. Historical formulas and failures remain unchanged; clarification reached running B/D without disclosing sibling results. The current frozen engines remain intact. Adding the same units to the existing schema and a focused contract test is still pending before the next wave, not claimed implemented here.
+- A/B/C zero-finalist acceptance reads the original Rust accounts, fees, exposure and P&L. Relative CAGR against a losing or cash-heavy Base is not strategy CAGR; gate on/off definitions may produce identical behavior. Preserve those distinctions and the accumulated search counts.
+- R105-D nomination review uses exact common-session prefixes and identifies a legacy 4× cost Base separately from the newly formed matched 2× account. Historical segments and cumulative returns are not interchangeable with a continuous-account CAGR.
+
+---
+
 ## [2.0.0] — 2026-12-10
 
 Major upgrade distilled from **Pre-R104 & R104** (4-way orthogonal parallel Blind-Box spiral across Main-Board equities, 1,878 full-market ETFs, and 17 global core AER ETFs, integrated with live Observatory `8788` `#blind-research`):
