@@ -1,6 +1,6 @@
 # 盲测螺旋激进年化天花板研究计划（承接 R89–R103 · R104+ · 含机器与流程双 10× 墙钟优化）
 
-> **当前进度（2026-12-11）**：用户已授权 R106 冲击净年化 **25% 以上**，配置 `3 × ChatGPT gpt-6-astra xhigh + 3 × OpenCode kk-vibe/gpt-6.2-astra xhigh`。已派发框架实施和 R105-D 连续账户体检；四路盲测待框架验收后创建。Root 负责派发、验收、文档、提交及 worktree 清理。详见末尾「R106 启动与派工」。以下 R104/R105 状态及旧模型记录保留为历史。
+> **当前进度（2026-12-11）**：用户已授权 R106 冲击净年化 **25% 以上**，配置 `3 × ChatGPT gpt-6-astra xhigh + 3 × OpenCode kk-vibe/gpt-6.2-astra xhigh`。Stage 1 已独立验收合入 `24668990f` 并清理工程 worktree；四批已冻结、归档及预检。A/C/D 已派发，与 R105-D 体检共同占用四个计算名额；B 待首个名额释放后派发。Root 负责派发、验收、文档、提交及 worktree 清理。以下 R104/R105 状态及旧模型记录保留为历史。
 
 - **文档状态**：**R105 第二轮四路并行盲测 + Pre-R106 准备已全部结案（2026-12-11，[R105 结案报告](../../reports/blind-oracle-r105-20261210/README.md)）— `r105d-aer17-regime-offense` 三支入围全线打穿 `18%–20%` 主力目标线（12 年连乘 `7.02×–7.34×`），`r105a-main-lowvol-breakout` 首次打通主板 50% 半拆 V2（V1 `+13.90%`）；已完成 R105 暴露的 3 项工程缺陷（沙箱 2 GiB 闭包泄漏、主板 `broad_liquid_20` 整手买不足与 `slots` 耦合、V2 同波次重复拦截）修复及永久回归测试，Observatory `#blind-research` UI/UX 已重构上线 `8788`**
 - **立项日期**：2026-12-10
@@ -123,12 +123,12 @@ M3b 首场低波 MVP（`m3b-aer-mvp-01`）证明盲化 24 维 PIT 特征足以�
 
 | 名额 | 模型 | 任务及边界 | 当前状态 |
 |---|---|---|---|
-| ChatGPT 1 | `gpt-6-astra / xhigh` | Stage 1：现金门控、ETF Top1/cap=1 兼容、历史可得分类下排除货币/纯债 ETF；只做本轮实际所需的框架改动 | 已派发，独立 worktree |
-| ChatGPT 2 | `gpt-6-astra / xhigh` | R106-A：主板中期趋势持续与簇内一致领涨，低拥挤/稳健延续；与 B 的突破事件机制分开 | 待 Stage 1 验收与批次预检 |
-| ChatGPT 3 | `gpt-6-astra / xhigh` | R106-C：原全市场 ETF 池的相对动量与量能持续、集中配置及现金门控；分类剔除缺证据后的替代假设见下 | 待框架验收与批次冻结；债/货基分类排除未完成 |
+| ChatGPT 1 | `gpt-6-astra / xhigh` | Stage 1：现金门控、ETF Top1/cap=1 兼容、历史可得分类下排除货币/纯债 ETF；只做本轮实际所需的框架改动 | 门控/Top1已验收提交，worktree已清理；分类子项未准入 |
+| ChatGPT 2 | `gpt-6-astra / xhigh` | R106-A：主板中期趋势持续与簇内一致领涨，低拥挤/稳健延续；与 B 的突破事件机制分开 | 已冻结、预检并派发 |
+| ChatGPT 3 | `gpt-6-astra / xhigh` | R106-C：原全市场 ETF 池的相对动量与量能持续、集中配置及现金门控；分类剔除缺证据后的替代假设见下 | 替代假设已冻结、预检并派发；债/货基分类排除未完成 |
 | OpenCode 1 | `kk-vibe/gpt-6.2-astra / xhigh` | R105-D：`62b1fc04`、`c5e6d94d` 的 2020 起连续账户及 C1–C10，同窗比较当前 AER255/Top1 | 已派发，独立 worktree；本补证唯一执行 owner |
-| OpenCode 2 | `kk-vibe/gpt-6.2-astra / xhigh` | R106-B：主板波动压缩后的量价突破与簇内加速，事件启动机制；不重复 A 的稳态领涨排序 | 待 Stage 1 验收与批次预检 |
-| OpenCode 3 | `kk-vibe/gpt-6.2-astra / xhigh` | R106-D：17 全球核心 ETF 的绝对趋势/市场状态现金择时与集中大类配置 | 待 Stage 1 验收与批次预检 |
+| OpenCode 2 | `kk-vibe/gpt-6.2-astra / xhigh` | R106-B：主板波动压缩后的量价突破与簇内加速，事件启动机制；不重复 A 的稳态领涨排序 | 已冻结、预检；待名额释放派发 |
+| OpenCode 3 | `kk-vibe/gpt-6.2-astra / xhigh` | R106-D：17 全球核心 ETF 的绝对趋势/市场状态现金择时与集中大类配置 | 已冻结、预检并派发 |
 
 这里的“正交”指事前分工的研究问题及资产范围不同，不预先声称收益统计不相关。四个盲测 Agent 用全新上下文，仅接各自 Oracle MCP，不参与工程或接触真实标的/日期/历史收益。每个独立批次沿用 `18 V1 / 6 V2 / 最多 3 入围` 的预算计划；准确菜单、源码及输入摘要、父策略/必要控制、C5 累计基线和历史曝光快照在开批前冻结。累计搜索分母从中央逐项核对，不能拿 R105 并行批次最大值冒充全 lane 精确值，也不能重置。
 
@@ -167,3 +167,23 @@ Agent 回报三类适配器的真实 Rust `buy → empty` 账户已通过卖出�
 分类核查已收束：Agent 报告 `fund_info` 为空；另一 `fund_basic_snapshot.csv` 原件短码 `7a5baf7f…` 有 28,984 行及 `fund_type`，但没有分类披露/版本生效时间和纯债细分证明。完整 SHA 与原件引用随最终工程交付；保留“分类排除未完成”，不宣称已有进攻分类池。
 
 为继续已授权的 25%+ 目标，Root 在查看 R106 候选收益前调整 C 的研究问题：**保留已准入的全市场 ETF 历史池，测试相对动量及量能持续、集中配置与现金门控，不沿用 R105-C 的强负波动率惩罚**。这属于 R105-C 的机制变体，不是新资产分类能力，也不能保证不持有债/货基。原定按 PIT 分类剔除货币/纯债的子项仍受阻；替代研究与它分别记录。现有 24 特征与构建菜单即可表达，不新增数据工程。必要对照、公式、预算和准确输入在开批前冻结；最终用真实持仓解释是否仍偏向固收，不能凭低回撤反推资产种类。C 可在框架验收后与 A/B/D 一起进入预检及按资源入队。
+
+### Root 验收、开批与首批派发（2026-12-11）
+
+Stage 1 十个文件逐字集成至主树；原 8 个成功 run 在主树独立 verify/readback，9 个专项测试通过（12.29s），没有重算。提交 `24668990f9e6dc87e35797aeadf41c4fdcf241a5` 经门禁 docs + Python **180 passed / 11 skipped**（45.80s）。跳过的是需显式 NAS 的服务用例，本次另有实际专项读回；原未定义诊断负例 warnings 保留。[工程交付及限制](../../reports/blind-oracle-r106-20261211/stage1/README.md)。只修正工程报告 A/B 旧示例，未修改已验收源码。
+
+工程 worktree `C:/Users/zijunliu/.t3/worktrees/quant-research/t3-05286bbb-4df66676c7f6eb0c` 已在主树实际读回、核代码/证据摘要后成功移除，分支 `t3/r106-cash-gate-etf-eligibility` 已删除；无失败迁移、无需使用 cleanup。R105 补证 worktree 继续保留。
+
+四批已按同一源码在 `2026-12-10T17:12:58.176059+00:00` 冻结并登记中央 Oracle。冻结文件及归档引用见 [manifest](../../reports/blind-oracle-r106-20261211/freeze/manifest.json)，manifest 自身 NAS 对象 `5a9784cdae60b5c57031df8284f4be7fbe426fa7bba272f6d5e9e9ca5257506e` / 5,337 bytes，归档后已读回。历史/曝光原件 `2c16f297f1f79fc16d049e00d06475bf307eb9c095c343b7c37fd0d8efec2873` / 1,425,512 bytes，同时保存中央全部旧 Oracle trials 与程序化可见结果（趋势 869、AER 220 条）。历史窗口一律 `contaminated_retest`；原主板 Early supplement 摘要仍为 `734c59bb…`，完整值在 manifest。
+
+C5 查询消耗核对：趋势为历史下界 378 + R104 三批 76 + R105 三批 80 = **534**；AER 为历史下界 481 + M3b 24 + R104-D 30 + R105-D 30 = **565**。这是沿原协议的累计查询计数，包含失败和不同验证阶段，不冒充精确不同行为定义数；起点历史下界仍有原限制。三条趋势新批次共用本波次起点 534，最终 Root 结案重新加总所有兄弟批次，不取单批最大值。旧批次均无 pending，不改写已封存的计数。
+
+各批 `18 V1 / 6 V2 / 最多3入围`，V2 threshold 沿用主板/全市场 ETF 0.35、AER 0.5，noise_scale 0.1；`cash_gate_v1`、解耦 Base、年化带排序已冻结。A 步长10/20、B 5/10，均 k5/8/10；C k1/2/3、步长5/10/20；D k1/2、步长5/20。四个私有随机32字节 key 在仓外保存，临时 MCP 通过正式 T3 配置接口注册，凭据只用环境占位；四个入口 `--preflight` 均 exit 0、24特征、初始预算18/6。
+
+首批派发（仅各自 MCP，零读仓/零Shell，独立 worktree；不向 Proposer 提供本段真实日期或收益）：
+
+- [R106-A blind exploration: steady leadership and cash timing](t3-thread://v2/abc1586d-4c34-4c47-85be-14ecad9ed3fb/thread:delegated-task:command%3Amcp%3Aba5754b4-257c-41ba-a17f-b2e4a302aeb2%3Adelegate-task%3Ar106a-steady-cash-codex-astra6-xhigh-20261211)。任务 ID `node:delegated-task:command%3Amcp%3Aba5754b4-257c-41ba-a17f-b2e4a302aeb2%3Adelegate-task%3Ar106a-steady-cash-codex-astra6-xhigh-20261211`。
+- [R106-C blind exploration: concentrated momentum and liquidity persist...](t3-thread://v2/abc1586d-4c34-4c47-85be-14ecad9ed3fb/thread:delegated-task:command%3Amcp%3Aba5754b4-257c-41ba-a17f-b2e4a302aeb2%3Adelegate-task%3Ar106c-momentum-cash-codex-astra6-xhigh-20261211)。任务 ID `node:delegated-task:command%3Amcp%3Aba5754b4-257c-41ba-a17f-b2e4a302aeb2%3Adelegate-task%3Ar106c-momentum-cash-codex-astra6-xhigh-20261211`。
+- [R106-D blind exploration: concentrated allocation and trend cash timing](t3-thread://v2/abc1586d-4c34-4c47-85be-14ecad9ed3fb/thread:delegated-task:command%3Amcp%3Aba5754b4-257c-41ba-a17f-b2e4a302aeb2%3Adelegate-task%3Ar106d-trend-cash-opencode-astra62-xhigh-20261211)。任务 ID `node:delegated-task:command%3Amcp%3Aba5754b4-257c-41ba-a17f-b2e4a302aeb2%3Adelegate-task%3Ar106d-trend-cash-opencode-astra62-xhigh-20261211`。
+
+B 的批次 `r106b-main-compression-cash` 与 `blind-r106b` 已就绪，尚未创建第六个 Agent；当前 A/C/D 与 R105 补证占四个计算名额，收到首个完成事件后派 B，期间不抢占或轮询。研究收益尚未验收，不声明25%目标达成。
