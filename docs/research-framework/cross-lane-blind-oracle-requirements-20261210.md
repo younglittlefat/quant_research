@@ -1,6 +1,8 @@
 # 跨 Lane 盲研黑箱（Blind Research Oracle）设计开发需求文档
 
-- **状态**：**已批准立项（2026-12-10）— M0a（只读历史净窗与 2010–2014 源审计）与 M1（跨 Lane 盲研核心层 + MCP Server）双线并行开发中**
+- **状态**：**M0a 与 M1 已通过 Root 独立验收并入库（2026-12-10）— 启动 M2（2010–2013 不可变补充冻结 + `trend_mainboard` / `trend_etf` / `aer_etf` 三适配器接入默认 Rust 服务）**
+  - **M0a 实证归档**：[m0-audit.md](../../reports/blind-oracle-m0-audit-20261210/m0-audit.md) · [m0-audit.json](../../reports/blind-oracle-m0-audit-20261210/m0-audit.json)（`2010–2014` 对 `trend_following` / `adaptive_etf_rotation` 均如实标为 `contaminated_retest`；Tushare 原生 `stk_limit` 自 `2007-01-04` 起可得；现有 CAS 已含 2014 全年，M2 仅补冻 `2010–2013` 967 个交易日 + 2009 热身）。
+  - **M1 验收归档**：`src/quant_research_blind_oracle/` **893 / 1,200 行**（零 `eval/exec` 纯 AST 沙盒 + 4 截止日未来投毒金丝雀 + 密钥匿名化 + 脱敏分档反馈 + MySQL/SQLite 双兼容预算账本）、`ops/blind_oracle/` **188 / 250 行**（4 工具 stdio MCP Server + Root CLI）、隔离单测 **33 passed**，受保护文件与 Rust 二进制零改动。
 - **立项日期**：2026-12-10
 - **架构共创**：Root (Gemini 4 Neon) × Claude Opus 5.5 (High)
 - **适用范围**：全部 6 条已注册 lane（`trend_following`、`adaptive_etf_rotation`、`bank_fire_cashflow`、`a_share_dividend_income`、`equity_market_neutral`、`financial_sector_tactical_allocation`）及未来新增跨市场 lane（美股、港股、商品期货）

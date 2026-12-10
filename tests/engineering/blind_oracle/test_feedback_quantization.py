@@ -1,0 +1,144 @@
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+import numpy as np
+import pytest
+
+from quant_research_blind_oracle import OracleError
+from quant_research_blind_oracle.feedback import LEAK, feedback, public_report, rank_ic, threshold_report
+from test_sandbox_and_budget import CAMPAIGN, SUBMIT, config, factory, observations, oracle_scratch
+
+
+def test_rank_ic_pairs_each_horizon_with_subsequent_real_sessions():
+    from scipy.stats import spearmanr
+    rng = np.random.default_rng(83)
+    x = rng.normal(size=(90, 7))
+    r = rng.normal(0, .03, size=x.shape)
+    r[8, 1], r[9, 2] = -1., np.nan
+    entities = tuple("abcdefg")
+    ic = rank_ic(x, dict(zip(entities[::-1], r.T[::-1])), entities)
+    for h in (1, 5, 10, 20, 60):
+        expected = spearmanr(x[4], np.prod(1+r[5:5+h], axis=0), nan_policy="omit").statistic
+        assert ic[f"rank_ic_{h}"][4] == pytest.approx(expected)
+        assert np.isnan(ic[f"rank_ic_{h}"][-h:]).all()
+
+
+def test_feedback_only_quantized_aggregate_diagnostics():
+    data = observations()
+    report = feedback(data, SUBMIT["regime_prediction"], 57)
+    assert not LEAK.search(report.serialized)
+    assert all(private not in report.serialized for private in ("fixture://", "600000", "2018-01-02", "N(t)"))
+    body = report.public()
+    assert "value_rank" not in body["metrics"]
+    assert "value_rank" in feedback(data, SUBMIT["regime_prediction"], 57, value_certified=True).public()["metrics"]
+    for name in ("net", "gross"):
+        r = data[name]
+        expected = round(float(np.mean(r)/np.std(r, ddof=1)*np.sqrt(252)), 1)
+        assert body["metrics"][name+"_sharpe"][0] == expected
+        assert all(v == round(v, 1) for v in body["metrics"][name+"_sharpe"])
+    excess = data["net"]-data["base"]
+    high = excess[data["dispersion"] >= 2/3].mean()
+    low = excess[data["dispersion"] < 1/3].mean()
+    assert body["prediction_hit"] == bool(high > low)
+    assert set(body["metrics"]) >= {f"rank_ic_{h}" for h in (1, 5, 10, 20, 60)}
+    assert report == feedback(data, SUBMIT["regime_prediction"], 57)
+    assert body["metrics"]["double_cost_delta"][0] == -.05
+    assert body["metrics"]["delay_delta"][0] == -.03
+    lo, hi, *_ = body["metrics"]["cagr_band"]
+    assert lo <= np.expm1(252*np.log1p(data["net"]).mean()) < hi
+    body["metrics"]["net_sharpe"][0] = .234567
+    with pytest.raises(OracleError, match="^FEEDBACK_LEAK$"):
+        public_report(body)
+
+
+@pytest.mark.parametrize("value", ["2025-03-04", "600000.SH", "AAPL", "N(t)", [1, 2, 3]])
+def test_serialization_rejects_unknown_fields_and_strings(value):
+    with pytest.raises(OracleError, match="^FEEDBACK_LEAK$"):
+        public_report({"status": "valid", "extra": value})
+    with pytest.raises(OracleError, match="^FEEDBACK_LEAK$"):
+        public_report({"threshold": value})
+
+
+def test_noisy_threshold_is_one_bit_and_repeatable():
+    net = np.array([-.01, .01]*6)
+    def call(seed):
+        return threshold_report(net, 0, 1, np.random.default_rng(seed)).public()
+    assert call(1) == call(1) == {"threshold": "fail"}
+    assert call(2) == {"threshold": "pass"}
+
+
+def test_mechanical_finalists_ties_and_holm_failure(oracle_scratch):
+    oracle = factory(oracle_scratch / "family.sqlite")
+    c = config()
+    c["budgets"] = {"V1": 6, "V2": 5}
+    oracle.init_campaign(CAMPAIGN, **c)
+    ledger = oracle.ledger
+    for n, (score, passed) in enumerate(((9, False), (.5, True), (2, True), (1, True))):
+        spec = dict(SUBMIT, hypothesis=f"Dispersion prediction {n}")
+        tid = ledger.reserve(CAMPAIGN, "V1", spec)
+        ledger.finish(CAMPAIGN, tid, status="done", feedback={"metrics": {"net_sharpe": [score, 0, 0]}})
+        if score == 2:
+            first = tid
+        if score == 1:
+            second = tid
+        tid = ledger.reserve(CAMPAIGN, "V2", spec)
+        ledger.finish(CAMPAIGN, tid, status="done", feedback={"threshold": "pass" if passed else "fail"})
+    assert oracle.seal_finalists(CAMPAIGN) == [first, second]
+    values = iter([.01, .03, None, .02])
+    def evaluator(cid, vault, weights):
+        p = next(values)
+        if p is None:
+            raise RuntimeError("private evaluator evidence")
+        return {"receipt": "verified-fixture", "p_value": p}
+    oracle.evaluate = evaluator
+    result = oracle.unseal_v3(CAMPAIGN)
+    assert list(result.values()) == [.04, .06, 1., .06]
+    assert ledger.audit(CAMPAIGN)["campaign"]["holm"] == result
+    ledger.store.close()
+
+
+def test_mcp_four_tools_across_real_stdio(oracle_scratch):
+    root = Path(__file__).resolve().parents[3]
+    db = oracle_scratch / "mcp.sqlite"
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join(map(str, (root/"src", Path(__file__).parent))),
+               BLIND_TEST_DATABASE=str(db), PYTHONDONTWRITEBYTECODE="1")
+    entry = ["--factory", "test_sandbox_and_budget:factory", "--campaign", CAMPAIGN]
+    def cli(*args):
+        return subprocess.run([sys.executable, "-m", "ops.blind_oracle.cli", *entry, *args],
+                              env=env, cwd=root, capture_output=True, text=True, check=True)
+    frozen = oracle_scratch/"frozen.json"
+    frozen.write_text(json.dumps(config()), encoding="utf8")
+    cli("init-campaign", str(frozen))
+    args = [sys.executable, "-m", "ops.blind_oracle.mcp_server", *entry]
+    with subprocess.Popen(args, cwd=root, env=dict(env, BLIND_TEST_NOISY="1"), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          text=True, stderr=subprocess.PIPE) as p:
+        def rpc(method, params, rid=1):
+            p.stdin.write(json.dumps(dict(jsonrpc="2.0", id=rid, method=method, params=params))+"\n")
+            p.stdin.flush()
+            reply = json.loads(p.stdout.readline())
+            assert (reply["jsonrpc"], reply["id"]) == ("2.0", rid)
+            return reply
+        def call(tool, **kw):
+            return rpc("tools/call", {"name": "oracle_"+tool, "arguments": dict(campaign_id=CAMPAIGN, **kw)})
+        try:
+            assert rpc("initialize", {"protocolVersion": "2025-06-18"})["result"]["capabilities"] == {"tools": {}}
+            tools = rpc("tools/list", {})["result"]["tools"]
+            assert {t["name"] for t in tools} == {"oracle_"+n for n in ("describe_schema", "submit", "get_feedback", "budget_status")}
+            def value(response):
+                return json.loads(response["result"]["content"][0]["text"])
+            assert value(call("describe_schema"))["features"] == ["return_rank"]
+            tid = value(call("submit", **SUBMIT))["trial_id"]
+            assert "metrics" in value(call("get_feedback", trial_id=tid))
+            assert value(call("budget_status"))["C5"] == 20
+            assert call("unseal_v3")["error"]["code"] == -32602
+            assert call("submit", **SUBMIT, vault="V3-Early")["result"]["isError"]
+            assert "error" in rpc("tools/call", {"name": "oracle_budget_status", "arguments": {"campaign_id": "other"}})
+        finally:
+            p.stdin.close()
+            p.wait(timeout=10)
+        assert p.returncode == 0 and not p.stderr.read()
+    assert json.loads(cli("budget-status").stdout)["C5"] == 20
+    assert "fixture://secret" in cli("audit-export").stdout

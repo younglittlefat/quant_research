@@ -74,6 +74,9 @@ try {
         if ($Full -or $dynamicRound) {
             $suite += 'tests/engineering/test_dynamic_etf_performance_regressions.py'
         }
+        if (($Full -or ($code -match '^(src/quant_research_blind_oracle|ops/blind_oracle|tests/engineering/blind_oracle)/')) -and (Test-Path 'tests/engineering/blind_oracle')) {
+            $suite += 'tests/engineering/blind_oracle'
+        }
         $suite += @($code -match '^tests/test_[^/]+\.py$')
         Invoke-Stage 'python' $python (@('-m', 'pytest', '-q') + @($suite | Sort-Object -Unique))
     }

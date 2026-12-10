@@ -1,0 +1,149 @@
+"""Quantize verified session-level evaluator observations before crossing the MCP boundary."""
+import json
+import re
+
+import numpy as np
+import pandas as pd
+
+from .schema import FeedbackReport, HORIZONS, PREDICTIONS, REGIMES, require
+
+FRICTION = ("commission_tax", "slippage", "limit_rejection", "halt_fraction", "t1_retention")
+STYLE = ("size_rank", "volatility_rank", "momentum_rank", "value_rank", "cluster_hhi")
+IC = tuple(f"rank_ic_{h}" for h in HORIZONS)
+DIAGNOSTICS = FRICTION + STYLE + IC + ("turnover", "holding_hhi", "top5_weight", "monotonicity", "neighbor_delta")
+RETURNS = ("net", "gross", "base", "double_cost", "delayed")
+BUCKETS = tuple(f"{r}_{b}" for r in REGIMES for b in ("low", "mid", "high"))
+METRICS = set(DIAGNOSTICS + BUCKETS) | {
+    "net_sharpe", "gross_sharpe", "cagr_band", "max_dd", "max_dd_duration", "underwater_1_5",
+    "underwater_6_20", "underwater_21_plus", "holding_p25", "holding_p50", "holding_p75",
+    "double_cost_delta", "delay_delta"}
+LEAK = re.compile(r"\b(?:19|20)\d{2}[-/]\d{1,2}[-/]\d{1,2}\b|\b\d{6,8}\b|\b[A-Z]{1,6}\.(?:SH|SZ|HK|US)\b|N\s*\(\s*t\s*\)", re.I)
+
+
+def rank_ic(scores, asset_returns, entities):
+    """Spearman IC pairs scores at t with compounded verified returns over (t,t+h]."""
+    require(set(asset_returns) == set(entities), "INVALID_DIAGNOSTIC")
+    daily = pd.DataFrame({e: asset_returns[e] for e in entities})
+    require(daily.shape == scores.shape and not (daily < -1).any().any(), "INVALID_DIAGNOSTIC")
+    x = pd.DataFrame(scores, columns=entities)
+    wipeout = daily.eq(-1)
+    logs = np.log1p(daily.mask(wipeout, 0))
+    out = {}
+    for h in HORIZONS:
+        growth = logs.rolling(h).sum()
+        future = growth.mask(growth.notna() & wipeout.rolling(h).max().eq(1), -np.inf).shift(-h)
+        ranks = x.where(future.notna()).rank(axis=1)
+        out[f"rank_ic_{h}"] = ranks.corrwith(future.rank(axis=1), axis=1).to_numpy()
+    return out
+
+
+def quantum(key):
+    if key == "cagr_band":
+        return .05
+    if key.endswith("sharpe"):
+        return .1
+    if key.startswith("holding_p") or key == "max_dd_duration":
+        return 1
+    return .0001 if key in ("commission_tax", "slippage") else .01
+
+
+def public_report(body):
+    require(isinstance(body, dict), "FEEDBACK_LEAK")
+    def number(value):
+        return type(value) in (float, int) and np.isfinite(value)
+    valid = body in ({"status": "valid"}, {"threshold": "pass"}, {"threshold": "fail"})
+    if set(body) == {"metrics", "prediction_hit"} and type(body["prediction_hit"]) is bool:
+        metrics = body["metrics"]
+        valid = isinstance(metrics, dict) and set(metrics) in (METRICS, METRICS - {"value_rank"})
+        if valid:
+            for key, values in metrics.items():
+                # [estimate, lower CI, upper CI]; CAGR adds its upper band edge.
+                if (not isinstance(values, list) or len(values) != (4 if key == "cagr_band" else 3)
+                        or not all(number(v) and round(round(v/quantum(key))*quantum(key), 4) == v
+                                   for v in values)):
+                    valid = False
+                    break
+    require(valid, "FEEDBACK_LEAK")
+    encoded = json.dumps(body, allow_nan=False, separators=(",", ":"))
+    require(not LEAK.search(encoded), "FEEDBACK_LEAK")
+    return FeedbackReport(encoded)
+
+
+def sharpe(x):
+    require(x.ndim == 1 and len(x) >= 2 and np.isfinite(x).all() and np.ptp(x) > 0, "UNDEFINED_SHARPE")
+    return float(x.mean() / x.std(ddof=1) * np.sqrt(252))
+
+
+def threshold_report(net, threshold, noise_scale, rng):
+    require(np.isfinite(threshold) and np.isfinite(noise_scale) and noise_scale > 0, "INVALID_THRESHOLD")
+    passed = sharpe(np.asarray(net, dtype=float)) >= threshold + rng.laplace(scale=noise_scale)
+    return public_report({"threshold": "pass" if passed else "fail"})
+
+
+def feedback(data, prediction, seed, *, value_certified=False):
+    """Daily verified inputs share the session axis. Holding ages may have multiple seats per day."""
+    require(prediction in PREDICTIONS, "INVALID_PREDICTION")
+    diagnostics = tuple(k for k in DIAGNOSTICS if k != "value_rank" or value_certified)
+    columns = RETURNS + diagnostics + REGIMES + ("holding_age",)
+    require(all(k in data for k in columns), "MISSING_DIAGNOSTIC")
+    a = {k: np.asarray(data[k], dtype=float) for k in columns}
+    n = len(a["net"])
+    for k, v in a.items():
+        require(v.ndim in ((1, 2) if k == "holding_age" else (1,)) and len(v) == n
+                and not np.isinf(v).any(), "INVALID_DIAGNOSTIC")
+        if k in RETURNS:
+            require(np.isfinite(v).all() and np.all(v > -1), "INVALID_RETURN")
+        if k in REGIMES:
+            require(np.all((v >= 0) & (v <= 1)), "INVALID_PIT_PERCENTILE")
+    buckets = {r: np.minimum((a[r]*3).astype(int), 2) for r in REGIMES}
+    excess = a["net"] - a["base"]
+
+    def summarize(ix):
+        net, gross = a["net"][ix], a["gross"][ix]
+        nav = np.exp(np.cumsum(np.log1p(net)))
+        dd = 1 - nav / np.maximum.accumulate(np.r_[1., nav])[1:]
+        underwater = dd > 0
+        edges = np.diff(np.r_[False, underwater, False].astype(int))
+        lengths = np.flatnonzero(edges == -1) - np.flatnonzero(edges == 1)
+        duration = lengths.max(initial=0)
+        cagr = np.expm1(252*np.log1p(net).mean())
+        with np.errstate(invalid="ignore"):
+            out = {k: np.nanmean(a[k][ix]) for k in diagnostics}
+            for r, bucket in buckets.items():
+                for i, label in enumerate(("low", "mid", "high")):
+                    selected = ix[bucket[ix] == i]
+                    out[f"{r}_{label}"] = 252*excess[selected].mean() if len(selected) else np.nan
+        out["turnover"] *= 252
+        out.update(net_sharpe=sharpe(net) if np.ptp(net) else np.nan,
+                   gross_sharpe=sharpe(gross) if np.ptp(gross) else np.nan,
+                   cagr_band=cagr, max_dd=dd.max(), max_dd_duration=duration,
+                   double_cost_delta=252*(a["double_cost"][ix]-net).mean(),
+                   delay_delta=252*(a["delayed"][ix]-net).mean())
+        for k, valid in zip(("underwater_1_5", "underwater_6_20", "underwater_21_plus"),
+                            (lengths <= 5, (lengths > 5) & (lengths <= 20), lengths > 20)):
+            out[k] = lengths[valid].sum()/n
+        for q, value in zip((25, 50, 75), np.nanpercentile(a["holding_age"][ix], [25, 50, 75])):
+            out[f"holding_p{q}"] = value
+        return out
+
+    observed = summarize(np.arange(n))
+    require(all(np.isfinite(list(observed.values()))), "INSUFFICIENT_DIAGNOSTIC")
+    rng = np.random.default_rng(seed)
+    samples = []
+    block = min(20, max(1, n//3))
+    for _ in range(128):
+        starts = rng.integers(n, size=(n+block-1)//block)
+        ix = ((starts[:, None]+np.arange(block)) % n).ravel()[:n]
+        samples.append(summarize(ix))
+    result = {}
+    for k, estimate in observed.items():
+        lo, hi = np.nanquantile([s[k] for s in samples], [.025, .975])
+        step = quantum(k)
+        if k == "cagr_band":
+            band = np.floor(estimate/.05)*.05
+            result[k] = [round(float(v), 2) for v in (band, band+.05, np.floor(lo/.05)*.05, np.ceil(hi/.05)*.05)]
+        else:
+            result[k] = [round(float(np.rint(v/step)*step), 4) for v in (estimate, lo, hi)]
+    regime, direction = prediction.split(":")
+    diff = observed[f"{regime}_high"] - observed[f"{regime}_low"]
+    return public_report({"metrics": result, "prediction_hit": bool(diff > 0 if direction == "high>low" else diff < 0)})

@@ -1,0 +1,146 @@
+"""Admission, causal validation and one-way feedback for a single registered lane per campaign."""
+from dataclasses import asdict
+import math
+
+import numpy as np
+
+from quant_research.core.evaluation import holm
+
+from .anonymizer import asset_halves, blind, keyed, real_scores
+from .feedback import feedback, public_report, rank_ic, threshold_report
+from .ledger import identity
+from .sandbox import run_signal
+from .schema import (ConstructionMenu, FUNDAMENTALS, OracleError, PREDICTIONS, SubmissionSpec,
+                     VAULTS, VaultSpec, fields_ok, require)
+
+
+class BlindOracle:
+    def __init__(self, ledger, adapters, evaluator, master_key):
+        require(isinstance(master_key, bytes) and len(master_key) >= 32, "SEED_REQUIRED")
+        self.ledger, self.adapters, self.evaluate, self.key = ledger, adapters, evaluator, master_key
+
+    def init_campaign(self, campaign_id, *, adapter, tags, features, menu, vaults, budgets,
+                      finalist_limit, threshold, noise_scale, c5_baseline, asset_split=True,
+                      pit_evidence=None):
+        self.adapters.resolve(adapter)
+        fields_ok(features)
+        require(len(set(features)) == len(features), "DUPLICATE_FEATURE")
+        choices = {"asset_class": ("equity", "etf", "futures"),
+                   "market": ("cn_a_main", "cn_etf", "us_eq", "hk_eq", "cn_fut"),
+                   "universe_type": ("cross_sectional", "time_series")}
+        require(set(tags) == set(choices) and all(tags[k] in v for k, v in choices.items()), "INVALID_TAG")
+        require(not (set(features) & FUNDAMENTALS) or
+                (pit_evidence and not adapter.startswith("trend")), "PIT_EVIDENCE_REQUIRED")
+        require(type(asset_split) is bool and (asset_split or tags["asset_class"] == "etf"), "ASSET_SPLIT_REQUIRED")
+        require(set(budgets) == {"V1", "V2"} and all(type(v) is int and v > 0 for v in budgets.values())
+                and budgets["V1"] <= 60 and budgets["V2"] <= 10
+                and type(finalist_limit) is int and 1 <= finalist_limit <= 5 and type(c5_baseline) is int
+                and c5_baseline >= 0 and math.isfinite(threshold) and math.isfinite(noise_scale)
+                and noise_scale > 0, "INVALID_BUDGET_RULE")
+        vaults = [asdict(VaultSpec(**v)) for v in vaults]
+        require({v["name"] for v in vaults} == set(VAULTS) and
+                len({(v["name"], v["view"]) for v in vaults}) == len(vaults) and
+                all(not v["view"] for v in vaults if not v["name"].startswith("V3")), "INVALID_VAULTS")
+        config = dict(adapter=adapter, tags=tags, features=sorted(features), menu=asdict(ConstructionMenu(**menu)),
+                      vaults=vaults, budgets=budgets, finalist_limit=finalist_limit, threshold=threshold,
+                      noise_scale=noise_scale, c5_baseline=c5_baseline, asset_split=asset_split,
+                      pit_evidence=pit_evidence, key_id=keyed(self.key, "identity", campaign_id).hex())
+        self.ledger.initialize(campaign_id, config)
+
+    def describe_schema(self, campaign_id):
+        c = self.ledger.state(campaign_id)["config"]
+        return {**{k: c[k] for k in ("tags", "features", "menu", "budgets")}, "predictions": PREDICTIONS,
+                "vaults": ["V0", "V1", "V2"], "V0_counted": False}
+
+    def budget_status(self, campaign_id):
+        state = self.ledger.state(campaign_id)
+        c, counts = state["config"], state["counts"]
+        return {"remaining": {v: n-counts[v] for v, n in c["budgets"].items()},
+                "C5": c["c5_baseline"]+sum(counts.values()), "V0": "unlimited"}
+
+    def _key(self, cid, config):
+        require(config["key_id"] == keyed(self.key, "identity", cid).hex(), "SEED_MISMATCH")
+        return keyed(self.key, "campaign", cid)
+
+    def _run(self, cid, c, vault, spec, seed):
+        adapter = self.adapters.resolve(c["adapter"])
+        outer = vault
+        if vault.name == "V2":
+            outer = VaultSpec(**next(v for v in c["vaults"] if v["name"] == "V1"))
+        entities = tuple(sorted(adapter.universe(cid, outer)))
+        if c["asset_split"] and vault.name in ("V1", "V2"):
+            half = asset_halves(entities, seed)[vault.name == "V2"]
+            entities = tuple(e for e in entities if e in half)
+        raw = adapter.features(cid, vault, entities, seed)
+        fields_ok(raw)
+        require(set(raw) == set(c["features"]), "FEATURE_CONTRACT")
+        tensor, order = blind(raw, entities, seed)
+        def number(domain):
+            return int.from_bytes(keyed(seed, domain, identity(spec.record()))[:8], "big")
+        scores = run_signal(spec.signal_code, tensor, number("canary"))
+        if vault.name == "V0":
+            return {"feedback": public_report({"status": "valid"}).public()}
+        canonical = real_scores(scores, order)
+        weights = adapter.target_weights(cid, vault, entities, canonical, dict(spec.construction))
+        data = self.evaluate(cid, vault, weights)
+        require(isinstance(data.get("receipt"), str) and data["receipt"].strip(), "VERIFIED_RECEIPT_REQUIRED")
+        result = {"receipt": data["receipt"]}
+        if vault.name == "V2":
+            report = threshold_report(data["net"], c["threshold"], c["noise_scale"],
+                                      np.random.default_rng(number("threshold")))
+        elif vault.name.startswith("V3"):
+            p = data.get("p_value")
+            require(type(p) in (float, int) and 0 <= p <= 1, "INVALID_P_VALUE")
+            return dict(result, p_value=p)
+        else:
+            require("asset_returns" in data, "MISSING_DIAGNOSTIC")
+            ic = rank_ic(canonical, data["asset_returns"], entities)
+            report = feedback({**data, **ic}, spec.regime_prediction, number("bootstrap"),
+                              value_certified="value_rank" in c["features"])
+        return dict(result, feedback=report.public())
+
+    def _execute(self, cid, tid, config, vault, spec, seed):
+        try:
+            result = self._run(cid, config, vault, spec, seed)
+        except Exception as exc:
+            error = exc if isinstance(exc, OracleError) else OracleError("EVALUATION_FAILED")
+            self.ledger.finish(cid, tid, status="failed", error=str(error))
+            raise OracleError(error.public_code()) from None
+        self.ledger.finish(cid, tid, status="done", **result)
+        return result
+
+    def submit(self, campaign_id, signal_code, construction, hypothesis, regime_prediction, vault="V1"):
+        require(vault in ("V0", "V1", "V2"), "VAULT_SEALED")
+        c = self.ledger.state(campaign_id)["config"]
+        seed = self._key(campaign_id, c)
+        spec = SubmissionSpec(signal_code, construction, hypothesis, regime_prediction)
+        ConstructionMenu(**c["menu"]).validate(construction)
+        v = VaultSpec(**next(v for v in c["vaults"] if v["name"] == vault))
+        tid = self.ledger.reserve(campaign_id, vault, spec.record())
+        self._execute(campaign_id, tid, c, v, spec, seed)
+        return {"trial_id": tid}
+
+    def get_feedback(self, campaign_id, trial_id):
+        trial = self.ledger.get(campaign_id, trial_id)
+        require(trial["vault"] in ("V0", "V1", "V2"), "VAULT_SEALED")
+        require(trial["status"] == "done", "FEEDBACK_UNAVAILABLE")
+        return public_report(trial["feedback"]).public()
+
+    def seal_finalists(self, campaign_id):
+        return self.ledger.seal(campaign_id)
+
+    def unseal_v3(self, campaign_id):
+        c = self.ledger.state(campaign_id)["config"]
+        seed = self._key(campaign_id, c)
+        jobs = self.ledger.open_batch(campaign_id)
+        pvalues = []
+        for tid, vault, spec in jobs:
+            try:
+                r = self._execute(campaign_id, tid, c, VaultSpec(**vault), SubmissionSpec(**spec), seed)
+                pvalues.append(r["p_value"])
+            except OracleError:
+                pvalues.append(1.)  # a failed evaluation remains in the precommitted family
+        adjusted = {job[0]: float(p) for job, p in zip(jobs, holm(pvalues))}
+        with self.ledger.locked(campaign_id) as (state, _):
+            state["holm"] = adjusted
+        return adjusted

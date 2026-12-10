@@ -47,6 +47,7 @@
     "../quant_research_signals/live/fire.py",
     "../quant_research_signals/live/t43.py",
     "../quant_research_signals/live/top1.py",
+    "../quant_research_signals/live/trend_mainboard_shadow.py",
     "core/lookahead_diagnostics.py",
     "core/precommitment.py",
     "core/wealth.py",
