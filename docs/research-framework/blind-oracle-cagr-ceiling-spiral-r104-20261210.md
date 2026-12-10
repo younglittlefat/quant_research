@@ -153,3 +153,9 @@ M3b 首场低波 MVP（`m3b-aer-mvp-01`）证明盲化 24 维 PIT 特征足以�
 6. worktree 待工作结束、改动集成、唯一证据归档并实际回读后逐个清理，同时注销相应临时 MCP。移除失败时，先核绝对源/目标及运行依赖，再将可丢弃副本移至 `D:/cleanup/blind-oracle-r106-20261211/` 并记录映射。仍被依赖的源码、工具链和唯一证据不挪入 cleanup。
 
 当前未产生 R106 收益结果，未宣称 25% 目标达成；本节不是已完成研究结案。
+
+### Stage 1 首个里程碑（2026-12-11，Agent 回报，待 Root 验收）
+
+- ETF `top_k=1 / weight_cap=1.0` 已被原菜单支持，本次只补验证，不新增实现层。Agent 已在现有 schema/market/oracle/feedback 中实现 `cash_gate_v1`，报告 off 保持旧定义、positive_score 仅影响候选/neighbor；真实 Rust 清仓及针对性测试仍在执行，尚未合入或准入。
+- Agent 验读的冻结 ETF packet 为 `987da1b8…`（短码仅用于进度识别，完整 SHA 待交付），58,609,768 bytes，1,878 只含 131 只历史退市。其 raw/master 的 `fund_basic` 仅有 code/name/list/delist/status，缺分类与分类历史可用日期。此事实仅覆盖已核材料，不证明其他归档无相应来源。
+- Root 已明确拆分验收：有界核查结束仍缺证据时，R106-C 的进攻分类池保留未准入；不扩大补采、不用当前名称或历史波动代替分类。现金门控通过后，A/B/D 可分别预检并派发，C 的缺口不阻挡其他方向。当前仍只有工程与 R105-D 补证两个 Agent 在工作。
