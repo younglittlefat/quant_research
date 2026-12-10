@@ -111,11 +111,27 @@ def serve(oracle, campaign, reader, writer):
         writer.flush()
 
 
+def preflight(oracle, campaign):
+    schema = oracle.describe_schema(campaign)
+    budget = oracle.budget_status(campaign)
+    return {"campaign_id": campaign, "features": len(schema["features"]), "menu": schema["menu"], "budget": budget}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--factory", default=DEFAULT_FACTORY)
     parser.add_argument("--campaign", required=True)
+    parser.add_argument("--preflight", action="store_true",
+                        help="Verify oracle schema and budget reads in the current environment, then exit.")
     args = parser.parse_args()
+    if args.preflight:
+        try:
+            summary = preflight(load_oracle(args.factory), args.campaign)
+        except Exception as exc:
+            print(f"PREFLIGHT_FAILED: {type(exc).__name__}: {exc}", file=sys.stderr)
+            raise SystemExit(1) from None
+        print(json.dumps(summary, ensure_ascii=True, allow_nan=False))
+        return
     with os.fdopen(os.dup(sys.stdout.fileno()), "wb") as protocol, open(os.devnull, "wb") as quiet:
         os.dup2(quiet.fileno(), sys.stdout.fileno())
         os.dup2(quiet.fileno(), sys.stderr.fileno())

@@ -95,8 +95,12 @@ class ConstructionMenu:
 
     def validate(self, construction):
         options = asdict(self)
+        def matches(key, value, option):
+            if key in ("volatility_target", "weight_cap"):
+                return type(value) in (int, float) and float(value) == float(option)
+            return type(value) is type(option) and value == option
         require(set(construction) == set(options) and all(
-            any(type(v) is type(option) and v == option for option in options[k])
+            any(matches(k, v, option) for option in options[k])
             for k, v in construction.items()), "INVALID_CONSTRUCTION")
 
 

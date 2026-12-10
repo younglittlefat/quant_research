@@ -260,3 +260,43 @@ def test_mcp_four_tools_across_real_stdio(oracle_scratch):
         assert p.returncode == 0 and not p.stderr.read()
     assert json.loads(cli("budget-status").stdout)["C5"] == 21
     assert "fixture://secret" in cli("audit-export").stdout
+
+
+def test_construction_menu_accepts_json_integer_for_unit_float_and_rejects_bool_and_float_ints():
+    from quant_research_blind_oracle.schema import ConstructionMenu
+    menu = ConstructionMenu(top_k=(3, 5), volatility_target=(0.5, 1.0), rebalance_step=(5,),
+                            weight_cap=(0.5, 1.0), mode=("long_only",))
+    base = dict(top_k=3, volatility_target=1, rebalance_step=5, weight_cap=1, mode="long_only")
+    menu.validate(base)
+    menu.validate({**base, "volatility_target": 1.0, "weight_cap": 0.5})
+    for bad in ({"volatility_target": True}, {"weight_cap": True}, {"top_k": 3.0},
+                {"rebalance_step": 5.0}, {"top_k": True}):
+        with pytest.raises(OracleError, match="INVALID_CONSTRUCTION"):
+            menu.validate({**base, **bad})
+
+
+def test_mcp_preflight_catches_sanitized_env_and_succeeds_when_configured(oracle_scratch):
+    root = Path(__file__).resolve().parents[3]
+    db = oracle_scratch / "preflight.sqlite"
+    fixture_env = dict(os.environ, PYTHONPATH=os.pathsep.join(map(str, (root/"src", Path(__file__).parent))),
+                       BLIND_TEST_DATABASE=str(db), PYTHONDONTWRITEBYTECODE="1")
+    entry = ["--factory", "test_sandbox_and_budget:factory", "--campaign", CAMPAIGN]
+    frozen = oracle_scratch / "frozen.json"
+    frozen.write_text(json.dumps(config()), encoding="utf8")
+    subprocess.run([sys.executable, "-m", "ops.blind_oracle.cli", *entry, "init-campaign", str(frozen)],
+                   env=fixture_env, cwd=root, capture_output=True, text=True, check=True)
+    ok = subprocess.run([sys.executable, "-m", "ops.blind_oracle.mcp_server", *entry, "--preflight"],
+                        env=fixture_env, cwd=root, capture_output=True, text=True, check=True)
+    payload = json.loads(ok.stdout)
+    assert payload["campaign_id"] == CAMPAIGN and payload["features"] == 1 and payload["budget"]["C5"] == 19
+    key_file = oracle_scratch / "dummy.key"
+    key_file.write_bytes(b"k" * 32)
+    stripped = {k: os.environ[k] for k in ("SYSTEMROOT", "PATH", "USERPROFILE", "LOCALAPPDATA") if k in os.environ}
+    stripped.update(PYTHONPATH=os.pathsep.join(map(str, (root/"src", root))),
+                    BT_ARCHIVE_ROOT=str(oracle_scratch), BLIND_ORACLE_KEY_FILE=str(key_file),
+                    PYTHONDONTWRITEBYTECODE="1")
+    fail = subprocess.run([sys.executable, "-m", "ops.blind_oracle.mcp_server",
+                           "--campaign", CAMPAIGN, "--preflight"],
+                          env=stripped, cwd=oracle_scratch, capture_output=True, text=True)
+    assert fail.returncode == 1
+    assert "PREFLIGHT_FAILED:" in fail.stderr and "MYSQL_" in fail.stderr

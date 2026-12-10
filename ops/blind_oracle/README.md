@@ -9,8 +9,11 @@ $env:BT_ARCHIVE_ROOT = '\\FNOS\quant\backtesting_archive'
 $binding = 'ops.blind_oracle.cli:make_oracle'
 $campaign = 'blind-01'
 python -m ops.blind_oracle.cli --factory $binding --campaign $campaign init-campaign frozen.json
+python -m ops.blind_oracle.mcp_server --factory $binding --campaign $campaign --preflight
 python -m ops.blind_oracle.mcp_server --factory $binding --campaign $campaign
 ```
+
+Run `--preflight` under the exact MCP launch environment (including `${MYSQL_*}` placeholders for clients that sanitize inherited environment variables) before handing the endpoint to a Proposer.
 
 ## Frozen campaign
 

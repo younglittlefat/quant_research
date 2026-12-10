@@ -213,3 +213,17 @@ def test_real_m3b_receipts_and_six_benchmarks():
         live_full = metrics(live_nav(svc.reader.store.archive_root).pct_change().fillna(0.))
         assert live_full['annual_return'] == pytest.approx(.07164944)
         assert live_full['max_drawdown'] == pytest.approx(-.15259030)
+
+
+def test_observatory_blind_ui_uses_institutional_terminology_only():
+    import re
+    banned = re.compile(r'战役|决赛者|封榜|拆封|黑箱|神谕')
+    root = WORKSPACE / 'src/quant_research_observatory'
+    hits = []
+    for path in root.rglob('*'):
+        if path.is_file() and path.suffix in {'.py', '.js', '.html', '.css'}:
+            text = path.read_text(encoding='utf-8')
+            for lineno, line in enumerate(text.splitlines(), 1):
+                if banned.search(line):
+                    hits.append(f'{path.relative_to(root)}:{lineno}: {line.strip()}')
+    assert hits == []
