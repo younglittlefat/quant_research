@@ -23,6 +23,7 @@ from quant_research_backtest_service.jobs import MySQLJobs
 from quant_research_backtest_service.protocol import verify_attestation
 from quant_research_backtest_service.qualification import _T43_ACCOUNT_FULL_SESSION_BAR, _TREND_FULL_SESSION_BAR
 from quant_research_observatory.data import ObservatoryData
+from quant_research_observatory.lookahead import CERTIFICATE_PATHS
 from quant_research_observatory.live import fetch_live
 from ops.backtest_service.verify import approved_release
 
@@ -30,9 +31,7 @@ from ops.backtest_service.verify import approved_release
 ROOT = Path(__file__).resolve().parents[1]
 SPIRAL_ERRATA = ROOT / 'reports/spiral-full-reaudit-20261208/errata.json'
 LIVE_AUDIT_ERRATA = ROOT / 'reports/live-deployed-strategies-audit-20261208/errata.json'
-AER_CERTIFICATES = ROOT / 'reports/aer-bias-audit-20261209/certificates.json'
-FIRE_CERTIFICATES = ROOT / 'reports/fire-bias-audit-20261210/certificates.json'
-ERRATA_FILES = (SPIRAL_ERRATA, LIVE_AUDIT_ERRATA, AER_CERTIFICATES, FIRE_CERTIFICATES)
+ERRATA_FILES = (SPIRAL_ERRATA, LIVE_AUDIT_ERRATA, *(ROOT / path for path in CERTIFICATE_PATHS.values()))
 
 
 def load_errata(paths=ERRATA_FILES):
@@ -40,7 +39,7 @@ def load_errata(paths=ERRATA_FILES):
     for path in paths:
         if path.is_file():
             doc = json.loads(path.read_bytes())
-            entries.extend(doc['nomination_errata'] if path in (AER_CERTIFICATES, FIRE_CERTIFICATES) else doc['entries'])
+            entries.extend(doc['nomination_errata'] if 'nomination_errata' in doc else doc['entries'])
     return entries
 
 
@@ -58,8 +57,10 @@ def apply_errata(rows, entries):
     """Bind historical result hashes and registered item IDs before merging versions."""
     exact = {(e['lane'], e['result_ref']['sha256']): contamination_status(e)
              for e in entries if e.get('binding') == 'exact_result' and contamination_status(e)}
+    per_comparison = {(e['lane'], e['comparison_id'], e['result_ref']['sha256']): contamination_status(e)
+                      for e in entries if e.get('binding') == 'exact_comparison' and contamination_status(e)}
     index = {(e['lane'], key): contamination_status(e) for e in entries
-             if e.get('binding') != 'exact_result' and contamination_status(e)
+             if e.get('binding') not in ('exact_result', 'exact_comparison') and contamination_status(e)
              for key in ((e.get('result_ref') or {}).get('sha256'), e['item'], e['role']) if key}
     identified = {}
     for row in rows:
@@ -70,7 +71,8 @@ def apply_errata(rows, entries):
             identified[row['lane'],row['candidate_id']] = status
     result = []
     for row in rows:
-        status = identified.get((row['lane'],row['candidate_id'])) or exact.get((row['lane'], row.get('result_sha256')))
+        status = (identified.get((row['lane'],row['candidate_id'])) or exact.get((row['lane'], row.get('result_sha256')))
+                  or per_comparison.get((row['lane'], row.get('comparison_id'), row.get('result_sha256'))))
         if status:
             row = {**row, 'qualified': False, 'hard_lookahead_contaminated': True, 'hard_lookahead_status': status,
                    'reasons': list(dict.fromkeys([*row.get('reasons', []), status]))}
@@ -85,10 +87,18 @@ def nomination_lists(rows, entries):
     blocked = [r for r in rows if contamination_status(r)]
     visible_refs = {(r['lane'], r.get('result_sha256')) for r in blocked}
     visible_roles = {(r['lane'], r['candidate_id'], r.get('run_id')) for r in blocked}
+    visible_comparisons = {(r['lane'], r.get('comparison_id'), r.get('result_sha256')) for r in blocked}
     for entry in entries:
+        if not contamination_status(entry):
+            continue
         digest = (entry.get('result_ref') or {}).get('sha256')
-        if (contamination_status(entry) and (entry['lane'], digest) not in visible_refs
-                and (digest or (entry['lane'], entry['role'], entry.get('run_id')) not in visible_roles)):
+        if entry.get('binding') == 'exact_comparison':
+            visible = (entry['lane'], entry['comparison_id'], digest) in visible_comparisons
+        elif digest:
+            visible = (entry['lane'], digest) in visible_refs
+        else:
+            visible = (entry['lane'], digest) in visible_refs or (entry['lane'], entry['role'], entry.get('run_id')) in visible_roles
+        if not visible:
             blocked.append({**entry, 'source': 'historical_erratum', 'qualified': False})
     return dict(evaluated_comparisons=len(latest), decision_counts=dict(Counter(r['lane'] for r in latest)),
                 performance_matches=len(winners), contaminated=blocked, historical_errata=entries,

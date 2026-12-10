@@ -17,6 +17,7 @@ const state = {
   sortMode: 'flat',
   query: '',
   usabilityFilter: 'all',
+  selectionFilter: 'all',
   filter: 'all',
   sort: 'annual_return',
   direction: -1,
@@ -145,7 +146,7 @@ function lookaheadBadgeHTML(lookahead, compact = false) {
   if (!lookahead || !lookahead.badge) return '';
   if (lookahead.usable === false) {
     const cls = lookahead.severity === 'critical' ? 'badge-danger-solid' : 'badge-danger';
-    return `<span class="badge ${cls}" title="${esc(lookahead.short_reason || '')}">${compact ? '不可用 · 前视偏差' : esc(lookahead.badge)}</span>`;
+    return `<span class="badge ${cls}" title="${esc(lookahead.short_reason || '')}">${compact && lookahead.status === 'unusable_hard_lookahead' ? '不可用 · 硬前视' : esc(lookahead.badge)}</span>`;
   }
   if (lookahead.status === 'verified_debiased') {
     return `<span class="badge badge-emerald" title="${esc(lookahead.short_reason || '')}">${compact ? '无前视认证' : esc(lookahead.badge)}</span>`;
@@ -179,6 +180,7 @@ async function changeScope(value) {
   state.lane = null;
   state.query = '';
   state.usabilityFilter = 'all';
+  state.selectionFilter = 'all';
   state.filter = 'all';
   state.tablePage = 0;
   state.comparisonGroup = 'all';
@@ -289,7 +291,7 @@ function renderNavigation() {
       return `<a href="#lane/${encodeURIComponent(id)}" class="nav-link ${isCurrent ? 'active' : ''}" ${isCurrent ? 'aria-current="page"' : ''}>
         <span class="nav-icon" aria-hidden="true">${icons[index % icons.length]}</span>
         <span class="nav-text">${esc(laneName(lane))}</span>
-        ${unusable > 0 ? `<span class="nav-warn-dot" title="含 ${unusable} 项前视偏差不可用策略" aria-hidden="true"></span>` : ''}
+        ${unusable > 0 ? `<span class="nav-warn-dot" title="含 ${unusable} 项历史比较不可用的策略" aria-hidden="true"></span>` : ''}
         <span class="nav-number">${number(stat(lane, 'strategies'))}</span>
       </a>`;
     }).join('')}`;
@@ -319,8 +321,8 @@ function summaryStrip(item) {
     ${summaryItem('去重策略', stat(item, 'strategies'), '按真实经济定义去重', 'tone-teal')}
     ${summaryItem('已有结果', stat(item, 'with_results'), '至少一个已核验研究窗口')}
     ${summaryItem('完整周期覆盖', stat(item, 'full_periods'), '同合同同资金全窗口复盘')}
-    ${summaryItem('前视偏差 · 不可用', unusable, '已审计硬前视/靶向补丁/幸存偏差，禁止采纳', unusable > 0 ? 'tone-danger' : '')}
-    ${summaryItem('无前视认证', debiased, '动态含退市全市场 + U6/U7盲测通过', debiased > 0 ? 'tone-emerald' : '')}
+    ${summaryItem('历史比较不可用', unusable, '含确认前视及既有选池或研究设计限制', unusable > 0 ? 'tone-danger' : '')}
+    ${summaryItem('无前视认证', debiased, '认证覆盖范围见逐策略证据', debiased > 0 ? 'tone-emerald' : '')}
   </section>`;
 }
 
@@ -371,7 +373,7 @@ function liveAuditBadge(audit) {
 }
 
 function evidenceNote() {
-  return `<aside class="evidence-note">${infoIcon}<p><strong>防前视审计原则</strong>：凡标注 <strong style="color:var(--danger)">「不可用 · 前视偏差」</strong> 的策略均已由官方审计证实存在申万2021行业回填、开盘读全日量价、事后靶向补丁或固定幸存名册等偏差，<strong>严禁据此实盘点名</strong>。<strong>研究 Base</strong> 是冻结同周期对照；<strong>股债参考</strong> 是市场参照；<strong>实盘</strong> 需独立账本证据。</p></aside>`;
+  return `<aside class="evidence-note">${infoIcon}<p><strong>防前视审计原则</strong>：已确认的前视反例、历史股票池覆盖和事后选型证据均可在策略详情中核对。<strong>研究 Base</strong> 是冻结同周期对照；<strong>股债参考</strong> 是市场参照；<strong>实盘</strong> 需独立账本证据。</p></aside>`;
 }
 
 function liveEvidence(data) {
@@ -399,6 +401,8 @@ function sourceDetails(data) {
     ['来源说明', source.note || source.description],
     ['AER 逐策略审计', data?.lane?.id === 'adaptive_etf_rotation' ? 'reports/aer-bias-audit-20261209/certificates.json' : null],
     ['FIRE 逐策略审计', data?.lane?.id === 'bank_fire_cashflow' ? 'reports/fire-bias-audit-20261210/certificates.json' : null],
+    ['逐策略偏差核验', ['trend_following', 'a_share_dividend_income', 'equity_market_neutral', 'financial_sector_tactical_allocation'].includes(data?.lane?.id)
+      ? `reports/remaining-bias-audit-20261210/${data.lane.id}/certificates.json` : null],
   ];
   return `<details class="source-details"><summary>数据来源、统计口径与前视审计出处</summary>${rows.filter(([, value]) => value).map(([label, value]) => `<p>${label}：<code>${esc(value)}</code></p>`).join('')}<p>前视偏差判定严格基于仓库官方审计报告与勘误清单（<code>reports/spiral-full-reaudit-20261208/errata.json</code>、<code>reports/live-deployed-strategies-audit-20261208/errata.json</code>、<code>reports/lookahead-audit-20261207/README.md</code>）及签名回执限制字段，不修改任何历史账户或研究账本。</p><p>默认范围为有本工程任务流程与冻结比较登记证据的策略；不同 lane 的资金、窗口与研究合同可能不同，不生成跨 lane 收益排名。统计缺失显示「—」，不填零。</p>${state.scope === 'historical_reference' ? `<p>旧库运行登记（run，非策略数）：${overviewLanes().map(lane => `${esc(laneName(lane))} ${number(lane.legacy?.registered_runs)}`).join('；')}。</p>` : ''}</details>`;
 }
@@ -471,14 +475,14 @@ function commitsHTML() {
 }
 
 function spiralCardHTML(item) {
-  const voided = !item.usable;
+  const voided = item.usable === false;
   const annTone = voided
     ? 'is-voided'
     : isNumber(item.best_annual_return) ? (item.best_annual_return >= 0 ? 'metric-positive' : 'metric-negative') : '';
-  return `<button type="button" class="spiral-card ${item.usable ? 'spiral-clean' : 'spiral-unusable'}"
-          data-jump-lane="${esc(item.lane)}" data-jump-query="${esc(item.query || '')}" data-jump-usability="${item.usable ? 'debiased' : 'unusable'}">
+  return `<button type="button" class="spiral-card ${item.usable ? 'spiral-clean' : voided ? 'spiral-unusable' : ''}"
+          data-jump-lane="${esc(item.lane)}" data-jump-query="${esc(item.query || '')}" data-jump-usability="${item.usable ? 'debiased' : voided ? 'unusable' : 'all'}">
     <div class="spiral-card-head">
-      <span class="badge ${item.usable ? 'badge-emerald' : 'badge-danger-solid'}">${esc(item.badge)}</span>
+      <span class="badge ${item.usable ? 'badge-emerald' : voided ? 'badge-danger-solid' : 'badge-warning'}">${esc(item.badge)}</span>
       <span class="spiral-card-title">${esc(item.label)}</span>
       ${item.window ? `<span class="spiral-card-window">${esc(item.window)} · ${esc(item.metric_basis || '252会话年化')}</span>` : ''}
     </div>
@@ -499,7 +503,7 @@ function spiralCardHTML(item) {
     </div>
     <p class="spiral-card-note">${esc(item.note)}</p>
     <div class="spiral-card-foot">
-      <span>${esc(item.lane_name)} · ${item.usable ? '查看去偏实账明细' : '查看作废依据与审计明细'}</span>
+      <span>${esc(item.lane_name)} · 查看逐项核验依据</span>
       <span aria-hidden="true">→</span>
     </div>
   </button>`;
@@ -509,16 +513,18 @@ function recentSpiralsHTML(data) {
   const spirals = list(data?.recent_spirals);
   if (!spirals.length) return '';
   const cleanSpirals = spirals.filter(item => item.usable);
-  const unusableSpirals = spirals.filter(item => !item.usable);
+  const unusableSpirals = spirals.filter(item => item.usable === false);
+  const mixedSpirals = spirals.filter(item => item.usable == null);
   return `<section class="spiral-section" aria-labelledby="spiral-heading">
     <div class="section-heading">
       <h2 id="spiral-heading">最近螺旋提升与防前视状态 <span>SPIRAL PROGRESS & AUDIT</span></h2>
       <p>统一口径：连续普通账户 252 会话年化（报告正文同步披露 365.25 日历 CAGR）</p>
     </div>
-    ${cleanSpirals.length ? `<p class="spiral-group-label">✓ 去偏动态全市场螺旋 · 1,878 只含退市 ETF · U6/U7 盲测与 9 周期独立起账通过</p>
+    ${cleanSpirals.length ? `<p class="spiral-group-label">逐策略通过无前视认证的轮次</p>
       <div class="spiral-grid">${cleanSpirals.map(spiralCardHTML).join('')}</div>` : ''}
-    ${unusableSpirals.length ? `<p class="spiral-group-label is-unusable">✕ 已审计作废的历史螺旋 · 存在前视偏差，严禁实盘采纳</p>
+    ${unusableSpirals.length ? `<p class="spiral-group-label is-unusable">历史比较不可用于实盘点名的轮次</p>
       <div class="spiral-grid spiral-grid-unusable">${unusableSpirals.map(spiralCardHTML).join('')}</div>` : ''}
+    ${mixedSpirals.length ? `<div class="spiral-grid">${mixedSpirals.map(spiralCardHTML).join('')}</div>` : ''}
   </section>`;
 }
 
@@ -539,7 +545,7 @@ function renderOverview() {
       </div>
     </div>
     ${data.error || data.stale || data.refreshing ? `<aside class="evidence-note warning">${infoIcon}<p>${esc(data.error || (data.refreshing ? '正在从真实来源构建并补齐研究快照；已读取部分可立即浏览，其余指标将在就绪后自动更新。' : '当前展示来源快照，部分信息可能尚未更新。'))}</p></aside>` : ''}
-    ${unusableTotal > 0 ? `<aside class="evidence-note danger">${alertIcon}<p><strong>防前视审计警示：</strong>当前范围共有 <strong class="danger-emph">${number(unusableTotal)} 项策略</strong> 存在已证实的前视偏差（涵盖红利 A–Z 批申万2021行业分类回填、趋势 R63–R88 事后靶向补丁与固定幸存名册，以及实盘审计硬前视项），网站已全部标明 <strong class="danger-emph">「不可用」</strong>，请勿用于实盘采纳。</p></aside>` : ''}
+    ${unusableTotal > 0 ? `<aside class="evidence-note danger">${alertIcon}<p><strong>防前视审计警示：</strong>当前范围共有 <strong class="danger-emph">${number(unusableTotal)} 项策略</strong> 的历史比较不可用于实盘点名。策略详情列明已复现的前视反例或适用的历史限制。</p></aside>` : ''}
     ${summaryStrip(data)}
     ${recentSpiralsHTML(data)}
     <section aria-labelledby="lane-heading">
@@ -732,22 +738,76 @@ function rankingsHTML(data) {
   return `<details class="ranking-evidence"><summary>同周期比较结果 <span id="ranking-group-count" data-total-groups="${rankings.length}">${rankings.length} 个独立比较组</span></summary><p>以下仅为各组在固定日期、资金、研究 Base 与情景下的历史年化结果；不代表原合同资格或无前视可用性。</p><div class="table-container"><table><thead><tr><th>比较组 / 实际窗口</th><th>起始资金</th><th>情景</th><th>组内候选</th><th>历史年化领先候选</th><th>年化收益</th></tr></thead><tbody>${rankings.map(item => `<tr><td>${esc(groupLabel(item.comparison_group))}<span class="comparison-window">${esc(item.start || '—')} — ${esc(item.end || '—')}</span></td><td>${number(item.initial_cash)}</td><td>${esc(item.scenario === 'normal' ? '标准情景' : item.scenario || '—')}</td><td>${number(item.candidate_count)}</td><td>${item.candidate_count > 1 && item.best?.candidate_id ? `<span title="比较记录 ${esc(item.best.comparison_id || '未提供')}">${esc(item.best.item_id || item.best.candidate_id)}</span>` : '候选不足以比较'}</td><td>${item.candidate_count > 1 ? pct(item.best?.metrics?.annual_return) : '—'}</td></tr>`).join('')}</tbody></table></div></details>`;
 }
 
-function usabilityPillsHTML(strategies) {
-  const total = strategies.length;
-  const unusable = strategies.filter(isUnusable).length;
-  const limited = strategies.filter(row => row.lookahead?.usable === null).length;
-  const usable = total - unusable - limited;
-  const debiased = strategies.filter(isVerifiedDebiased).length;
-  const pills = [
-    ['all', '全部策略', total, '', false, ''],
-    ['usable', '仅看可用', usable, '', usable === 0, ''],
-    ...(limited ? [['limited', '证据受限或待审', limited, '', false, '']] : []),
-    ...(unusable > 0 ? [['unusable', '前视偏差 · 不可用', unusable, 'pill-danger', false, '']] : []),
-    ...(debiased > 0 ? [['debiased', '无前视认证', debiased, 'pill-emerald', false, '']] : []),
-  ];
-  return `<div class="usability-pills" role="group" aria-label="前视偏差与可用性快速筛选">
-    ${pills.map(([key, label, count, cls, disabled, tip]) => `<button type="button" class="pill-button ${cls}" data-filter-pill="${key}" aria-pressed="${state.usabilityFilter === key}" ${disabled ? 'disabled' : ''} ${tip ? `title="${esc(tip)}"` : ''}>${esc(label)} <span>${number(count)}</span></button>`).join('')}
-  </div>`;
+const selectionHistory = {
+    historical_rank_reuse: '按历史排名入选或复用',
+    documented_retrospective_selection: '有历史择优或增列记录',
+    documented_retrospective_input_choice: '已有历史观察影响输入选择',
+    documented_retrospective_design: '已知前轮结果影响本轮设计',
+    historical_ranking_observed: '仅查到历史排名',
+    documented_window_reuse: '历史窗口复用',
+    documented_parent_result_reuse: '父策略结果复用',
+    documented_historical_parent_reuse: '父策略结果复用',
+    no_direct_evidence: '未查到直接选型证据',
+  };
+
+const selectionLabels = {
+  recorded: '历史择优或增列', design: '已知结果影响设计', exposure: '排名、父策略或窗口记录',
+  no_direct: '未查到直接选型证据', limited: '证据受限', pending: '已登记待前瞻',
+  failed: '已确认选择偏差', passed: '核验通过', unchecked: '尚未核验',
+};
+function selectionGroup(audit) {
+  const finding = list(audit?.findings).find(f => f.label === '选择偏差');
+  if (!finding) return 'unchecked';
+  if (finding.status === 'prospective_pending') return 'pending';
+  if (finding.status === 'fail') return 'failed';
+  if (finding.status === 'pass') return 'passed';
+  switch (audit.selection_finding) {
+    case 'historical_rank_reuse':
+    case 'documented_retrospective_selection': return 'recorded';
+    case 'documented_retrospective_design':
+    case 'documented_retrospective_input_choice': return 'design';
+    case 'historical_ranking_observed':
+    case 'documented_window_reuse':
+    case 'documented_parent_result_reuse':
+    case 'documented_historical_parent_reuse': return 'exposure';
+    case 'no_direct_evidence': return 'no_direct';
+    default: return 'limited';
+  }
+}
+function matchesTiming(row, key) {
+  const audit = row.lookahead || {};
+  switch (key) {
+    case 'all': return true;
+    case 'hard': return audit.status === 'unusable_hard_lookahead';
+    case 'history': return ['unusable_survivor_exposed', 'unusable_hindsight_patching'].includes(audit.status);
+    case 'limited': return audit.status === 'audit_limited';
+    case 'unchecked': return !audit.status || ['audit_pending', 'unchecked'].includes(audit.status);
+    case 'unusable': return isUnusable(row);
+    case 'usable': return audit.usable === true;
+    case 'debiased': return isVerifiedDebiased(row);
+    default: return false;
+  }
+}
+function auditFiltersHTML(allRows, candidates) {
+  const matchesSelection = (row, key) => key === 'all' || selectionGroup(row.lookahead) === key;
+  const allTiming = candidates.filter(row => matchesSelection(row, state.selectionFilter));
+  const allSelection = candidates.filter(row => matchesTiming(row, state.usabilityFilter));
+  function group(label, attribute, options, value, rows, matches) {
+    const buttons = Object.entries(options).filter(([key]) =>
+      key === 'all' || key === value || allRows.some(row => matches(row, key))
+    ).map(([key, name]) => {
+      const count = rows.filter(row => matches(row, key)).length;
+      const color = ['hard', 'failed'].includes(key) ? 'pill-danger' : key === 'debiased' ? 'pill-emerald' : '';
+      return `<button type="button" class="pill-button ${color}" ${attribute}="${key}" aria-pressed="${key === value}" ${!count && key !== value && key !== 'all' ? 'disabled' : ''}>${esc(name)} <span>${number(count)}</span></button>`;
+    });
+    return `<div class="usability-pills" role="group" aria-label="${label}"><strong class="audit-filter-label">${label}</strong>${buttons.join('')}</div>`;
+  }
+  const timing = { all: '全部', hard: '确认硬前视', history: '历史规则或选池限制', limited: '证据受限',
+                   debiased: '无前视认证', unchecked: '尚未核验' };
+  if (state.usabilityFilter === 'unusable') timing.unusable = '历史比较不可用';
+  if (allRows.some(row => row.lookahead?.usable)) timing.usable = '仅看可用';
+  return group('前视偏差', 'data-filter-pill', timing, state.usabilityFilter, allTiming, matchesTiming)
+    + group('选择偏差', 'data-selection-pill', {all: '全部', ...selectionLabels}, state.selectionFilter, allSelection, matchesSelection);
 }
 
 function renderLane() {
@@ -767,7 +827,7 @@ function renderLane() {
         <div class="lane-meta">${liveBadge(lane)}<span class="live-note">${esc(lane.live?.note || '研究 Base 与真实实盘分别核验。')}</span></div>
       </div>
     </div>
-    ${unusableCount > 0 ? `<aside class="evidence-note danger">${alertIcon}<p>已有 <strong class="danger-emph">${number(unusableCount)} 个策略</strong>的历史比较确认存在前视偏差。点开策略可查看原因，年化收益的删除线标出受影响的比较。</p></aside>` : ''}
+    ${unusableCount > 0 ? `<aside class="evidence-note danger">${alertIcon}<p>已有 <strong class="danger-emph">${number(unusableCount)} 个策略</strong>的历史比较不可用于实盘点名。点开策略可查看具体原因及受影响的比较。</p></aside>` : ''}
     ${summaryStrip(lane)}
     ${latestTaskPanel(lane)}
     ${data.refreshing || data.loading ? `<aside class="evidence-note warning">${infoIcon}<p>正在读取所选窗口的真实证据。结果就绪后将自动更新；缺失指标不参与排序。</p></aside>` : ''}
@@ -776,7 +836,7 @@ function renderLane() {
         <h2 id="strategies-heading">策略研究明细 <span>STRATEGY EXPLORER</span></h2>
         <p>点击任意策略行查看净值曲线与防前视审计证据</p>
       </div>
-      ${usabilityPillsHTML(allRows)}
+      <div id="bias-filters" class="bias-filters"></div>
       <div class="toolbar">
         ${periodControls(data)}
         ${benchmarkControl()}
@@ -819,7 +879,8 @@ function renderTable() {
   const target = $('#strategy-table');
   if (!target || !state.lane) return;
   const queryLower = state.query.trim().toLocaleLowerCase();
-  const rows = list(state.lane.strategies).filter(row => {
+  const allRows = list(state.lane.strategies);
+  const candidates = allRows.filter(row => {
     if (state.comparisonGroup !== 'all' && (state.comparisonGroup === 'unknown' ? comparisonGroup(row) !== null : comparisonGroup(row) !== state.comparisonGroup)) return false;
     if (state.windowFilter !== 'all' && rowWindowKey(row) !== state.windowFilter) return false;
     if (queryLower) {
@@ -827,14 +888,18 @@ function renderTable() {
       if (!hay.includes(queryLower)) return false;
     }
     const comparison = comparisonFor(row);
-    if (state.usabilityFilter === 'usable' && (isUnusable(row) || row.lookahead?.usable === null)) return false;
-    if (state.usabilityFilter === 'limited' && row.lookahead?.usable !== null) return false;
-    if (state.usabilityFilter === 'unusable' && !isUnusable(row)) return false;
-    if (state.usabilityFilter === 'debiased' && !isVerifiedDebiased(row)) return false;
     if (state.filter === 'results' && !Object.values(metricsFor(row)).some(isNumber)) return false;
     if (state.filter === 'qualified' && row.qualified !== true && comparison?.qualified !== true && row.qualification_status !== 'qualified') return false;
     return true;
-  }).sort((a, b) => {
+  });
+  const filterBox = $('#bias-filters');
+  const focused = document.activeElement?.closest('#bias-filters button');
+  const focusKey = focused?.dataset.filterPill ?? focused?.dataset.selectionPill;
+  const focusAttr = focused?.hasAttribute('data-selection-pill') ? 'data-selection-pill' : 'data-filter-pill';
+  filterBox.innerHTML = auditFiltersHTML(allRows, candidates);
+  if (focusKey) filterBox.querySelector(`[${focusAttr}="${focusKey}"]`)?.focus({preventScroll: true});
+  const rows = candidates.filter(row => matchesTiming(row, state.usabilityFilter)
+    && (state.selectionFilter === 'all' || selectionGroup(row.lookahead) === state.selectionFilter)).sort((a, b) => {
     if (state.sort !== 'name' && state.sortMode === 'grouped') {
       const ag = comparisonGroup(a), bg = comparisonGroup(b);
       if (ag !== bg) return ag ? bg ? ag.localeCompare(bg) : -1 : 1;
@@ -853,7 +918,7 @@ function renderTable() {
   const displayed = rows.slice(state.tablePage * pageSize, (state.tablePage + 1) * pageSize);
 
   const columns = [
-    ['name', '策略 / 候选 & 前视状态'],
+    ['name', '策略 / 候选与偏差核验'],
     ['context', '比较组 / 实际口径'],
     ['coverage', '窗口覆盖'],
     ['annual_return', '年化收益'],
@@ -865,9 +930,6 @@ function renderTable() {
     ['excess_market', `年化差 · ${benchmarkNames[state.benchmark]}`],
   ];
 
-  document.querySelectorAll('[data-filter-pill]').forEach(btn => {
-    btn.setAttribute('aria-pressed', String(btn.dataset.filterPill === state.usabilityFilter));
-  });
   document.querySelectorAll('[data-sort-mode]').forEach(btn => {
     btn.setAttribute('aria-pressed', String(btn.dataset.sortMode === state.sortMode));
   });
@@ -877,7 +939,7 @@ function renderTable() {
   if (groupCountEl) {
     const totalGroups = Number(groupCountEl.dataset.totalGroups || 0);
     const visibleGroups = new Set(rows.map(comparisonGroup).filter(Boolean)).size;
-    const isFiltered = state.query.trim() || state.usabilityFilter !== 'all' || state.filter !== 'all' || state.comparisonGroup !== 'all' || state.windowFilter !== 'all';
+    const isFiltered = state.query.trim() || state.usabilityFilter !== 'all' || state.selectionFilter !== 'all' || state.filter !== 'all' || state.comparisonGroup !== 'all' || state.windowFilter !== 'all';
     groupCountEl.textContent = isFiltered && totalGroups > 0
       ? `当前筛选涉及 ${visibleGroups} / ${totalGroups} 个独立比较组`
       : `${totalGroups} 个独立比较组`;
@@ -905,7 +967,7 @@ function renderTable() {
           const voided = comparisonUnusable(la, row);
           const rowCls = unusable ? 'strategy-row row-unusable' : clean ? 'strategy-row row-clean' : 'strategy-row';
           const pillCls = unusable ? 'round-unusable' : clean ? 'round-clean' : '';
-          const rowTitle = unusable ? `此策略存在前视偏差，历史数值不可用：${la.short_reason || ''}` : '';
+          const rowTitle = unusable ? `历史比较不可用：${la.short_reason || ''}` : '';
           return `<tr class="${rowCls}" data-open-strategy="${esc(sid)}" ${rowTitle ? `title="${esc(rowTitle)}"` : ''}>
             <td class="strategy-cell">
               <div class="strategy-cell-top">
@@ -916,7 +978,8 @@ function renderTable() {
                 <span class="strategy-code" title="${esc(row.item_id || sid)}">${esc(row.item_id || sid)}</span>
                 <span class="ownership-label">${esc(row.ownership_label || scopeNames[state.scope])}</span>
               </div>
-              ${la.badge ? `<div class="strategy-audit-line">${lookaheadBadgeHTML(la)}<span class="strategy-audit-reason ${clean ? 'is-clean' : ''}" title="${esc(la.short_reason || '')}">${esc(la.short_reason || '')}</span></div>` : ''}
+              ${la.badge ? `<div class="strategy-audit-line"><span class="audit-axis">前视</span>${lookaheadBadgeHTML(la)}<span class="strategy-audit-reason ${clean ? 'is-clean' : ''}" title="${esc(la.short_reason || '')}">${esc(la.short_reason || '')}</span></div>` : ''}
+              <div class="strategy-audit-line"><span class="audit-axis">选择</span><span class="selection-state">${esc(selectionLabels[selectionGroup(la)])}</span></div>
             </td>
             <td class="comparison-context-cell">${contextCell(row)}</td>
             <td class="coverage-cell" title="${esc(coverageTitle(row))}">${coverage(row)}</td>
@@ -939,13 +1002,13 @@ function renderTable() {
       </tbody>
     </table>
   </div>` : empty(
-    state.query || state.filter !== 'all' || state.usabilityFilter !== 'all' || state.comparisonGroup !== 'all' ? '没有匹配的策略' : '暂无可展示的策略',
-    state.query || state.filter !== 'all' || state.usabilityFilter !== 'all' || state.comparisonGroup !== 'all' ? '试试其他关键词，或点击「全部策略」重置筛选条件。' : '当前归属范围没有可展示的候选。',
+    state.query || state.filter !== 'all' || state.usabilityFilter !== 'all' || state.selectionFilter !== 'all' || state.comparisonGroup !== 'all' ? '没有匹配的策略' : '暂无可展示的策略',
+    state.query || state.filter !== 'all' || state.usabilityFilter !== 'all' || state.selectionFilter !== 'all' || state.comparisonGroup !== 'all' ? '可调整关键词或将两组偏差筛选分别切回「全部」。' : '当前归属范围没有可展示的候选。',
   )}
   <div class="table-footnote">
     <span class="table-result-status" role="status">共 ${number(rows.length)} 项策略 · ${esc(cohortLabel(state.cohort))}</span>
     ${pages > 1 ? `<div class="pagination"><button class="button button-quiet" data-action="previous-page" aria-label="上一页策略" ${state.tablePage === 0 ? 'disabled' : ''}>← 上一页</button><span>${state.tablePage + 1} / ${pages}</span><button class="button button-quiet" data-action="next-page" aria-label="下一页策略" ${state.tablePage >= pages - 1 ? 'disabled' : ''}>下一页 →</button></div>` : ''}
-    <span>红边与年化删除线 = 前视偏差不可用 · ✓ 表示完整周期已核验 · ${state.sortMode === 'grouped' ? '按比较组内排序' : '按所选列全局排序'}</span>
+    <span>红边与年化删除线表示历史比较不可用 · ✓ 表示完整周期已核验 · ${state.sortMode === 'grouped' ? '按比较组内排序' : '按所选列全局排序'}</span>
   </div>`;
 }
 
@@ -1107,43 +1170,45 @@ function comparisonRows(data) {
 
 function lookaheadBannerHTML(la) {
   if (!la || !la.badge) return '';
-  const findingStatus = { fail: '已确认偏差', limited: '证据受限', pass: '通过' };
-  const findings = list(la.findings).map(f =>
+  const findingStatus = { fail: '已确认偏差', limited: '证据受限', pass: '通过', prospective_pending: '已预登记 · 等待前瞻结果' };
+  const selection = list(la.findings).find(f => f.label === '选择偏差');
+  const selectionHTML = selection ? `<section class="selection-audit"><h3>选择偏差</h3><p><strong>${esc(selectionHistory[la.selection_finding] || selectionLabels[selectionGroup(la)])}</strong></p><p>${esc(selection.reason)}</p></section>` : '';
+  const findings = list(la.findings).filter(f => f !== selection).map(f =>
     `<p><strong>${esc(f.label)}</strong>${findingStatus[f.status] ? ' · ' + findingStatus[f.status] : ''} · ${esc(f.reason)}</p>`
   ).join('');
-  const example = la.example ? `<details class="source-details"><summary>复核订单所用的中央引用</summary>
+  const example = la.example ? `<details class="source-details"><summary>核验比较与原账引用</summary>
     <p>比较编号 <code>${esc(la.example.comparison_id)}</code></p>
     <p>当前结果 SHA-256 <code>${esc(la.example.result_sha256)}</code></p>
-    <p>候选普通账户 <code>${esc(la.example.account_id)}</code></p></details>` : '';
+    ${la.example.account_id ? `<p>候选普通账户 <code>${esc(la.example.account_id)}</code></p>` : ''}</details>` : '';
   if (la.usable === false) {
     return `<section class="lookahead-banner" role="alert">
       <div class="lookahead-banner-head">
-        <span class="lookahead-banner-title">${alertIcon}此策略不可用 — ${esc(la.badge)}</span>
+        <span class="lookahead-banner-title">${alertIcon}前视与历史可用性 · ${esc(la.badge)}</span>
         <span class="badge badge-danger-solid">禁止实盘采纳</span>
       </div>
       <p class="lookahead-banner-body">${esc(la.detail || la.short_reason)}</p>
       ${findings}${example}
       ${list(la.codes).length ? `<div class="lookahead-tags">${la.codes.map(tag => `<span class="lookahead-tag">${esc(tag)}</span>`).join('')}</div>` : ''}
       ${la.evidence_report ? `<p class="lookahead-evidence-ref">审计依据：${esc(la.evidence_report)}</p>` : ''}
-    </section>`;
+    </section>${selectionHTML}`;
   }
   if (la.status === 'verified_debiased') {
     return `<section class="lookahead-banner is-clean">
       <div class="lookahead-banner-head">
         <span class="lookahead-banner-title">${checkIcon}${esc(la.badge)}</span>
-        <span class="badge badge-emerald">零前视门禁通过</span>
+        <span class="badge badge-emerald">历史合同核验通过</span>
       </div>
       <p class="lookahead-banner-body">${esc(la.detail || la.short_reason)}</p>
-      ${findings}
+      ${findings}${example}
       ${list(la.codes).length ? `<div class="lookahead-tags">${la.codes.map(tag => `<span class="lookahead-tag">${esc(tag)}</span>`).join('')}</div>` : ''}
       ${la.evidence_report ? `<p class="lookahead-evidence-ref">研究文档：${esc(la.evidence_report)}</p>` : ''}
-    </section>`;
+    </section>${selectionHTML}`;
   }
   if (la.usable === null) {
     return `<section class="evidence-note warning"><div><strong>${esc(la.badge)}</strong>
-      <p>${esc(la.detail || la.short_reason)}</p>${findings}
+      <p>${esc(la.detail || la.short_reason)}</p>${findings}${example}
       ${la.evidence_report ? `<p>审计依据：${esc(la.evidence_report)}</p>` : ''}
-    </div></section>`;
+    </div></section>${selectionHTML}`;
   }
   return '';
 }
@@ -1538,6 +1603,7 @@ async function route() {
   if (nextLane !== state.laneId) {
     state.query = state.pendingQuery ?? '';
     state.usabilityFilter = state.pendingUsability ?? 'all';
+    state.selectionFilter = 'all';
     state.filter = 'all';
     state.pendingQuery = null;
     state.pendingUsability = null;
@@ -1754,9 +1820,10 @@ document.addEventListener('click', event => {
     return;
   }
 
-  const pillBtn = event.target.closest('button[data-filter-pill]');
+  const pillBtn = event.target.closest('button[data-filter-pill], button[data-selection-pill]');
   if (pillBtn && !pillBtn.disabled) {
-    state.usabilityFilter = pillBtn.dataset.filterPill;
+    if (pillBtn.hasAttribute('data-selection-pill')) state.selectionFilter = pillBtn.dataset.selectionPill;
+    else state.usabilityFilter = pillBtn.dataset.filterPill;
     state.tablePage = 0;
     renderTable();
     return;

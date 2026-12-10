@@ -1197,6 +1197,21 @@ main {
 }
 
 /* Quick Availability Filter Bar */
+.bias-filters {
+  border-block: 1px solid var(--line);
+  margin: 0 0 14px;
+}
+.bias-filters .usability-pills { margin: 0; padding: 8px 0; }
+.bias-filters .usability-pills + .usability-pills { border-top: 1px solid var(--line); }
+.audit-filter-label { min-width: 5em; font-size: .9rem; }
+.audit-axis { flex: none; color: var(--muted); font-size: .76rem; }
+.selection-state { color: var(--ink-secondary); font-size: .82rem; }
+.selection-audit { margin-block: 12px; padding: 12px 16px; border: 1px solid var(--line); border-radius: 8px; }
+.selection-audit h3 { margin: 0; font-size: 1rem; }
+.selection-audit p { margin: 6px 0 0; }
+@media (max-width: 600px) {
+  .audit-filter-label { flex-basis: 100%; }
+}
 .usability-pills {
   display: flex;
   align-items: center;

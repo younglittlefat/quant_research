@@ -18,7 +18,11 @@ SPIRAL_SUMMARY_PATH = Path('reports/spiral-full-reaudit-20261208/summary.json')
 LIVE_AUDIT_ERRATA_PATH = Path('reports/live-deployed-strategies-audit-20261208/errata.json')
 AER_AUDIT_PATH = Path('reports/aer-bias-audit-20261209/certificates.json')
 FIRE_AUDIT_PATH = Path('reports/fire-bias-audit-20261210/certificates.json')
-CERTIFICATE_PATHS = {'adaptive_etf_rotation': AER_AUDIT_PATH, 'bank_fire_cashflow': FIRE_AUDIT_PATH}
+REMAINING_AUDIT = Path('reports/remaining-bias-audit-20261210')
+REMAINING_LANES = ('trend_following', 'a_share_dividend_income', 'equity_market_neutral',
+                   'financial_sector_tactical_allocation')
+CERTIFICATE_PATHS = {'adaptive_etf_rotation': AER_AUDIT_PATH, 'bank_fire_cashflow': FIRE_AUDIT_PATH,
+                     **{lane: REMAINING_AUDIT/lane/'certificates.json' for lane in REMAINING_LANES}}
 
 # Confirmed hindsight-patching lineage documented in:
 # - reports/lookahead-audit-20261207/README.md
@@ -141,12 +145,19 @@ def load_audit_index(workspace_str: str):
                 'top_asset_share': c2.get('top_asset_share'),
                 'top_year_share': c2.get('top_year_share'),
             }
+    certificates = {lane: (_read_json_safe(root / path) or {}).get('strategies', {})
+                    for lane, path in CERTIFICATE_PATHS.items()}
+    legacy_selection = _read_json_safe(root / REMAINING_AUDIT / 'legacy-selection.json') or {}
+    for lane, selection in legacy_selection.items():
+        for sid, finding in selection['strategies'].items():
+            record = certificates.get(lane, {}).get(sid)
+            if record and record['comparison_digest'] == finding['comparison_digest']:
+                record['verdict']['selection_finding'] = finding['selection_finding']
     return {
         'errata_by_sha': errata_by_sha,
         'errata_by_key': errata_by_key,
         'trend_reaudit': trend_reaudit,
-        'certificates': {lane: (_read_json_safe(root / path) or {}).get('strategies', {})
-                         for lane, path in CERTIFICATE_PATHS.items()},
+        'certificates': certificates,
     }
 
 
@@ -302,26 +313,10 @@ def classify_strategy(strategy, comparisons=(), *, workspace=None):
         m = _TS_CODE_RE.match(primary_ts)
         round_num = int(m.group(1)) if m else None
 
-        # 3a. Debiased dynamic ETF spiral R89+ (verified lookahead-free)
         if round_num is not None and round_num >= 89:
-            formed_auth = any(
-                isinstance(r.get('qualification'), dict) and r['qualification'].get('formation_authenticated') is True
-                for r in comparisons
-            )
-            return {
-                'usable': True,
-                'status': 'verified_debiased',
-                'severity': 'clean',
-                'badge': '无前视认证 · 动态全市场',
-                'short_reason': f'R{round_num} 无幸存动态1,878只ETF · U6/U7盲测通过' + (' · 形成认证' if formed_auth else ''),
-                'detail': (
-                    f'R{round_num} 去偏动态 ETF 螺旋研究（方案 C）：使用 Tushare 全市场 1,878 只场内 ETF（含 131 只历史已退市/清盘基金）'
-                    '按形成日机械构建动态资产池，通过 U1–U15 截断/扰动、U6 证券代码双射盲测、U7 日历平移盲测及 C6=0 零定向补丁门禁，'
-                    '并附 2015–2019 跨周期独立早段验证。收益数据无前视偏差，可真实参考（是否适合实盘仍需核对收益/风险/成本表现）。'
-                ),
-                'codes': ['无前视认证', '1,878只含退市ETF', 'U6/U7通过', 'C6=0'],
-                'evidence_report': 'docs/research-framework/trend-debiased-aggressive-30-spiral-20261208.md',
-            }
+            reason = '此版本尚缺逐策略账户与形成时钟的对应核验。'
+            return dict(usable=None, status='audit_pending', severity='warning', badge='待审 · 当前版本',
+                        short_reason=reason, detail=reason, codes=[], evidence_report=None)
 
         # 3b. Trend R63-R88 audited spiral (unusable due to hindsight patching / survivor bias / exposed window)
         if round_num is not None and 63 <= round_num <= 88:
@@ -480,86 +475,37 @@ def annotate_snapshot(snapshot, *, workspace=None):
         snapshot['stats']['unusable_lookahead'] = overall['unusable']
         snapshot['stats']['verified_debiased'] = overall['verified_debiased']
 
-    # Build recent spiral round digest for overview visibility
-    spiral_round_notes = {
-        93: '日频40日低点通道退出、3×20全正、二次曲率、Omega 与低相关双席（正交机制摸底）',
-        92: '跳近月长动量、全池OLS截距、200日高点邻近度（早段+7.82%新高）与换席优势',
-        91: '强中长期入场+成交额续留（5.88×换手）、广度开关与波动清仓对照',
-        90: '低换手预算（6–15×）：成交额续留、三段最弱领涨、120日新高突破与负日承接',
-        89: '首轮全市场动态1,878只ETF（含131退市）高换手基线验证，证实摩擦吞噬毛利',
-    }
-    spiral_rounds = []
     trend_items = [s for s in snapshot.get('strategies', []) if s['lane'] == 'trend_following']
-    for rn in (93, 92, 91, 90, 89):
-        group = [s for s in trend_items if s.get('round_number') == rn]
+    groups = [(f'trend-R{rn}', f'趋势 R{rn}', f'TS{rn}-', '2026-12-07',
+               [s for s in trend_items if s.get('round_number') == rn]) for rn in (93, 92, 91, 90, 89)]
+    groups.extend([
+        ('trend-R63-R88', '趋势 R63–R88', 'TS88-', '2026-12-02',
+         [s for s in trend_items if isinstance(s.get('round_number'), int) and 63 <= s['round_number'] <= 88]),
+        ('dividend-A-Z', '红利 A–Z 批', 'DSZ', '2026-11-30',
+         [s for s in snapshot.get('strategies', []) if s['lane'] == 'a_share_dividend_income']),
+    ])
+    spiral_rounds = []
+    for card_id, label, query, end, group in groups:
         if not group:
             continue
+        stats = count_stats(group)
+        if stats['verified_debiased'] == len(group):
+            usable, status, badge = True, 'verified_debiased', '无前视认证'
+        elif stats['unusable'] == len(group):
+            statuses = {s['lookahead']['status'] for s in group}
+            usable, status, badge = False, next(iter(statuses)) if len(statuses) == 1 else 'unusable', '历史比较不可用'
+        else:
+            usable, status, badge = None, 'mixed_or_limited', '逐项查看认证'
         scored = [s for s in group if isinstance((s.get('metrics') or {}).get('annual_return'), (int, float))]
-        best = max(scored, key=lambda s: s['metrics']['annual_return']) if scored else None
-        spiral_rounds.append({
-            'id': f'trend-R{rn}',
-            'lane': 'trend_following',
-            'lane_name': '趋势跟随',
-            'label': f'趋势 R{rn} · 无前视动态 ETF',
-            'query': f'TS{rn}-',
-            'count': len(group),
-            'with_metrics': len(scored),
-            'usable': True,
-            'status': 'verified_debiased',
-            'badge': '无前视认证',
-            'window': '2020-01-02 → 2026-12-07',
-            'metric_basis': '252会话年化',
-            'best_item': best.get('item_id') if best else None,
-            'best_annual_return': best['metrics']['annual_return'] if best else None,
-            'best_max_drawdown': best['metrics']['max_drawdown'] if best else None,
-            'note': spiral_round_notes.get(rn, '1,878只含退市动态ETF · U6/U7盲测通过'),
-        })
-
-    r63_88 = [s for s in trend_items if isinstance(s.get('round_number'), int) and 63 <= s['round_number'] <= 88]
-    if r63_88:
-        scored = [s for s in r63_88 if isinstance((s.get('metrics') or {}).get('annual_return'), (int, float))]
-        best = max(scored, key=lambda s: s['metrics']['annual_return']) if scored else None
-        spiral_rounds.append({
-            'id': 'trend-R63-R88',
-            'lane': 'trend_following',
-            'lane_name': '趋势跟随',
-            'label': '趋势 R63–R88 · 历史螺旋（已审计作废）',
-            'query': 'TS88-',
-            'count': len(r63_88),
-            'with_metrics': len(scored),
-            'usable': False,
-            'status': 'unusable_hindsight_patching',
-            'badge': '不可用 · 靶向补丁/幸存偏差',
-            'window': '2020-01-02 → 2026-12-02',
-            'metric_basis': '252会话年化',
-            'best_item': best.get('item_id') if best else None,
-            'best_annual_return': best['metrics']['annual_return'] if best else None,
-            'best_max_drawdown': best['metrics']['max_drawdown'] if best else None,
-            'note': '事后幸存名册 (Base20/Old95) + 四级读账后定向补丁 (C6=4) + PBO 58.6%，A+C 点名 0 合格',
-        })
-
-    div_items = [s for s in snapshot.get('strategies', []) if s['lane'] == 'a_share_dividend_income']
-    if div_items:
-        scored = [s for s in div_items if isinstance((s.get('metrics') or {}).get('annual_return'), (int, float))]
-        best = max(scored, key=lambda s: s['metrics']['annual_return']) if scored else None
-        spiral_rounds.append({
-            'id': 'dividend-A-Z',
-            'lane': 'a_share_dividend_income',
-            'lane_name': 'A 股现金分红',
-            'label': '红利 A–Z 批 · 历史螺旋（已审计作废）',
-            'query': 'DSZ',
-            'count': len(div_items),
-            'with_metrics': len(scored),
-            'usable': False,
-            'status': 'unusable_hard_lookahead',
-            'badge': '不可用 · SW2021硬前视',
-            'window': '2020-01-02 → 2026-11-30',
-            'metric_basis': '252会话年化',
-            'best_item': best.get('item_id') if best else None,
-            'best_annual_return': best['metrics']['annual_return'] if best else None,
-            'best_max_drawdown': best['metrics']['max_drawdown'] if best else None,
-            'note': '115 项全量消费申万 2021 回填分类 (U3)，60 项改变选股目标，7 项公司行动未决，A+C 0 合格',
-        })
-
+        best = max(scored, key=lambda s: s['metrics']['annual_return']) if scored else {}
+        lane = group[0]['lane']
+        spiral_rounds.append(dict(
+            id=card_id, label=label, query=query, lane=lane, lane_name='趋势跟随' if lane == 'trend_following' else 'A 股现金分红',
+            count=len(group), with_metrics=len(scored), usable=usable, status=status, badge=badge,
+            window='2020-01-02 → ' + end, metric_basis='252会话年化', best_item=best.get('item_id'),
+            best_annual_return=best.get('metrics', {}).get('annual_return'),
+            best_max_drawdown=best.get('metrics', {}).get('max_drawdown'),
+            note=f"{len(group)} 项中，{stats['verified_debiased']} 项无前视认证，"
+                 f"{stats['unusable']} 项不可用，{stats['limited_or_pending']} 项证据受限或待审。"))
     snapshot['recent_spirals'] = spiral_rounds
     return snapshot

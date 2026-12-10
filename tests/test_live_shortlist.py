@@ -1,4 +1,5 @@
 import pytest
+from ops.live_shortlist import apply_errata
 
 from ops.live_shortlist import (incumbent_for, limitations, merge_versions, opening_issue,
                                 signed_opening_issue, standard_window, trial_incumbent)
@@ -8,6 +9,15 @@ from quant_research.core.live_selection import nomination_decision
 
 def account(net, drawdown, sessions=1636):
     return {'total_return': net, 'max_drawdown': drawdown, 'sessions': sessions}
+
+
+def test_shared_result_erratum_only_applies_to_its_comparison():
+    record = dict(lane='a_share_dividend_income', candidate_id='cid', item='item', result_sha256='a'*64)
+    rows = [dict(record, comparison_id=cid) for cid in ('continuous', '2025')]
+    erratum = dict(lane=record['lane'], comparison_id='continuous', result_ref={'sha256':'a'*64},
+                   binding='exact_comparison', hard_lookahead_contaminated=True)
+    affected, other = apply_errata(rows, [erratum])
+    assert affected['hard_lookahead_contaminated'] and not other.get('hard_lookahead_contaminated')
 
 
 @pytest.mark.parametrize('net,drawdown,expected', [

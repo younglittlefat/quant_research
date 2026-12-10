@@ -6,7 +6,7 @@ from fastapi.testclient import TestClient
 
 from quant_research_observatory.app import create_app
 from quant_research_observatory.data import ObservatoryData, project_index
-from quant_research_observatory.lookahead import AER_AUDIT_PATH, FIRE_AUDIT_PATH, comparison_digest, annotate_snapshot, classify_strategy
+from quant_research_observatory.lookahead import CERTIFICATE_PATHS, comparison_digest, annotate_snapshot, classify_strategy
 from test_observatory_app import service
 from test_observatory_data import write_ref
 
@@ -14,9 +14,7 @@ from test_observatory_data import write_ref
 WORKSPACE = Path(__file__).resolve().parents[1]
 
 
-@pytest.mark.parametrize(('lane', 'path'), [
-    ('adaptive_etf_rotation', AER_AUDIT_PATH), ('bank_fire_cashflow', FIRE_AUDIT_PATH),
-])
+@pytest.mark.parametrize(('lane', 'path'), CERTIFICATE_PATHS.items())
 def test_certificate_is_bound_to_current_owned_comparisons(tmp_path, lane, path):
     import json
 
@@ -80,9 +78,8 @@ def test_lookahead_classifies_dividend_trend_and_debiased_rounds():
         comparisons=[{'qualification': {'formation_authenticated': True}}],
         workspace=WORKSPACE,
     )
-    assert ts92['usable'] is True
-    assert ts92['status'] == 'verified_debiased'
-    assert '无前视认证' in ts92['badge']
+    assert ts92['usable'] is None
+    assert ts92['status'] == 'audit_pending'
 
     aer = classify_strategy(
         {'id': 'aer228', 'lane': 'adaptive_etf_rotation', 'item_id': 'AER228-05', 'aliases': ['AER228-05']},
@@ -209,10 +206,10 @@ def test_api_exposes_lookahead_stats_and_recent_spirals():
     svc._snapshot = snap
     with TestClient(create_app(svc, start=False)) as client:
         ov = client.get('/api/overview').json()
-        assert ov['lookahead_stats']['verified_debiased'] == 1
-        assert any(s['id'] == 'trend-R92' for s in ov['recent_spirals'])
+        assert ov['lookahead_stats']['verified_debiased'] == 0
+        assert next(s for s in ov['recent_spirals'] if s['id'] == 'trend-R92')['usable'] is None
         lane = client.get('/api/lanes/trend_following').json()
-        assert lane['strategies'][0]['lookahead']['status'] == 'verified_debiased'
+        assert lane['strategies'][0]['lookahead']['status'] == 'audit_pending'
         assert lane['strategies'][0]['round_label'] == 'R92'
 
 
