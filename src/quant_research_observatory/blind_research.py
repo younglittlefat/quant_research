@@ -12,7 +12,10 @@ from quant_research.core.evaluation import metrics
 from quant_research_backtest_service.daily import daily_release
 from quant_research_blind_oracle.feedback import public_report
 from .blind_benchmarks import GROUPS, LABELS, market_series, verified_frame
-from .blind_nomination import nomination_review, continuous_window, has_nomination, R107_CAMPAIGNS, r107_nomination_review, ALLOCATION, allocation_finalists
+from .blind_nomination import (nomination_review, continuous_window, has_nomination, R107_CAMPAIGNS,
+                               R108_CAMPAIGNS, r107_nomination_review, r108_nomination_review,
+                               ALLOCATION, allocation_finalists, R108_COMBINATION, r108_combination_finalists,
+                               r108_campaign_finalists)
 
 
 LOG = logging.getLogger(__name__)
@@ -253,6 +256,8 @@ class BlindResearch:
         try:
             if batch in R107_CAMPAIGNS:
                 return r107_nomination_review(self.installation[1], self.workspace, batch, candidate)
+            if batch in R108_CAMPAIGNS:
+                return r108_nomination_review(self.installation[1], self.workspace, batch, candidate)
             return nomination_review(self.installation[1], self.workspace, candidate)
         except (OSError, ValueError, KeyError) as exc:
             if not isinstance(exc, FileNotFoundError):
@@ -392,6 +397,7 @@ class BlindResearch:
         for note in notes['paths']:
             batch = indexed.get(note.get('campaign'))
             item = {k: note[k] for k in ('id', 'title', 'conclusion')}
+            item['title'] = 'R107 · ' + item['title']
             item.update(status='待完成', comparisons=[], reports=[])
             unlocked = not note.get('campaign') or (batch and batch['phase'] == 'unsealed')
             if batch:
@@ -428,29 +434,138 @@ class BlindResearch:
                 except (OSError, ValueError, KeyError):
                     LOG.warning('Allocation projection unavailable', exc_info=True)
             paths.append(item)
-        return dict(title=notes['title'], objective='完整 V1 普通扣费净年化 >25%', paths=paths,
+        r108_titles = {'r108a-aer17-persistence': ('A', '持续选强与衰减'),
+                       'r108b-aer17-volume-breakout': ('B', '量价突破与趋势启动'),
+                       'r108d-aer17-exit-recovery': ('D', '全市场退出与恢复')}
+        r108_conclusions = {
+            'A': '13个新定义均形成不同目标；完整V1最佳21.77%，未达25%。锁定后的2020连续账户未超过父策略，停止本轮近似调参，不代表选强路线穷尽。',
+            'B': '17个新定义均形成不同目标；完整V1最佳21.92%，为本轮最高，仍未达25%。B09连续账户24.85%是后续线索，不能换窗口宣布达标。',
+            'D': '17个新定义中1个与父策略目标相同；完整V1最佳20.93%，未达25%。退出规则有历史改善，但不能将同一窗口的阈值通过当作独立确认。',
+        }
+        for campaign, (route, title) in r108_titles.items():
+            batch = indexed.get(campaign)
+            if batch:
+                item = dict(id='R108-' + route, title='R108 ' + route + ' · ' + title,
+                            conclusion=r108_conclusions[route] + ' 均为已暴露历史复测，实盘点名证据未完成。',
+                            batch=batch, status=batch['promotion_status'], reports=[], comparisons=[])
+                try:
+                    for candidate in r108_campaign_finalists(self.installation[1], self.workspace, campaign):
+                        nomination = self._nomination(campaign, dict(
+                            id=candidate['trial_id'], definition=candidate['definition_sha256']))
+                        comparison = dict(id=candidate['trial_id'], batch_id=campaign,
+                                          definition=candidate['definition_sha256'],
+                                          qualification=None if nomination is None else nomination.get('qualified'))
+                        if candidate.get('v1'):
+                            original = candidate['v1']
+                            try:
+                                frame, base_frame = self._accounts(original['run_id'] + '/' + original['artifact_sha256'])
+                                comparison['v1'] = {**metrics(frame.daily_return),
+                                                    'base_metrics': metrics(base_frame.daily_return) if base_frame is not None else None,
+                                                    'run_id': original['run_id'],
+                                                    'artifact_sha256': original['artifact_sha256']}
+                            except (OSError, ValueError, KeyError):
+                                comparison['v1'] = {'status': 'unavailable'}
+                        if nomination and nomination['status'] != 'unavailable':
+                            try:
+                                frame, base_frame = self._window_account(continuous_window(nomination))
+                                self._check_window(continuous_window(nomination), frame)
+                                comparison['continuous'] = {**metrics(frame.daily_return),
+                                    'base_metrics': metrics(base_frame.daily_return) if base_frame is not None else None}
+                            except (OSError, ValueError, KeyError):
+                                comparison['continuous'] = {'status': 'unavailable'}
+                        item['comparisons'].append(comparison)
+                    if item['comparisons']:
+                        item['status'] = batch['promotion_status']
+                except (OSError, ValueError, KeyError):
+                    LOG.warning('R108 %s projection unavailable', route, exc_info=True)
+                paths.append(item)
+        if any(campaign in indexed for campaign in r108_titles):
+            item = dict(id='R108-C', title='R108 C · 固定选强 × 门控', status='状态待核验',
+                        conclusion='白盒组合状态及账户证据待接入。', comparisons=[], reports=[])
+            try:
+                for candidate in r108_combination_finalists(self.installation[1], self.workspace):
+                    nomination = self._nomination(R108_COMBINATION, dict(
+                        id=candidate['trial_id'], definition=candidate['definition_sha256']))
+                    if nomination['status'] == 'unavailable':
+                        continue
+                    comparison = dict(id=candidate['trial_id'], batch_id=R108_COMBINATION,
+                                      definition=candidate['definition_sha256'])
+                    if candidate.get('v1'):
+                        original = candidate['v1']
+                        try:
+                            frame, base_frame = self._accounts(original['run_id'] + '/' + original['artifact_sha256'])
+                            comparison['v1'] = {**metrics(frame.daily_return),
+                                'base_metrics': metrics(base_frame.daily_return) if base_frame is not None else None,
+                                'run_id': original['run_id'], 'artifact_sha256': original['artifact_sha256']}
+                        except (OSError, ValueError, KeyError):
+                            comparison['v1'] = {'status': 'unavailable'}
+                    window = continuous_window(nomination)
+                    try:
+                        frame, _ = self._window_account(window)
+                        self._check_window(window, frame)
+                        comparison['continuous'] = metrics(frame.daily_return)
+                    except (OSError, ValueError, KeyError):
+                        comparison['continuous'] = {'status': 'unavailable'}
+                    item['comparisons'].append(comparison)
+                if item['comparisons']:
+                    item.update(status='已核连续账户', conclusion='五个冻结组合完整V1最高21.38%，均未达25%；仅C03普通执行四格交互为正。三个锁定组合连续账户最高23.53%，历史窗口为已暴露复测，实盘点名证据未完成。')
+                report = self.workspace / 'reports/blind-oracle-r108-20261211/validation/root-closeout.md'
+                if report.is_file():
+                    item['reports'].append(dict(title='R108 范围、结论与墙钟验收', path=str(report.relative_to(self.workspace)), text=report.read_text(encoding='utf8')))
+            except (OSError, ValueError, KeyError):
+                LOG.warning('R108 combination projection unavailable', exc_info=True)
+            paths.append(item)
+        return dict(title='R107 / R108 研究结论', objective='完整 V1 普通扣费净年化 >25%', paths=paths,
                     note='研究说明不替代账户证据；收益来自已核账表。技术排除不等于收益失败。')
 
     @staticmethod
     def _check_window(window, frame):
-        if window['vault'] == 'Continuous' and (len(frame), frame.index[0], frame.index[-1]) != (
+        if (window['vault'] == 'Continuous' or 'account_refs' in window) and (len(frame), frame.index[0], frame.index[-1]) != (
                 window['sessions'], window['start'], window['end']):
             raise ValueError('连续账户区间与归档复核不符')
 
     def _window_account(self, window):
+        if 'account_refs' in window:
+            refs = window['account_refs']
+            frame, base = self._review_account(refs['candidate']), self._review_account(refs['base'])
+            if not frame.index.equals(base.index):
+                raise ValueError('连续账户与研究基准交易日不匹配')
+            return frame, base
         if window['vault'] == 'Continuous':
-            if 'account_refs' in window:
-                refs = window['account_refs']
-                frame, base = self._review_account(refs['candidate']), self._review_account(refs['base'])
-                if not frame.index.equals(base.index):
-                    raise ValueError('连续账户与研究基准交易日不匹配')
-                return frame, base
             return self._accounts(window['receipt'], continuous=True)
         return self._accounts(window['receipt'])
 
     def curves(self, batch, tid):
-        if batch == ALLOCATION:
-            candidates = allocation_finalists(self.installation[1], self.workspace)
+        if batch == R108_COMBINATION:
+            try:
+                candidates = (r108_combination_finalists(self.installation[1], self.workspace)
+                              if batch == R108_COMBINATION else
+                              r108_campaign_finalists(self.installation[1], self.workspace, batch))
+            except (OSError, ValueError, KeyError):
+                LOG.warning('R108 projection unavailable for %s', batch, exc_info=True)
+                return dict(locked=False, trial_id=tid, windows=[],
+                            nomination=dict(status='unavailable', title='2020 起连续账户点名复核',
+                                            summary='归档复核暂不可核验。'))
+            candidate = next((r for r in candidates if r['trial_id'] == tid), None)
+            if candidate is None:
+                raise HTTPException(404, 'R108 入围候选不存在')
+            nomination = self._nomination(batch, dict(id=tid, definition=candidate['definition_sha256']))
+            windows = [] if nomination is None or nomination['status'] == 'unavailable' else [continuous_window(nomination)]
+            if candidate.get('windows'):
+                windows = [dict(w) for w in candidate['windows']] + windows
+            elif candidate.get('v1'):
+                original = candidate['v1']
+                windows.insert(0, dict(id='v1-' + tid, vault='V1', status='done', diagnostic=False,
+                                       receipt=original['run_id'] + '/' + original['artifact_sha256'], **original['window']))
+            adapter, asset_class = 'aer_etf', 'etf'
+        elif batch == ALLOCATION:
+            try:
+                candidates = allocation_finalists(self.installation[1], self.workspace)
+            except (OSError, ValueError, KeyError):
+                LOG.warning('Configuration projection unavailable for %s', batch, exc_info=True)
+                return dict(locked=False, trial_id=tid, windows=[],
+                            nomination=dict(status='unavailable', title='2020 起连续账户点名复核',
+                                            summary='归档复核暂不可核验。'))
             candidate = next((r for r in candidates if r['trial_id'] == tid), None)
             if candidate is None:
                 raise HTTPException(404, '配置候选不存在')
@@ -481,11 +596,15 @@ class BlindResearch:
                     window['annual_excess'] = (annual.daily_return - annual.base).to_dict()
                 nav = (1. + frame.daily_return).cumprod()
                 lines.update(market_series(adapter, nav, self.store.archive_root, self.benchmarks))
-                if window['vault'] == 'Continuous' and nomination:
-                    parents = [r for r in nomination.get('account_refs', []) if r['role'] == 'parent' and r['scenario'] == 'normal']
+                if window.get('account_refs', {}).get('parent') or (window['vault'] == 'Continuous' and nomination):
+                    parent_ref = window.get('account_refs', {}).get('parent')
+                    parents = ([parent_ref] if parent_ref else
+                               [r for r in nomination.get('account_refs', []) if r['role'] == 'parent' and r['scenario'] == 'normal'])
                     if parents:
                         parent = self._review_account(parents[0])
                         self._check_window(window, parent)
+                        if not parent.index.equals(frame.index):
+                            raise ValueError('连续账户与父策略交易日不匹配')
                         lines['parent'] = series(parent)
                 window['series'] = lines
             except (OSError, ValueError, KeyError):

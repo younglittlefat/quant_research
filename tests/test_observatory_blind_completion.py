@@ -17,7 +17,7 @@ from quant_research.core.evaluation import metrics
 from quant_research_observatory.app import DashboardService, create_app
 from quant_research_observatory.blind_nomination import (
     ACCEPTANCE, CAMPAIGN, DEFINITIONS, REVIEW_BYTES, REVIEW_SHA, _archived_json, nomination_review, read_review,
-    R107_REF, r107_nomination_review, continuous_window,
+    R107_REF, R108_REF, r107_nomination_review, r108_nomination_review, continuous_window,
 )
 from quant_research_observatory.blind_research import BlindResearch, read_account, series
 from quant_research_observatory.data import ObservatoryData
@@ -25,6 +25,36 @@ from quant_research_observatory.data import ObservatoryData
 
 WORKSPACE = Path(__file__).resolve().parents[1]
 ROOT = '/api/blind-research'
+
+
+@pytest.mark.parametrize('batch', ['r108a-aer17-persistence', 'r108b-aer17-volume-breakout',
+                                  'r108d-aer17-exit-recovery'])
+def test_r108_blind_curves_keep_original_v2_and_followup_windows(tmp_path, monkeypatch, batch):
+    br = BlindResearch(None, None, tmp_path)
+    br.installation = ('fixture_', tmp_path)
+    candidate = dict(id='candidate', definition='digest', vault='V1', status='done', receipt='original')
+    rows = [candidate] + [dict(id=v, vault=v, definition='digest', finalist='candidate',
+                              status='done', receipt=v) for v in ['V2', 'V3-Early', 'V3-Recent']]
+    state = dict(phase='unsealed', finalists=['candidate'], config=dict(adapter='aer_etf', tags={'asset_class':'etf'}))
+    monkeypatch.setattr(br, '_snapshot', lambda *a, **kw: (state, rows))
+    monkeypatch.setattr(br, '_nomination', lambda *a: None)
+    monkeypatch.setattr(br, '_window_account', lambda *a: (_ for _ in ()).throw(ValueError('offline')))
+    assert [w['vault'] for w in br.curves(batch, 'candidate')['windows']] == ['V1', 'V2', 'V3-Early', 'V3-Recent']
+    state['phase'] = 'sealed'
+    assert br.curves(batch, 'candidate') == {'locked': True}
+
+
+def test_r108_explicit_window_uses_cross_run_base_and_checks_calendar(tmp_path, monkeypatch):
+    br = BlindResearch(None, None, tmp_path)
+    frame = pd.DataFrame({'daily_return':[0., .1]}, index=['2018-01-02', '2018-01-03'])
+    monkeypatch.setattr(br, '_review_account', lambda ref: frame)
+    monkeypatch.setattr(br, '_accounts', lambda *a: pytest.fail('Base is from a separate verified run'))
+    window = dict(vault='V1', account_refs={'candidate':'candidate', 'base':'base'},
+                  start='2018-01-02', end='2018-01-03', sessions=2)
+    assert br._window_account(window) == (frame, frame)
+    br._check_window(window, frame)
+    with pytest.raises(ValueError):
+        br._check_window(dict(window, sessions=3), frame)
 
 
 class FinishedLedger:
@@ -181,6 +211,29 @@ def test_archive_failure_is_visible_without_inventing_a_continuous_account(tmp_p
     assert 'metrics' not in curve['windows'][0]
 
 
+def test_r108_projection_requires_archived_bytes_and_locked_definition(tmp_path):
+    batch, tid, definition = 'r108a-aer17-persistence', 'a'*32, 'b'*64
+    projection = dict(schema='qr-r108-nomination-projection-v1', campaign_ids=[batch],
+                      finalists=[dict(batch_id=batch, trial_id=tid, definition_sha256=definition,
+                                      nomination=dict(status='unobserved', title='复核', summary=''))])
+    raw = json.dumps(projection).encode()
+    digest = sha256(raw).hexdigest()
+    path = tmp_path/'quant_research/objects/sha256'/digest[:2]/digest[2:4]/digest
+    path.parent.mkdir(parents=True)
+    path.write_bytes(raw)
+    sidecar = tmp_path/R108_REF
+    sidecar.parent.mkdir(parents=True)
+    sidecar.write_text(json.dumps(dict(sha256=digest, bytes=len(raw))))
+    candidate = dict(id=tid, definition=definition)
+    assert r108_nomination_review(tmp_path, tmp_path, batch, candidate)['status'] == 'unavailable'
+    with pytest.raises(ValueError, match='候选定义'):
+        r108_nomination_review(tmp_path, tmp_path, batch, dict(candidate, definition='changed'))
+    path.write_bytes(b'corrupt')
+    br = BlindResearch(SimpleNamespace(archive_root=tmp_path), None, tmp_path)
+    br.installation = ('qr_bt_eng_fixture_', tmp_path)
+    assert br._nomination(batch, candidate)['status'] == 'unavailable'
+
+
 @pytest.mark.skipif(not os.getenv('BT_ARCHIVE_ROOT'), reason='requires engineering NAS')
 def test_real_r105d_review_accounts_and_all_endpoint_projections():
     svc = DashboardService(reader=ObservatoryData())
@@ -238,6 +291,55 @@ def test_real_r105d_review_accounts_and_all_endpoint_projections():
         completed = {b['id'] for b in all_batches if b['display_phase'] == 'completed_no_finalists'}
         assert completed >= {'r104a-main-mom', 'r104b-main-rev', 'r105b-main-rev-regime',
                              'r106a-main-steady-cash', 'r106b-main-compression-cash', 'r106c-etf1878-momentum-cash'}
+
+
+def test_r108_combination_uses_locked_projection_and_parent_receipt(tmp_path, monkeypatch):
+    from quant_research_observatory.blind_nomination import R108_COMBINATION
+
+    run, artifact = 'c' * 32, 'd' * 64
+    receipt = dict(run_id=run, artifact_sha256=artifact)
+    def account(role):
+        return dict(role=role, scenario='normal', cohort='continuous', computation_id=role,
+                    scope='engineering', formation_authenticated=True, tables=[], **receipt)
+    def side(role):
+        return dict(account_role=role, receipt=receipt, metrics={'annual_return': .1})
+    nomination = dict(status='observed', qualified=None, title='Continuous', summary='待核验',
+                      source=dict(environment='engineering', **receipt), start='2020-01-02',
+                      end='2026-12-07', sessions=1679, initial_cash=50000,
+                      exposure_class='contaminated_retest',
+                      scenarios=[dict(id='normal', candidate=side('candidate'))],
+                      comparisons=[dict(id='research_base', label='Base', kind='research_base', summary='',
+                                        scenarios=[dict(id='normal', control=side('base'))]),
+                                   dict(id='parent', label='Parent', kind='parent', summary='',
+                                        scenarios=[dict(id='normal', control=side('p00'))])],
+                      account_refs=[account('candidate'), account('base'), account('p00')])
+    definitions = {
+        'C02': 'ffd9ccd788c25f21bc35af6db51af429c18ac91be4b4b2cae7eeb6c118020b7e',
+        'C03': '86088055359f3c18f276cdc26207ad7f77e53d72ca8625f07ba58c1488325c42',
+        'C04': '60d943b5b5f7d092919994cb5eeb5ba87f02ff46a36cf98d6e7653f6d969549a',
+    }
+    entries = [dict(batch_id=R108_COMBINATION, trial_id=tid, definition_sha256=digest,
+                    nomination=nomination, v1=dict(receipt, window=dict(start='2018-01-02',
+                        end='2024-12-31', sessions=1699))) for tid, digest in definitions.items()]
+    projection = dict(schema='qr-r108-nomination-projection-v1', campaign_ids=[R108_COMBINATION], finalists=entries)
+    raw = json.dumps(projection).encode()
+    digest = sha256(raw).hexdigest()
+    path = tmp_path/'quant_research/objects/sha256'/digest[:2]/digest[2:4]/digest
+    path.parent.mkdir(parents=True)
+    path.write_bytes(raw)
+    sidecar = tmp_path/R108_REF
+    sidecar.parent.mkdir(parents=True)
+    sidecar.write_text(json.dumps(dict(sha256=digest, bytes=len(raw))))
+    result = r108_nomination_review(tmp_path, tmp_path, R108_COMBINATION,
+                                    dict(id='C02', definition=definitions['C02']))
+    assert continuous_window(result)['account_refs']['parent']['role'] == 'p00'
+    br = BlindResearch(SimpleNamespace(archive_root=tmp_path), None, tmp_path)
+    br.installation = ('qr_bt_eng_fixture_', tmp_path)
+    monkeypatch.setattr(br, '_snapshot', lambda *a, **kw: pytest.fail('C is not a blind campaign'))
+    monkeypatch.setattr(br, '_window_account', lambda *a: (_ for _ in ()).throw(ValueError('offline')))
+    curves = br.curves(R108_COMBINATION, 'C02')
+    assert [item['vault'] for item in curves['windows']] == ['V1', 'Continuous']
+    assert all(item.get('error') for item in curves['windows'])
 
 
 @pytest.mark.parametrize('batch', ['r107a-aer17-selection', 'r107c-allocation-close-only'])

@@ -14,6 +14,32 @@ DEFINITIONS = {
 ALLOCATION = 'r107c-allocation-close-only'
 R107_CAMPAIGNS = {'r107a-aer17-selection', 'r107b-aer17-entry-exit', ALLOCATION}
 R107_REF = 'reports/blind-oracle-r107-20261211/validation/website-projection-ref.json'
+R108_COMBINATION = 'r108c-factorial'
+R108_CAMPAIGNS = {'r108a-aer17-persistence', 'r108b-aer17-volume-breakout',
+                  R108_COMBINATION, 'r108d-aer17-exit-recovery'}
+R108_REF = 'reports/blind-oracle-r108-20261211/validation/website-projection-ref.json'
+R108_C_DEFINITIONS = {
+    'C02': 'ffd9ccd788c25f21bc35af6db51af429c18ac91be4b4b2cae7eeb6c118020b7e',
+    'C03': '86088055359f3c18f276cdc26207ad7f77e53d72ca8625f07ba58c1488325c42',
+    'C04': '60d943b5b5f7d092919994cb5eeb5ba87f02ff46a36cf98d6e7653f6d969549a',
+}
+R108_LOCKED_DEFINITIONS = {
+    'r108a-aer17-persistence': {
+        '7013dda9d2a1402f8c9ea146f29abc9e': '2b8f822dbb64bfe17dfad06ccb42a1c63c270229130cdbf55a02035d11899013',
+        'ef5c59e55a74441eb5c5f156c07af6cd': 'c77e80880514b7ffe7dc49a29eba23e9a7c44337025bb2a1c272b89f17882d51',
+        'b0a788c5d17646aa8b16490b8afa267c': '2cb688c0490122d3eacff092fde3c3655506366bc2b834bba83c16c74665367d',
+    },
+    'r108b-aer17-volume-breakout': {
+        'cca2591e2776413ca01394659ba90e8f': '2b8f822dbb64bfe17dfad06ccb42a1c63c270229130cdbf55a02035d11899013',
+        '44512f818d1640fc8b04cf82167bd1d4': '681ff9c27bdfa8988ebaa355cf70ab74df291f8b7a101a4e2c17381a0b692c14',
+        '2e2826aa3ec049e1b7cff01494b7d696': '36c4cd5c792593eea20e1be059c5483f2b0a23e4642d24c4f0e7ecdf8d4c02ae',
+    },
+    'r108d-aer17-exit-recovery': {
+        'fa94abe89c6f43afb478b6fd603bc2e3': '83f48f5918f6160a45525c90cb3944b7d7a829c851fa6b300a633f1da96671ba',
+        '9cf580fa77a14bf7aec5184e74219246': 'd1bdfe2c7c09fe0e50ec3c049804749b699cf0226a81d9ca5a378c44ab2e3a47',
+        '1f19cd84759c45d9b4c726af65250642': '06ad059de4274958703975a62232d47ddddf9cc4337db414d99183ca3429eb55',
+    },
+}
 SCENARIOS = {'normal': '普通执行', 'cost': '2×成本', 'delay': '+1日延迟'}
 REFERENCES = {'aer255_central': 'AER255 中央原账户', 'aer255_matched': 'AER255 同执行口径',
               'top1': '修复后实盘 Top1', 'campaign_base': '原研究同池流动性基准'}
@@ -25,7 +51,7 @@ REASONS = {'deeper_drawdown': '最大回撤更深', 'diagnostics_2020_unverified
 
 
 def has_nomination(batch, tid):
-    return (batch == CAMPAIGN and tid in DEFINITIONS) or batch in R107_CAMPAIGNS
+    return (batch == CAMPAIGN and tid in DEFINITIONS) or batch in R107_CAMPAIGNS | R108_CAMPAIGNS
 
 
 def allocation_finalists(root, workspace):
@@ -36,26 +62,61 @@ def allocation_finalists(root, workspace):
     return [item for item in projection['finalists'] if item['batch_id'] == ALLOCATION]
 
 
-def r107_nomination_review(root, workspace, batch, candidate):
-    ref = json.loads((workspace / R107_REF).read_bytes())
+def r108_combination_finalists(root, workspace):
+    ref = json.loads((workspace / R108_REF).read_bytes())
     projection = _archived_json(root, ref)
-    if projection['schema'] != 'qr-r107-nomination-projection-v1' or batch not in projection['campaign_ids']:
+    if (projection['schema'] != 'qr-r108-nomination-projection-v1'
+            or R108_COMBINATION not in projection['campaign_ids']):
+        raise ValueError('组合账户复核类型不符')
+    finalists = [item for item in projection['finalists'] if item['batch_id'] == R108_COMBINATION]
+    if [item['trial_id'] for item in finalists] != list(R108_C_DEFINITIONS):
+        raise ValueError('组合冻结入围名单不符')
+    if any(item['definition_sha256'] != R108_C_DEFINITIONS[item['trial_id']] for item in finalists):
+        raise ValueError('组合候选定义与冻结版本不符')
+    return finalists
+
+
+def r108_campaign_finalists(root, workspace, batch):
+    if batch not in R108_LOCKED_DEFINITIONS:
+        raise ValueError('R108 campaign is not registered')
+    ref = json.loads((workspace / R108_REF).read_bytes())
+    projection = _archived_json(root, ref)
+    if projection['schema'] != 'qr-r108-nomination-projection-v1' or batch not in projection['campaign_ids']:
+        raise ValueError('R108 account review type differs')
+    finalists = [item for item in projection['finalists'] if item['batch_id'] == batch]
+    expected = R108_LOCKED_DEFINITIONS[batch]
+    if [item['trial_id'] for item in finalists] != list(expected):
+        raise ValueError('R108 sealed finalist order differs')
+    if any(item['definition_sha256'] != expected[item['trial_id']] for item in finalists):
+        raise ValueError('R108 finalist definition differs')
+    return finalists
+
+
+def projected_nomination_review(root, workspace, batch, candidate, ref_path, schema):
+    ref = json.loads((workspace / ref_path).read_bytes())
+    projection = _archived_json(root, ref)
+    if projection['schema'] != schema or batch not in projection['campaign_ids']:
         raise ValueError('连续账户复核类型不符')
     item, = [r for r in projection['finalists'] if r['batch_id'] == batch and r['trial_id'] == candidate['id']]
     if item['definition_sha256'] != candidate['definition']:
         raise ValueError('连续账户候选定义不符')
     nomination = dict(item['nomination'])
+    if nomination['status'] in ('unobserved', 'unavailable'):
+        return dict(status='unavailable', title=nomination['title'], summary='连续账户及对照证据待核验。')
     nomination['summary'] = '；'.join(REASONS.get(reason, reason) for reason in nomination['summary'].split(';'))
     labels = {'research_base': '研究 Base', 'parent': '精确父策略', 'live_aer_top1': '实盘 ETF Top1',
               'live_aer228_gold_bond': '实盘 AER228 金债轮动', 'aer255_central': '实盘 AER255'}
     nomination['comparisons'] = [dict(c, label=labels.get(c['id'], c['label']),
                                     summary='；'.join(REASONS.get(reason, reason) for reason in c['summary'].split(';')))
                                  for c in nomination['comparisons']]
-    if nomination['status'] in ('unobserved', 'unavailable'):
-        return dict(status='unavailable', title=nomination['title'], summary='连续账户及对照证据待核验。')
-    if (nomination['start'] != '2020-01-02' or type(nomination['sessions']) is not int or nomination['sessions'] < 2
-            or nomination['source']['environment'] != 'engineering'):
+    if (nomination['start'] != '2020-01-02' or type(nomination['sessions']) is not int
+            or nomination['sessions'] < 2 or nomination['source']['environment'] != 'engineering'):
         raise ValueError('连续账户复核范围不符')
+    if schema == 'qr-r108-nomination-projection-v1' and (
+            nomination['end'] != '2026-12-07' or nomination['sessions'] != 1679
+            or nomination['initial_cash'] != 50000 or nomination['exposure_class'] != 'contaminated_retest'
+            or nomination['qualified'] is not None):
+        raise ValueError('R108 连续账户复核范围不符')
     nomination['source'] = dict(nomination['source'], projection_ref=ref)
     # Account selection comes from the review's explicit identities, never from return ranks.
     normal, = [s for s in nomination['scenarios'] if s['id'] == 'normal']
@@ -68,10 +129,25 @@ def r107_nomination_review(root, workspace, batch, candidate):
                   and r['artifact_sha256'] == receipt['artifact_sha256']]
         return found
     nomination['continuous_accounts'] = dict(candidate=account(normal['candidate']), base=account(control['control']))
+    parents = [c for c in nomination['comparisons'] if c['kind'] == 'parent']
+    if len(parents) == 1:
+        parent_normal, = [s for s in parents[0]['scenarios'] if s['id'] == 'normal']
+        if parent_normal.get('control') and parent_normal['control'].get('receipt'):
+            nomination['continuous_accounts']['parent'] = account(parent_normal['control'])
     candidate_ref = nomination['continuous_accounts']['candidate']
     if any(candidate_ref[key] != nomination['source'][key] for key in ('run_id', 'artifact_sha256')):
         raise ValueError('连续账户回执与复核来源不符')
     return nomination
+
+
+def r107_nomination_review(root, workspace, batch, candidate):
+    return projected_nomination_review(root, workspace, batch, candidate, R107_REF,
+                                       'qr-r107-nomination-projection-v1')
+
+
+def r108_nomination_review(root, workspace, batch, candidate):
+    return projected_nomination_review(root, workspace, batch, candidate, R108_REF,
+                                       'qr-r108-nomination-projection-v1')
 
 
 def _archived_json(root, ref):

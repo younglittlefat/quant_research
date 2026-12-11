@@ -336,7 +336,7 @@ export async function showBlindResearch({ page, api, esc, pct, signedPct, decima
       if (result.locked) { location.reload(); return; }
       curves = result;
       if (curves.benchmarks.parent) checked.add('parent');
-      if (!entry) head.innerHTML = `<h3>${esc(id)} · 配置路径连续账户</h3><p>V1及早期、近期对照见本轮配置报告；此处为2020起独立连续账户。</p>`;
+      if (!entry) head.innerHTML = `<h3>${esc(id)} · 冻结组合账户</h3><p>选择已核验窗口，对比策略、精确父策略及 Base；连续账户独立起账，历史复测不等于未来确认。</p>`;
       windowId = (curves.windows.find(w => w.vault === 'V1' && w.series) || curves.windows.find(w => w.series || w.error))?.id;
       draw();
       page.querySelector('#blind-nomination').innerHTML = nominationCard(curves.nomination);
