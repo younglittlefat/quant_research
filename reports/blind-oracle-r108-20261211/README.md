@@ -76,3 +76,5 @@ A/B/D执行独立盲探索；C3先交五个固定组合与收益前目标证据�
 - 主树反例/兼容定向测试10 passed、3 skipped；两条既有全缺失告警。反例覆盖负分入选、关闭行必须显式空目标、不得遗漏形成日、严格阈值和前一交易日缺失。C3原离线完整门禁211 passed、11 skipped；Root提交再执行适用门禁。
 - 五项组合及四格对照按[收益前设计](combination/design.md)和[冻结JSON](combination/freeze.json)保持原字节。Root放行C3继续同一工作包的V1账户阶段：五候选及P/A/B/Base、普通/双倍成本/延迟情景全复盘，完全相同的成功格核对后复用；不得使用旧多一席neighbor冒充本轮父控制。V1按冻结规则锁前三并交Root，Early/Recent/连续账户继续由O1在后续交接后执行。
 - 本次验收前C路计划、账户提交、组合收益计算均为0；上述目标差异不构成收益改善。C3工作树保留供同一任务账户阶段使用，未新开第六Agent。
+- 主树提交`0895ee828`适用门禁通过：211 passed、11 skipped、2条既有告警，总50.04秒。[Root恢复/复算回读引用](combination/root-acceptance-ref.json)已归档并另目录读回。首次调用不存在的`CentralStore.archive_file`在发布前退出，改用已存在的`freeze_tree/restore_tree`成功，未改变目标或账户。
+- C3已在原线程/原worktree继续V1执行；O1继续A/B/D账户复核，之后接收C路锁定交接。当前仅保留这两个仍有工作的工作树，三路盲提案工作树和分支均已清理；没有新增Agent。
