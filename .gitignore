@@ -12,3 +12,23 @@ local/
 artifacts/
 *.log
 
+# Research one-off scripts & report data payloads (archived on NAS vol5)
+tools/research/
+reports/**
+!reports/**/
+!reports/**/*.md
+
+# Data tables, temp/scratch snapshots & local DBs
+*.parquet
+*.tmp
+*.before
+*.response
+*.bytes
+*.failed-authoring-preimage
+*.diff
+*.patch
+*.db
+*.sqlite
+*.sqlite3
+
+
