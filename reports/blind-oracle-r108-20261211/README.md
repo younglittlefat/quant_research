@@ -33,3 +33,19 @@
 - [父策略冻结](freeze/parents.json)：A/B沿用R107-A N15；D沿用R107-B同构建父控制，Top1、20步、volatility_target=1。R106-D祖先的0.5仅作历史引用，不能替代当前匹配控制。
 - Root准备脚本最初两次误读`Ledger.audit`字段结构，均在创建批次前退出，未消费预算；已按实际`campaign.counts`结构修正。之后一次创建成功，无重复账户或重复批次。
 - A/B/D采用独立随机密钥，密钥仅在D盘运行目录，未写入Git。MCP显式继承MySQL环境引用，临时文件和缓存均指向D盘。
+
+## 五Agent已派发
+
+五个`delegate_task`均已返回`running`，模型和xhigh参数与用户指定一致。配置请求及线程索引见[派发清单](dispatch.json)；实际执行模型在交付时再核验。
+
+| 工作包 | 线程 |
+|---|---|
+| C1 | [R108 C1: blind persistent leadership](t3-thread://v2/abc1586d-4c34-4c47-85be-14ecad9ed3fb/thread:delegated-task:command%3Amcp%3Ac6b8407e-f6da-45b3-b17b-9dc4d03a16b0%3Adelegate-task%3Ar108-c1-persistence-20261211) |
+| C2 | [R108 C2: blind volume-price breakout](t3-thread://v2/abc1586d-4c34-4c47-85be-14ecad9ed3fb/thread:delegated-task:command%3Amcp%3Ac6b8407e-f6da-45b3-b17b-9dc4d03a16b0%3Adelegate-task%3Ar108-c2-volume-breakout-20261211) |
+| C3 | [R108 C3: frozen selection and timing interaction](t3-thread://v2/abc1586d-4c34-4c47-85be-14ecad9ed3fb/thread:delegated-task:command%3Amcp%3Ac6b8407e-f6da-45b3-b17b-9dc4d03a16b0%3Adelegate-task%3Ar108-c3-frozen-combination-20261211) |
+| C4 | [R108 C4: blind market exit and recovery](t3-thread://v2/abc1586d-4c34-4c47-85be-14ecad9ed3fb/thread:delegated-task:command%3Amcp%3Ac6b8407e-f6da-45b3-b17b-9dc4d03a16b0%3Adelegate-task%3Ar108-c4-exit-recovery-20261211) |
+| O1 | [R108 O1: unified economic review and website evidence](t3-thread://v2/abc1586d-4c34-4c47-85be-14ecad9ed3fb/thread:delegated-task:command%3Amcp%3Ac6b8407e-f6da-45b3-b17b-9dc4d03a16b0%3Adelegate-task%3Ar108-o1-economic-validation-20261211) |
+
+工作树核对：五个隔离工作树均基于`8e42b3b0c`，物理路径位于`D:/agent-data/t3-worktrees/quant-research/`；C盘兼容入口仍为目录联接。当前没有额外第六Agent或独立集中度任务。
+
+A/B/D执行独立盲探索；C3先交五个固定组合与收益前目标证据；O1并行准备复核和网站投影工具，收到锁定交接后执行。Root在各路结束后回收MCP入口、集成已验文件并清理工作树。当前阶段是已发车，尚无R108收益结论。
