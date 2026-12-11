@@ -13,3 +13,11 @@ Root 从默认研究归档命名空间实际读取 revision 1 的索引和全部
 通过提交门禁后沿原 O2 实现任务进入五候选 V1 普通、双成本和延迟账户，均与精确父策略及固定 Base 比较。按收益前协议锁定前三，O2 完成 Early/Recent，O3 接收固定定义与目标后完成 2020 连续账户和点名复核，避免重复计算同一账户。所有已算候选经济复盘保留，暴露窗口继续标为 contaminated_retest；不补选、不扩搜索、不增加研究回撤门槛。当前验收仅放行执行，不表示达到年化目标、获得点名资格或网站最终发布。
 
 主树提交 `15f1f1435` 已通过门禁：207 passed、11 skipped、2 warnings，总计 52.97 秒。原 O2 已接到账户阶段的执行指令，O3 已收到连续账户交接分工。研究尚未结案，工作树继续保留。此前锁住的 O1 空目录本次核为空、绝对路径正确后成功移除。
+
+## 执行恢复的任务归属
+
+O2 报告 lane 状态没有 lease/pending trial、last_round=255，但当前 mandate 属于另一项 round 256 研究；通用 lane preflight 因该 mandate 的其他 runtime 差异失败。接报时尚未运行 R107-C 账户。Root 核对本次冻结合同和[已冻结研究的通用订单入口](../../../ops/backtest_service/README.md#冻结研究经通用订单提交)，该入口明确支持新机制通过 `qr-formed-research-study-v1` 及 `--formed-study-sha256` 绑定来源并登记，不要求改写另一项研究的 mandate。
+
+本次沿原放行在 `r107-o2-allocation-design-20261211` 下形成、冻结和登记五个 V1 计划，取得服务返回的 trial/definition 身份后再提交。全部矩阵、策略、行情、形成证据及实际消费源码仍经现有服务准入；自身准入失败不得绕过。另一 lane 的轮次、任务状态和 runtime 不改动。Root 已要求保留原预检错误和恢复路径，撤销仅为该探测增加且不属于本次冻结的 financial_core_scope 修改；恢复结果等待 O2 后续交付，不预称已完成。
+
+执行协议以收益前最新 `root-integration-freeze.json` 为准：V1 普通 CAGR 并列按定义 SHA、候选 ID 排序。revision 1 design 的旧 canonical-JSON 并列说明作为历史保留，执行冻结须引用后继规则。五个新定义与后续窗口查询分别记录：后续窗口不是新定义，但实际查询、失败和复用不得因而从 C5 审计中遗漏。A/B 的 650 是中间累计，最终按全轮实际记录续接。

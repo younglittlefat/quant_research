@@ -345,3 +345,5 @@ O2首版收益前配置实现交付后，Root发现未知相关替补被当成�
 O2 修订的未知相关替补、旧载荷兼容两项问题已由 Root 验收并集成 C3 当前源码；五套实际 V1 目标复现 exact，37 项不同专项通过。收益前源码与证据重新冻结、NAS 归档回读；主树提交 15f1f1435，门禁 207 passed / 11 skipped / 2 warnings，通过后已沿既定五候选/前三协议放行原 O2 执行，不追加搜索。工程门禁账户不混入研究计数，详见[集成验收](../../reports/blind-oracle-r107-20261211/allocation/root-integration-review.md)。O1 遗留空目录已清理；全轮结案、网站发布及 O2/O3 工作树清理仍待真实账户交付。
 
 O3 的 A/B 原账复核已有 NAS 可读证据，Root 完成 5 个代表回执（22 个角色账户、238 张表引用）独立抽核；两项退化全现金的技术排除得到实际订单/持仓支持。两批查询增量 30+25 加共同下界 595，当前 A/B C5=650，后续 C 路另行续接，不能相加局部 C5 或把工程门禁账户充候选。A/B 连续账户不依赖 C 交接，已明确继续执行；原账复核、连续点名与网站发布分开记录。[原账里程碑](../../reports/blind-oracle-r107-20261211/validation/root-milestone.md)
+
+O2 执行探测遇到另一项 AER round 256 mandate 的 runtime 预检失败。Root 核本次冻结及现有 formed-study 服务入口后，确认继续沿 R107 独立任务的源声明、完整矩阵、prepare-orders 和 Rust 提交，不推进另一轮或修改其合同，也不跳过 R107 自身准入。先冻结五计划再读收益，保留失败和恢复记录；并列排序采用最新 Root 冻结，定义数与实际查询计数分开。[恢复边界](../../reports/blind-oracle-r107-20261211/allocation/root-integration-review.md#执行恢复的任务归属)
