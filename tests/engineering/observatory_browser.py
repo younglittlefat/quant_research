@@ -68,6 +68,13 @@ def verify_blind_research(base_url, output=None):
                 page.set_viewport_size({'width':width, 'height':height})
                 assert page.evaluate("document.documentElement.dataset.fontScale === 'xlarge'")
                 assert page.evaluate('document.documentElement.scrollWidth <= innerWidth'), (page.url, width)
+                summary = page.locator('.blind-round')
+                if width >= 1440 and summary.count():
+                    # Picker, result and action must share a line on landscape screens.
+                    assert summary.evaluate("""s => {
+                        const boxes = [...s.children].map(n => n.getBoundingClientRect());
+                        return Math.max(...boxes.map(b => b.top)) < Math.min(...boxes.map(b => b.bottom));
+                    }""")
                 if page.locator('.blind-board').count():
                     # The leaderboard must never clip its right-most window column or any cell.
                     fit = page.locator('.blind-board').evaluate(BOARD_FITS)
@@ -76,11 +83,44 @@ def verify_blind_research(base_url, output=None):
 
         responsive()
         assert page.locator('.blind-lane').count() >= 3
+        picker = page.get_by_role('combobox', name='选择研究轮次')
+        names = picker.locator('option').all_text_contents()
+        assert picker.input_value() == max(names, key=lambda name: int(name[1:]))
+        trigger = page.locator('[data-open-round]')
+        round_drawer = page.locator('#blind-round-detail')
+        assert not round_drawer.is_visible() and not round_drawer.locator('article').count()
+        picker.select_option('R107')
+        assert '23.23%' in page.locator('.blind-round-result').inner_text()  # excludes the 25.45% continuous account
+        trigger.click()
+        assert round_drawer.get_by_role('heading', name='R107 研究详情').is_visible()
+        report = round_drawer.get_by_text('A 路验收报告', exact=True)
+        report.click()
+        assert round_drawer.locator('details[open] pre').is_visible()
+        candidate = round_drawer.locator('button[data-round-candidate]').first
+        candidate.click()
+        page.locator('#blind-chart path[data-series="strategy"]').wait_for()
+        page.keyboard.press('Escape')
+        assert round_drawer.is_visible() and candidate.evaluate('b => b === document.activeElement')
+        assert round_drawer.locator('details[open] pre').is_visible()
+        round_drawer.locator('[data-close-round]').click()
+        assert trigger.evaluate('b => b === document.activeElement')
         page.locator('.blind-lane[href$="/aer_etf"]').click()
         chart = page.locator('#blind-chart')
         page.locator('[data-candidate]').first.wait_for()
         assert not page.locator('#blind-compare').evaluate('(d) => d.open')
         responsive()
+        picker.select_option('R108')
+        assert '21.92%' in page.locator('.blind-round-result').inner_text()
+        trigger.scroll_into_view_if_needed()
+        page.locator('.blind-board').evaluate('b => { b.scrollTop = 220; }')
+        positions = '() => [window.scrollY, document.querySelector(".blind-board").scrollTop]'
+        before_round = page.evaluate(positions)
+        trigger.click()
+        titles = round_drawer.locator('article h3').all_text_contents()
+        assert titles and all(title.startswith('R108 ') for title in titles)
+        assert round_drawer.locator('[data-batch="r108c-factorial"]').count() == 3
+        page.keyboard.press('Escape')
+        assert trigger.evaluate('b => b === document.activeElement') and page.evaluate(positions) == before_round
         rows = page.locator('[data-candidate]')
         groups = rows.evaluate_all('(rows) => rows.map(r => r.dataset.batch)')
         assert groups.count('m3b-aer-mvp-01') == 3 and groups.count('r104d-aer17-offense') == 3

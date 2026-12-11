@@ -1,4 +1,4 @@
-import { showBlindResearch } from './blind-research.js?v=20261211-unique-strategies';
+import { showBlindResearch } from './blind-research.js?v=20261211-round-drawer';
 
 const $ = (selector, scope = document) => scope.querySelector(selector);
 const page = $('#page-content');
