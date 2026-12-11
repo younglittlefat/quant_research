@@ -15,7 +15,8 @@ from .blind_benchmarks import GROUPS, LABELS, market_series, verified_frame
 from .blind_nomination import (nomination_review, continuous_window, has_nomination, R107_CAMPAIGNS,
                                R108_CAMPAIGNS, r107_nomination_review, r108_nomination_review,
                                ALLOCATION, allocation_finalists, R108_COMBINATION, r108_combination_finalists,
-                               r108_campaign_finalists)
+                               r108_campaign_finalists, read_r109_projection, projected_nomination_review,
+                               R109_ROUTES, R109_REF, R109_SCHEMA)
 
 
 LOG = logging.getLogger(__name__)
@@ -125,7 +126,11 @@ def read_account(root, run, account, *, actual_exposure=False):
         receivables = equity['receivable_cny']
         if not np.isfinite(receivables).all():
             raise ValueError('待收款账无效')
-        return equity[['daily_return']].assign(exposure=1. - (cash+receivables)/nav, cash_ratio=cash/nav)
+        # Stock accounts can carry a dividend tax liability alongside their receivables.
+        market_value = equity['market_value_cny'] if 'market_value_cny' in equity else nav - cash - receivables
+        if not np.isfinite(market_value).all():
+            raise ValueError('持仓市值无效')
+        return equity[['daily_return']].assign(exposure=market_value/nav, cash_ratio=cash/nav)
     return equity[['daily_return']].assign(exposure=1. - cash/nav)
 
 
@@ -262,6 +267,10 @@ class BlindResearch:
                 return matches[-1].read_text(encoding='utf-8')
         return None
 
+    @cached_property
+    def r109(self):
+        return read_r109_projection(self.installation[1], self.workspace)
+
     def _nomination(self, batch, candidate):
         if not has_nomination(batch, candidate['id']):
             return None
@@ -270,6 +279,9 @@ class BlindResearch:
                 return r107_nomination_review(self.installation[1], self.workspace, batch, candidate)
             if batch in R108_CAMPAIGNS:
                 return r108_nomination_review(self.installation[1], self.workspace, batch, candidate)
+            if batch in R109_ROUTES:
+                return projected_nomination_review(self.installation[1], self.workspace, batch, candidate,
+                                                   R109_REF, R109_SCHEMA, published=self.r109)
             return nomination_review(self.installation[1], self.workspace, candidate)
         except (OSError, ValueError, KeyError) as exc:
             if not isinstance(exc, FileNotFoundError):
@@ -387,6 +399,16 @@ class BlindResearch:
                         contamination_count=sum(b['contamination_count'] for b in batches),
                         batches=batches, best_verified=best)
             research_summary = self._round_summary(batches, sorted(leaders, key=rank))
+            if adapter in ('aer_etf', 'trend_mainboard') and (self.workspace / R109_REF).is_file():
+                try:
+                    new_paths = self._r109_paths(adapter)
+                except (OSError, ValueError, KeyError):
+                    LOG.warning('R109 归档不可读', exc_info=True)
+                else:
+                    if research_summary is None:
+                        research_summary = dict(title='研究结论', objective='完整 V1 普通扣费净年化 >25%', paths=[])
+                    research_summary['paths'].extend(new_paths)
+                    research_summary['title'] = '研究结论'
             if research_summary:
                 lane['research_summary'] = research_summary
             if lane_id is not None:
@@ -395,6 +417,22 @@ class BlindResearch:
         if lane_id is not None:
             raise HTTPException(404, '研究方向不存在')
         return {'lanes': lanes}
+
+    def _r109_paths(self, adapter):
+        ref, projection = self.r109
+        paths = []
+        for batch, (letter, title, lane) in R109_ROUTES.items():
+            if adapter == 'trend_mainboard' and lane != adapter:
+                continue
+            route = ref['routes'][batch]
+            comparisons = []
+            for item in projection['finalists']:
+                if item['batch_id'] == batch:
+                    comparisons.append(dict(id=item['trial_id'], batch_id=batch, definition=item['definition_sha256'],
+                                            v1=dict(annual_return=route['v1_cagr'][item['trial_id']])))
+            paths.append(dict(id='R109-' + letter, title='R109 ' + letter + ' · ' + title,
+                              conclusion=route['summary'], status='已回测', comparisons=comparisons, reports=[]))
+        return paths
 
     def _round_summary(self, batches, leaders):
         """Editorial notes link to live projections; no financial values are read from the notes."""
@@ -549,19 +587,18 @@ class BlindResearch:
         return self._accounts(window['receipt'])
 
     def curves(self, batch, tid):
-        if batch == R108_COMBINATION:
+        if batch == R108_COMBINATION or batch in R109_ROUTES and batch != 'r109a-aer17-catchup':
             try:
-                candidates = (r108_combination_finalists(self.installation[1], self.workspace)
-                              if batch == R108_COMBINATION else
-                              r108_campaign_finalists(self.installation[1], self.workspace, batch))
+                candidates = (r108_combination_finalists(self.installation[1], self.workspace) if batch == R108_COMBINATION
+                              else [c for c in self.r109[1]['finalists'] if c['batch_id'] == batch])
             except (OSError, ValueError, KeyError):
-                LOG.warning('R108 projection unavailable for %s', batch, exc_info=True)
+                LOG.warning('账户投影不可用 %s', batch, exc_info=True)
                 return dict(locked=False, trial_id=tid, windows=[],
                             nomination=dict(status='unavailable', title='2020 起连续账户点名复核',
                                             summary='归档复核暂不可核验。'))
             candidate = next((r for r in candidates if r['trial_id'] == tid), None)
             if candidate is None:
-                raise HTTPException(404, 'R108 入围候选不存在')
+                raise HTTPException(404, '入围候选不存在')
             nomination = self._nomination(batch, dict(id=tid, definition=candidate['definition_sha256']))
             windows = [] if nomination is None or nomination['status'] == 'unavailable' else [continuous_window(nomination)]
             if candidate.get('windows'):
@@ -570,7 +607,8 @@ class BlindResearch:
                 original = candidate['v1']
                 windows.insert(0, dict(id='v1-' + tid, vault='V1', status='done', diagnostic=False,
                                        receipt=original['run_id'] + '/' + original['artifact_sha256'], **original['window']))
-            adapter, asset_class = 'aer_etf', 'etf'
+            adapter = R109_ROUTES[batch][2] if batch in R109_ROUTES else 'aer_etf'
+            asset_class = 'equity' if adapter == 'trend_mainboard' else 'etf'
         elif batch == ALLOCATION:
             try:
                 candidates = allocation_finalists(self.installation[1], self.workspace)
@@ -627,7 +665,8 @@ class BlindResearch:
         result = dict(locked=False, trial_id=tid, benchmarks=LABELS, benchmark_groups=GROUPS,
                       default_benchmarks=info['default_benchmarks'], windows=windows)
         if any('parent' in w.get('series', {}) for w in windows):
-            result.update(benchmarks=dict(LABELS, parent='精确父策略'),
+            control_name = '同日、相近流动性的普通股票' if batch == 'r109c-mainboard-reopening' else '精确父策略'
+            result.update(benchmarks=dict(LABELS, parent=control_name),
                           benchmark_groups=dict(GROUPS, research=['parent']))
         if nomination is not None:
             result['nomination'] = nomination

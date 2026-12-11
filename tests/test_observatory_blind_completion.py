@@ -178,9 +178,13 @@ def test_review_cannot_attach_to_changed_definition_or_unaccepted_review(tmp_pat
         read_review(tmp_path, tmp_path)
 
 
-def test_continuous_exposure_separates_receivables_from_holdings_and_cash(tmp_path):
+@pytest.mark.parametrize('has_tax', [False, True])
+def test_continuous_exposure_separates_receivables_from_holdings_and_cash(tmp_path, has_tax):
     frame = pd.DataFrame(dict(trade_date=['2020-01-02', '2020-01-03'], daily_return=[0., 0.],
                               cash_cny=[10., 10.], nav_cny=[100., 100.], receivable_cny=[0., 20.]))
+    if has_tax:
+        frame['market_value_cny'] = [90., 72.]
+        frame['dividend_tax_payable_cny'] = [0., 2.]
     buf = BytesIO()
     frame.to_parquet(buf, index=False)
     raw = buf.getvalue()
@@ -190,8 +194,8 @@ def test_continuous_exposure_separates_receivables_from_holdings_and_cash(tmp_pa
     path.write_bytes(raw)
     account = dict(computation_id=comp, evidence=[dict(path=comp+'/daily_equity.parquet', sha256=digest, bytes=len(raw))])
     actual = read_account(tmp_path, 'run', account, actual_exposure=True)
-    assert actual.exposure.tolist() == pytest.approx([.9, .7])
-    assert series(actual)['metrics']['average_exposure'] == pytest.approx(.8)
+    assert actual.exposure.tolist() == pytest.approx([.9, .72 if has_tax else .7])
+    assert series(actual)['metrics']['average_exposure'] == pytest.approx(.81 if has_tax else .8)
     assert series(actual)['metrics']['cash_ratio'] == pytest.approx(.1)
     assert read_account(tmp_path, 'run', account).exposure.tolist() == pytest.approx([.9, .9])
 
@@ -291,6 +295,36 @@ def test_real_r105d_review_accounts_and_all_endpoint_projections():
         completed = {b['id'] for b in all_batches if b['display_phase'] == 'completed_no_finalists'}
         assert completed >= {'r104a-main-mom', 'r104b-main-rev', 'r105b-main-rev-regime',
                              'r106a-main-steady-cash', 'r106b-main-compression-cash', 'r106c-etf1878-momentum-cash'}
+
+
+def test_r109_round_shows_mainboard_candidates_and_rejects_swapped_lock(tmp_path):
+    from quant_research_observatory.blind_nomination import R109_REF, R109_ROUTES, R109_SCHEMA, read_r109_projection
+
+    mainboard = 'r109c-mainboard-reopening'
+    candidates = [dict(batch_id=batch, trial_id=trial, definition_sha256=sha256((batch + trial).encode()).hexdigest())
+                  for batch in R109_ROUTES for trial in ('first', 'second', 'third')]
+    raw = json.dumps(dict(schema=R109_SCHEMA, campaign_ids=list(R109_ROUTES), finalists=candidates)).encode()
+    digest = sha256(raw).hexdigest()
+    packed = tmp_path / 'quant_research/objects/sha256' / digest[:2] / digest[2:4] / digest
+    packed.parent.mkdir(parents=True)
+    packed.write_bytes(raw)
+    routes = {batch: dict(summary='已核验', v1_cagr={'first': -.3, 'second': -.4, 'third': -.5},
+                          locked=[[c['trial_id'], c['definition_sha256']] for c in candidates if c['batch_id'] == batch])
+              for batch in R109_ROUTES}
+    pointer = tmp_path / R109_REF
+    pointer.parent.mkdir(parents=True)
+    ref = dict(sha256=digest, bytes=len(raw), routes=routes)
+    pointer.write_text(json.dumps(ref))
+    br = BlindResearch(SimpleNamespace(archive_root=tmp_path), None, tmp_path)
+    br.installation = ('qr_bt_eng_fixture_', tmp_path)
+    assert len(br._r109_paths('aer_etf')) == 4
+    path, = br._r109_paths('trend_mainboard')
+    assert path['id'] == 'R109-C'
+    assert [c['v1']['annual_return'] for c in path['comparisons']] == [-.3, -.4, -.5]
+    routes[mainboard]['locked'].reverse()
+    pointer.write_text(json.dumps(ref))
+    with pytest.raises(ValueError, match='冻结顺序'):
+        read_r109_projection(tmp_path, tmp_path)
 
 
 def test_r108_combination_uses_locked_projection_and_parent_receipt(tmp_path, monkeypatch):
