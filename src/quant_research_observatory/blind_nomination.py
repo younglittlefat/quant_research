@@ -20,7 +20,8 @@ REFERENCES = {'aer255_central': 'AER255 中央原账户', 'aer255_matched': 'AER
 METRICS = ('total_return', 'annual_return', 'annual_volatility', 'max_drawdown', 'sharpe', 'sessions')
 REASONS = {'deeper_drawdown': '最大回撤更深', 'diagnostics_2020_unverified': '全段实盘对照未观测',
            'within_noise_margin': '收益优势处于 C3 噪声余量内', 'cost_2x_unverified': '2×成本未观测',
-           'cost_2x_inverted': '2×成本倒挂', 'delay_1d_inverted': '+1日延迟倒挂'}
+           'cost_2x_inverted': '2×成本倒挂', 'delay_1d_inverted': '+1日延迟倒挂',
+           'delay_1d_unverified': '+1日延迟未观测'}
 
 
 def has_nomination(batch, tid):
@@ -44,6 +45,12 @@ def r107_nomination_review(root, workspace, batch, candidate):
     if item['definition_sha256'] != candidate['definition']:
         raise ValueError('连续账户候选定义不符')
     nomination = dict(item['nomination'])
+    nomination['summary'] = '；'.join(REASONS.get(reason, reason) for reason in nomination['summary'].split(';'))
+    labels = {'research_base': '研究 Base', 'parent': '精确父策略', 'live_aer_top1': '实盘 ETF Top1',
+              'live_aer228_gold_bond': '实盘 AER228 金债轮动', 'aer255_central': '实盘 AER255'}
+    nomination['comparisons'] = [dict(c, label=labels.get(c['id'], c['label']),
+                                    summary='；'.join(REASONS.get(reason, reason) for reason in c['summary'].split(';')))
+                                 for c in nomination['comparisons']]
     if nomination['status'] in ('unobserved', 'unavailable'):
         return dict(status='unavailable', title=nomination['title'], summary='连续账户及对照证据待核验。')
     if (nomination['start'] != '2020-01-02' or type(nomination['sessions']) is not int or nomination['sessions'] < 2

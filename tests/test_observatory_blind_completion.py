@@ -251,10 +251,10 @@ def test_r107_projection_binds_archived_bytes_candidate_and_account_roles(tmp_pa
                     scope='engineering', formation_authenticated=True, tables=[], **receipt)
     def side(role):
         return dict(account_role=role, receipt=receipt, metrics={'annual_return': .1})
-    nomination = dict(status='ineligible', title='Continuous review', source=source,
+    nomination = dict(status='ineligible', title='Continuous review', source=source, summary='deeper_drawdown',
                       start='2020-01-02', end='2020-01-03', sessions=2,
                       scenarios=[dict(id='normal', candidate=side('candidate'))],
-                      comparisons=[dict(kind='research_base', scenarios=[dict(id='normal', control=side('base'))])],
+                      comparisons=[dict(id='research_base', label='research_base', summary='deeper_drawdown', kind='research_base', scenarios=[dict(id='normal', control=side('base'))])],
                       account_refs=[account('candidate'), account('base')])
     projection = dict(schema='qr-r107-nomination-projection-v1', campaign_ids=[batch],
                       finalists=[dict(batch_id=batch, trial_id=tid, definition_sha256=digest, nomination=nomination)])
@@ -269,6 +269,8 @@ def test_r107_projection_binds_archived_bytes_candidate_and_account_roles(tmp_pa
         sidecar.write_text(json.dumps(dict(sha256=sha, bytes=len(raw))))
     write()
     reviewed = r107_nomination_review(tmp_path, tmp_path, batch, candidate)
+    assert reviewed['summary'] == '最大回撤更深'
+    assert reviewed['comparisons'][0]['label'] == '研究 Base'
     window = continuous_window(reviewed)
     assert window['account_refs']['candidate']['role'] == 'candidate'
     assert window['account_refs']['base']['role'] == 'base'
