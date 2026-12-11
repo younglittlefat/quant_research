@@ -2,6 +2,11 @@
 
 All notable evolutions to the 1-Root + Multi-Agent Spiral Research methodology, audit checklists, efficiency rules, and prompt templates are recorded here. Each entry ties directly to real empirical incidents or breakthroughs observed in production rounds.
 
+## 2026-12-11 — R108 advisory versus canonical definition digest
+
+- A/B proposers hashed explicit `cash_gate: off`; the existing central identity strips default-off construction fields. This changed tied ordering and selected V2 identities. Root retained original trials/budgets and sealed using the original central eligibility/ranking, with the discrepancy recorded in [R108 acceptance](../../../reports/blind-oracle-r108-20261211/README.md). No frozen financial code was changed during account execution.
+- Template D now states the existing normalization before digesting. Existing `test_cash_gate.py::test_off_compatibility_and_top1` protects off/legacy identity equivalence; actual R108 before/after identities and missing-central-top-six examples are retained in the acceptance artifacts. Proposer advisory ranking is not an economic improvement finding or the central sealed shortlist.
+
 ---
 
 ## 2026-12-11 — R107 repeated ledger reads and late delivery repair
