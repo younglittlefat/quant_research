@@ -42,10 +42,10 @@ def ephemeral_observatory():
 BOARD_FITS = '''(box) => ({container: [box.scrollWidth, box.clientWidth],
     clipped: [...box.querySelectorAll('th, td')].filter(c => c.scrollWidth > c.clientWidth + 1)
         .map(c => c.textContent.trim().replace(/\\s+/g, ' ').slice(0, 48))})'''
-REVEALED = '''() => { const top = document.querySelector('#blind-compare').getBoundingClientRect().top;
-    const bar = document.querySelector('.topbar').getBoundingClientRect().bottom;
+REVEALED = '''() => { const drawer = document.querySelector('#blind-compare');
+    const box = drawer.getBoundingClientRect();
     const chart = document.querySelector('#blind-chart').getBoundingClientRect().top;
-    return top >= bar - 2 && top <= bar + 40 && chart < innerHeight; }'''
+    return drawer.open && box.top === 0 && Math.abs(box.right - innerWidth) < 2 && chart < innerHeight; }'''
 
 
 def verify_blind_research(base_url, output=None):
@@ -78,7 +78,8 @@ def verify_blind_research(base_url, output=None):
         assert page.locator('.blind-lane').count() >= 3
         page.locator('.blind-lane[href$="/aer_etf"]').click()
         chart = page.locator('#blind-chart')
-        chart.locator('.blind-source').wait_for()
+        page.locator('[data-candidate]').first.wait_for()
+        assert not page.locator('#blind-compare').evaluate('(d) => d.open')
         responsive()
         rows = page.locator('[data-candidate]')
         groups = rows.evaluate_all('(rows) => rows.map(r => r.dataset.batch)')
@@ -86,6 +87,12 @@ def verify_blind_research(base_url, output=None):
         if output:
             page.screenshot(path=str(output/'blind-desktop-1440-board.png'))
         top = "window.scrollTo({top: 0, behavior: 'instant'})"
+        board = page.locator('.blind-board')
+        board.evaluate('(b) => { b.scrollIntoView({block:"start",behavior:"instant"}); b.scrollTop=0; }')
+        before = board.locator('th').first.bounding_box()['y']
+        board.evaluate('(b) => b.scrollTop = 350')
+        assert abs(board.locator('th').first.bounding_box()['y'] - before) < 2
+        assert '夏普' in rows.first.inner_text()
         for batch_id in ('r104d-aer17-offense', 'm3b-aer-mvp-01'):
             page.evaluate(top)
             button = page.locator(f'[data-batch="{batch_id}"] button').first
@@ -93,12 +100,14 @@ def verify_blind_research(base_url, output=None):
                 button.focus()
                 button.press('Enter')
             assert response.value.ok
-            # Keyboard selection reveals the comparison below the sticky top bar and moves focus to it.
+            # The right-side modal receives focus; the underlying leaderboard stays in place.
             page.wait_for_function(REVEALED, timeout=5000)
-            assert page.evaluate('document.activeElement.id') == 'blind-compare-title'
+            assert page.evaluate('document.activeElement.matches("[data-close]")')
             chart.locator('.blind-source').wait_for()
             assert button.get_attribute('aria-pressed') == 'true'
             assert batch_id in page.locator('#blind-selected').inner_text()
+            page.keyboard.press('Escape')
+            assert button.evaluate('(b) => b === document.activeElement')
         page.evaluate(top)
         second = rows.nth(1)
         second_id = second.get_attribute('data-candidate')
@@ -109,9 +118,8 @@ def verify_blind_research(base_url, output=None):
         assert '#2' in page.locator('#blind-selected .blind-rank-big').inner_text()
         if output:
             page.screenshot(path=str(output/'blind-desktop-1440-compare.png'))
-        page.locator('#blind-selected [data-back]').click()
-        page.wait_for_function("document.activeElement.matches('[data-pick][aria-pressed=true]')")
-        page.wait_for_function("document.querySelector('#blind-board-section').getBoundingClientRect().top < innerHeight / 2")
+        page.locator('[data-close]').click()
+        page.wait_for_function("document.activeElement.matches('[data-pick]')")
         page.locator('[data-batch="m3b-aer-mvp-01"] button').first.click()
         page.wait_for_function(REVEALED, timeout=5000)
         chart.locator('.blind-source').wait_for()
@@ -133,19 +141,30 @@ def verify_blind_research(base_url, output=None):
             assert chart.locator('path[data-series="strategy"]').is_visible()
             assert chart.locator('input[value="aer255_live_base"]').is_enabled() == ('Early' not in label)
         assert chart.locator('.blind-exposure').is_visible()
+        page.locator('[data-close]').click()
+        page.locator('[data-candidate="c5e6d94d94ae46239e13917a4f92dada"] button').click()
+        page.locator('#blind-nomination-title').wait_for()
+        assert '不具备实盘点名资格' in page.locator('#blind-nomination').inner_text()
+        chart.locator('select').select_option(value='continuous-2020')
+        assert '1679 个交易日' in chart.inner_text()
+        assert chart.locator('path[data-series="strategy"]').is_visible()
+        assert page.locator('.blind-health article').count() == 10
+        page.locator('[data-close]').click()
         page.locator('#blind-batch').select_option('m3b-aer-mvp-01')
         page.get_by_text('迭代推理日志', exact=True).click()
         assert page.locator('#blind-records pre').is_visible()
         page.locator('.blind-tabs a[href$="/trend_etf"]').click()
         page.locator('[data-batch="r104c-etf1878-rot"]').first.wait_for()
+        page.locator('[data-batch="r104c-etf1878-rot"] button').first.click()
         chart.locator('path[data-series="live_t43_opening"]').wait_for()
         assert chart.locator('input[value="pool_equal_weight"]').is_disabled()
         responsive()
+        page.locator('[data-close]').click()
         page.locator('.blind-tabs a[href$="/trend_mainboard"]').click()
         for batch_id in ('r104a-main-mom','r104b-main-rev'):
             page.locator('#blind-batch').select_option(batch_id)
             page.locator('#blind-records h3', has_text=batch_id).wait_for()
-            assert '验真后' in page.locator('#blind-records').inner_text()
+            assert '已完成，无入围策略' in page.locator('#blind-records').inner_text()
             assert page.locator('#blind-records pre, #blind-records code').count() == 0
         # Only unsealed batches may surface shortlisted rows or curves; locked batches stay redacted.
         mainboard = page.request.get(base_url + '/api/blind-research/lanes/trend_mainboard').json()
@@ -153,14 +172,16 @@ def verify_blind_research(base_url, output=None):
         shown = set(page.locator('[data-candidate]').evaluate_all('(rows) => rows.map(r => r.dataset.batch)'))
         assert shown <= unsealed and not shown & {'r104a-main-mom', 'r104b-main-rev'}, (shown, unsealed)
         if shown:
+            page.locator('[data-candidate] button').first.click()
             chart.locator('.blind-source').wait_for()
         else:
-            assert chart.locator('svg,input,select').count() == 0 and '验真后' in chart.inner_text()
+            assert chart.locator('svg,input,select').count() == 0
         responsive()
         page.wait_for_load_state('networkidle')
         assert not errors, errors
-        print('PASS: lane cards, six cross-batch AER rows, zero leaderboard overflow or clipped cells at 4K/1440/390, '
-              'click and keyboard selection reveal and focus the comparison, return-to-board focus, both benchmark groups, '
+        print('PASS: lane cards, cross-batch AER rows, zero leaderboard overflow or clipped cells at 4K/1440/390, '
+              'sticky header, Sharpe, right-side drawer, keyboard close and return focus, both benchmark groups, '
+              'continuous R105-D account and C1-C10 verdict, completed empty batches, '
               '13 SVG paths, paired intervals, windows, iteration log, ETF and locked stock lanes, '
               '4K/desktop/mobile xlarge; zero console, page, request or HTTP errors.')
         browser.close()

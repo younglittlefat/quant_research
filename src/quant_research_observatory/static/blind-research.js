@@ -1,5 +1,5 @@
-const stages = { open: '探索中', sealed: '已锁定', unsealed: '已验真' };
-const titles = { 'V3-Early': '早段留出 (V3-Early)', V1: '探索期 (V1)', V2: '交叉验证 (V2)', 'V3-Recent': '近段留出 (V3-Recent)' };
+const stages = { open: '探索中', sealed: '已锁定', unsealed: '已验真', completed_no_finalists: '已完成，无入围策略' };
+const titles = { 'V3-Early': '早段留出 (V3-Early)', V1: '探索期 (V1)', V2: '交叉验证 (V2)', 'V3-Recent': '近段留出 (V3-Recent)', Continuous: '连续账户 · 2020–2026' };
 const shortTitles = { V1: ['探索期', 'V1'], V2: ['交叉验证', 'V2'], 'V3-Early': ['早段留出', 'V3-Early'], 'V3-Recent': ['近段留出', 'V3-Recent'] };
 const colors = { strategy: '#0f766e', liquidity_base: '#64748b', aer255_live_base: '#d97706',
   pool_equal_weight: '#0891b2', csi300_etf: '#2563eb', sp500_etf: '#be5796', nasdaq100_etf: '#7c3aed', treasury_etf: '#876c36', live_aer_top1: '#386046',
@@ -21,12 +21,11 @@ const operators = spec => unique([...(spec?.signal_code || '').matchAll(/\b([a-z
   .filter(name => !['f', 'fillna'].includes(name));
 const shortPct = v => Number.isFinite(v) ? `${+(v * 100).toFixed(2)}%` : '—';
 const tone = v => Number.isFinite(v) ? (v > 0 ? ' pos' : v < 0 ? ' neg' : '') : '';
-const reducedMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 export async function showBlindResearch({ page, api, esc, pct, signedPct, decimal, navChart, bindInteractiveChart,
   loading, renderError, active, preferredBatch, laneId }) {
   const root = '/api/blind-research/batches';
-  let batch, curves, selected, selectedBatch, windowId, lane, checked;
+  let batch, curves, windowId, lane, checked, returnFocus;
   let revision = 0, batchRevision = 0;
   const locked = '批次仍在探索或已锁定，验真后可查看入围策略、交易日期和账户曲线。';
   const cell = text => `<td>${text}</td>`;
@@ -69,6 +68,7 @@ export async function showBlindResearch({ page, api, esc, pct, signedPct, decima
     if (!m) return `<div class="blind-win">${head}<small>${esc(w.error || runStates[w.status] || '—')}</small></div>`;
     return `<div class="blind-win">${head}<p class="blind-win-main">${num(m.annual_return)}<span>年化</span></p>
       <small>回撤 ${num(null, pct(m.max_drawdown))}</small><small>累计 ${num(null, signedPct(m.total_return))}</small>
+      <small>夏普 ${num(null, decimal(m.sharpe))}</small>
       ${w.p_value != null ? `<small>p ${num(null, pValue(w.p_value))}</small>` : ''}</div>`;
   }
 
@@ -84,7 +84,8 @@ export async function showBlindResearch({ page, api, esc, pct, signedPct, decima
       return `<tr data-candidate="${esc(r.id)}" data-batch="${esc(r.batch_id)}">
         <td data-label="策略"><button class="blind-pick" type="button" data-pick="${esc(r.id)}" aria-pressed="false"
           aria-label="查看第 ${i + 1} 名策略的收益与风险对比" title="${esc(r.definition)}"><span class="blind-rank">#${i + 1}</span><span>${esc(r.definition.slice(0, 8))}</span></button>
-          <span class="blind-batch" title="所属批次">${esc(r.batch_id)}</span><small>批内 #${r.rank_in_batch}</small></td>
+          <span class="blind-batch" title="所属批次">${esc(r.batch_id)}</span><small>批内 #${r.rank_in_batch}</small>
+          ${r.nomination ? `<span class="blind-tag">${r.nomination.status === 'ineligible' ? '实盘点名未通过' : '点名复核待核验'}</span>` : ''}</td>
         <td data-label="信号与构建" title="${esc(formula(r.spec))}">${signalChips(r.spec, 4)}${paramChips(r.spec)}</td>
         ${windows.map(v => `<td data-label="${esc(titles[v])}">${r.windows.filter(w => w.vault === v).map(windowBlock).join('') || '—'}${v === 'V1' ? exposure : ''}</td>`).join('')}</tr>`;
     }).join('');
@@ -118,14 +119,14 @@ export async function showBlindResearch({ page, api, esc, pct, signedPct, decima
     const w = best?.v3.find(w => w.vault === 'V3-Recent' && !w.diagnostic && (!w.view || w.view === 'original'));
     return w ? `同策略近段留出年化 ${signedPct(w.metrics.annual_return)}` : '暂无同策略近段留出收益';
   };
-  const progress = l => `已验真 ${l.unsealed_count} · 探索中 ${l.open_count} · 已锁定 ${l.sealed_count}`;
+  const progress = l => `已验真 ${l.unsealed_count} · 无入围已完成 ${l.completed_no_finalists_count || 0} · 探索中 ${l.open_count} · 已锁定 ${l.sealed_count}`;
   function showOverview(lanes) {
-    const total = key => lanes.reduce((n,l) => n+l[key], 0);
+    const total = key => lanes.reduce((n,l) => n+(l[key] || 0), 0);
     const best = lanes.map(l => l.best_verified).filter(Boolean).sort((a,b) => b.v1.annual_return-a.v1.annual_return)[0];
     page.innerHTML = `<div class="blind-view"><header class="page-heading"><div><p class="eyebrow">BLIND RESEARCH</p><h1>盲测研究总览</h1></div></header>
       <div class="summary-strip blind-kpis">
       ${card('研究方向', lanes.length, `${total('batch_count')} 个研究批次`)}
-      ${card('已验真批次', total('unsealed_count'), `探索中 ${total('open_count')} · 已锁定 ${total('sealed_count')}`)}
+      ${card('已验真批次', total('unsealed_count'), `无入围已完成 ${total('completed_no_finalists_count')} · 探索中 ${total('open_count')} · 已锁定 ${total('sealed_count')}`)}
       ${card('入围策略', total('shortlisted_count'), '已验真批次合计')}
       ${card('已验真最优 V1 年化', signedPct(best?.v1.annual_return), bestHint(best))}</div>
       <section>${heading('盲测研究方向')}<div class="blind-lanes">${lanes.map(l => `<a class="panel-card blind-lane" href="${laneHref(l.id)}">
@@ -148,26 +149,32 @@ export async function showBlindResearch({ page, api, esc, pct, signedPct, decima
       ${card('已验真最优 V1 年化', signedPct(best?.v1.annual_return), bestHint(best))}
       ${card('越界披露', `${lane.contamination_count} 次`, statuses)}</div>
       <section id="blind-board-section" aria-labelledby="blind-board-title"><div class="section-heading"><h2 id="blind-board-title">跨批次入围策略总榜</h2>
-        ${hasBoard ? '<p>按探索期 (V1) 年化排序。点击任一策略，页面直接转到其收益与风险对比。</p>' : ''}</div>${shortTable()}</section>
-      <section id="blind-compare" class="blind-compare" aria-labelledby="blind-compare-title"><div class="section-heading">
-        <h2 id="blind-compare-title" tabindex="-1">收益与风险对比 <span>净值曲线 · 两类基准</span></h2></div>
-        <div id="blind-selected"></div><div id="blind-chart" aria-live="polite">${hasBoard ? '' : locked}</div></section>
+        ${hasBoard ? '<p>按探索期 (V1) 年化排序。点击策略，在右侧查看曲线与基准对照。</p>' : ''}</div>${shortTable()}</section>
+      <dialog id="blind-compare" class="blind-compare blind-drawer" aria-labelledby="blind-compare-title">
+        <header class="blind-drawer-head"><div><p class="eyebrow">STRATEGY DETAIL</p>
+          <h2 id="blind-compare-title">收益与风险对比</h2></div>
+          <button type="button" class="button button-quiet" data-close aria-label="关闭策略详情" autofocus>关闭 ✕</button></header>
+        <div class="blind-drawer-body"><div id="blind-selected"></div><div id="blind-chart" aria-live="polite"></div>
+          <div id="blind-nomination"></div></div></dialog>
       <section>${heading('批次下钻')}<label>研究批次 <select id="blind-batch">${lane.batches.map(b =>
-        `<option value="${esc(b.id)}">${esc(b.id)} · ${esc(stages[b.phase] || '状态待核')}</option>`).join('')}</select></label>
+        `<option value="${esc(b.id)}">${esc(b.id)} · ${esc(stages[b.display_phase || b.phase] || '状态待核')}</option>`).join('')}</select></label>
       <div id="blind-records" aria-live="polite"></div></section></div>`;
     page.querySelector('#blind-batch').onchange = e => loadBatch(e.target.value);
     page.querySelectorAll('[data-candidate]').forEach(tr => {
-      tr.onclick = () => loadCandidate(tr.dataset.batch, tr.dataset.candidate, { reveal: true });
+      tr.onclick = () => { returnFocus = tr.querySelector('[data-pick]'); loadCandidate(tr.dataset.batch, tr.dataset.candidate); };
     });
-  }
-
-  // Bring a section to the top of the viewport, below the sticky top bar, then move focus there.
-  function reveal(section, focusTarget) {
-    const bar = document.querySelector('.topbar');
-    const sticky = bar && ['sticky', 'fixed'].includes(getComputedStyle(bar).position);
-    section.style.scrollMarginTop = `${(sticky ? bar.getBoundingClientRect().height : 0) + 12}px`;
-    section.scrollIntoView({ block: 'start', behavior: reducedMotion() ? 'auto' : 'smooth' });
-    focusTarget?.focus({ preventScroll: true });
+    const drawer = page.querySelector('#blind-compare');
+    drawer.querySelector('[data-close]').onclick = () => drawer.close();
+    drawer.addEventListener('click', e => {
+      const rect = drawer.getBoundingClientRect();
+      if (e.target === drawer && (e.clientX < rect.left || e.clientX > rect.right || e.clientY < rect.top || e.clientY > rect.bottom)) drawer.close();
+    });
+    drawer.addEventListener('close', () => {
+      if (drawer.open) return;
+      ++revision;
+      page.querySelectorAll('[data-pick]').forEach(btn => btn.setAttribute('aria-pressed', 'false'));
+      returnFocus?.focus({ preventScroll: true });
+    });
   }
 
   function selectedCard(r) {
@@ -175,13 +182,15 @@ export async function showBlindResearch({ page, api, esc, pct, signedPct, decima
     return `<div class="blind-selected"><div class="blind-selected-head"><span class="blind-rank-big">#${rank}</span>
       <div><p class="blind-selected-id" title="${esc(r.definition)}">定义 ${esc(r.definition.slice(0, 12))}</p>
       <small>所属批次 ${esc(r.batch_id)} · 批内 #${r.rank_in_batch} · 实验 ${esc(r.id.slice(0, 12))}</small></div>
-      <button class="button button-quiet" type="button" data-back>↑ 返回总榜</button></div>
-      ${signalChips(r.spec)}${paramChips(r.spec)}${r.spec?.hypothesis ? `<p class="blind-hypothesis">${esc(r.spec.hypothesis)}</p>` : ''}
-      <details class="blind-formula"><summary>完整信号公式</summary><code class="blind-code">${esc(formula(r.spec))}</code></details></div>`;
+      </div>${paramChips(r.spec)}
+      ${r.nomination ? `<p class="blind-nomination-verdict">${esc(r.nomination.title)} · ${r.nomination.status === 'ineligible' ? '不具备实盘点名资格' : '暂不可核验'}</p>` : ''}
+      <details class="blind-formula"><summary>信号因子、假设与公式</summary>${signalChips(r.spec)}
+        <p class="blind-hypothesis">${esc(r.spec?.hypothesis || '')}</p><code class="blind-code">${esc(formula(r.spec))}</code></details></div>`;
   }
 
   function annualChart(w) {
     const eligible = curves.windows.filter(r => r.annual_excess && r.vault !== 'V2' &&
+      (w.vault === 'Continuous' ? r.id === w.id : r.vault !== 'Continuous') &&
       (r.vault !== w.vault || r.id === w.id));
     const years = eligible.flatMap(r => Object.entries(r.annual_excess).map(([year, value]) =>
       ({ year, value, note: windowTitle(r), diagnostic: r.diagnostic }))).sort((a,b) => a.year.localeCompare(b.year));
@@ -193,7 +202,7 @@ export async function showBlindResearch({ page, api, esc, pct, signedPct, decima
       <small>各窗口按实际交易日分别复利后相减。星号标示补充诊断。</small></figure>`;
   }
 
-  function exposureChart(s) {
+  function exposureChart(s, continuous) {
     const path = s.exposure.map((v,i) => `${i?'L':'M'}${(i/(s.exposure.length-1)*400).toFixed(2)},${(100-100*v).toFixed(2)}`).join(' ');
     return `<figure><figcaption>实际权益仓位占比</figcaption>
       <p class="blind-value">${pct(s.metrics.average_exposure)}</p><small>期内日均 · 现金占比 ${pct(s.metrics.cash_ratio)}</small>
@@ -202,7 +211,7 @@ export async function showBlindResearch({ page, api, esc, pct, signedPct, decima
         ${[0,50,100].map(n => `<text x="-5" y="${104-n}" text-anchor="end" fill="var(--muted)" font-size="12">${n}%</text>
           <line x1="0" x2="400" y1="${100-n}" y2="${100-n}" stroke="var(--line-strong)" stroke-dasharray="3 3"/>`).join('')}
         <path d="${path}" fill="none" stroke="var(--teal)" stroke-width="1.3"/></svg>
-      <small>${esc(s.dates[0])} 至 ${esc(s.dates.at(-1))} · 每日 1 − 现金 / 净资产</small></figure>`;
+      <small>${esc(s.dates[0])} 至 ${esc(s.dates.at(-1))} · ${continuous ? '每日持仓市值 / 净资产，扣除待收款' : '每日 1 − 现金 / 净资产'}</small></figure>`;
   }
 
   function draw() {
@@ -241,12 +250,12 @@ export async function showBlindResearch({ page, api, esc, pct, signedPct, decima
     const specs = ids.map(k => [k, labels[k], colors[k], k === 'liquidity_base' ? '6 4' : '', k === 'strategy' ? 2.6 : 1.7]);
     const [run, sha] = w.receipt.split('/');
     target.insertAdjacentHTML('beforeend', `<div class="panel-card"><div class="blind-bench">${checks}</div>
-      ${w.diagnostic ? '<p class="comparison-note">补充诊断 · 正式 Holm p 以跨期表现表为准。</p>' : ''}
+      ${w.vault === 'Continuous' ? '<p class="comparison-note">2020 起独立连续账户 · 已暴露历史复测，点名复核见下方；不拼接分段账户。</p>' : w.diagnostic ? '<p class="comparison-note">补充诊断 · 正式 Holm p 以跨期表现表为准。</p>' : ''}
       ${navChart([...points.values()], { seriesSpecs: specs })}
       ${ids.filter(k => lines[k].note).map(k => `<p class="comparison-note">${esc(labels[k])} · ${esc(lines[k].note)} ${esc(lines[k].coverage_note || '')}</p>`).join('')}
       <p class="comparison-note">相对超额年化按候选减去基准计算，两者使用同一统计区间。</p>
       ${table(['账户或基准', '累计收益', '年化收益', '相对超额年化', '年化波动', '最大回撤', 'Sharpe'], stats, 'blind-stats')}
-      <div class="blind-figures">${annualChart(w)}${exposureChart(s)}</div>
+      <div class="blind-figures">${annualChart(w)}${exposureChart(s, w.vault === 'Continuous')}</div>
       <p class="blind-source">Rust run ID <code>${esc(run)}</code> · 归档 SHA-256 <code>${esc(sha)}</code></p>
       ${ids.some(k => lines[k].provenance) ? `<details class="blind-ledger-source"><summary>实盘基准账表来源</summary>${ids.filter(k => lines[k].provenance).map(k => {
         const p = lines[k].provenance;
@@ -259,23 +268,43 @@ export async function showBlindResearch({ page, api, esc, pct, signedPct, decima
     bindInteractiveChart();
   }
 
-  async function loadCandidate(batchId, id, { reveal: show = false } = {}) {
+  function nominationCard(n) {
+    if (!n) return '';
+    if (n.status === 'unavailable') return `<aside class="panel-card"><h3>${esc(n.title)}</h3><p>${esc(n.summary)}</p></aside>`;
+    const metricCells = m => [signedPct(m?.total_return), signedPct(m?.annual_return), pct(m?.max_drawdown), decimal(m?.sharpe)].map(esc);
+    const status = { observed: '已观测', flagged: '有告警', unobserved: '未观测' };
+    return `<section class="panel-card blind-nomination" aria-labelledby="blind-nomination-title">
+      <h3 id="blind-nomination-title">${esc(n.title)}</h3><p class="blind-nomination-verdict">${esc(n.summary)}</p>
+      <p>${esc(n.start)} 至 ${esc(n.end)} · ${n.sessions} 个交易日 · 初始资金 ${n.initial_cash.toLocaleString('zh-CN')} 元</p>
+      ${table(['执行情景', '累计收益', '年化收益', '最大回撤', '夏普'], n.scenarios.map(s => row([esc(s.label), ...metricCells(s.metrics)])).join(''))}
+      <details><summary>与实盘及研究 Base 的共同区间对照</summary>${n.comparisons.map(c => `<div class="blind-reference">
+        <h4>${esc(c.label)} · ${c.qualified ? '通过原研究 Base 比较' : '未通过点名比较'}</h4>
+        <p>${esc(c.start)} 至 ${esc(c.end)} · ${c.sessions} 个交易日${c.full_window ? '' : ' · 仅共同可比前缀'}</p>
+        <p>${esc(c.summary)}</p>${table(['情景 / 账户', '累计收益', '年化收益', '最大回撤', '夏普'], c.scenarios.map(s =>
+          s.status === 'observed' ? row([`${esc(s.label)} · 候选`, ...metricCells(s.candidate.metrics)]) + row([`${esc(s.label)} · Base`, ...metricCells(s.control.metrics)])
+            : row([`${esc(s.label)} · 未观测`, '—', '—', '—', '—'])).join(''))}
+        <small>C3 收益差 / SE：${esc(decimal(c.c3.margin_to_se_ratio))} · ${c.c3.within_noise_margin ? '收益差处于噪声余量内' : '收益差超过噪声余量'}</small></div>`).join('')}</details>
+      <details><summary>C1–C10 体检与适用限制</summary><div class="blind-health">${n.health_checks.map(h =>
+        `<article><h4>${esc(h.id)} · ${esc(h.label)} <span class="blind-tag">${esc(status[h.status] || h.status)}</span></h4>
+        <p>${esc(h.summary)}</p><small>${esc(h.limitations)}</small></article>`).join('')}</div>
+        <ul>${n.limitations.map(l => `<li>${esc(l)}</li>`).join('')}</ul></details>
+      <details class="blind-source"><summary>复核来源</summary><p>Rust run ID <code>${esc(n.source.run_id)}</code></p>
+        <p>复核 SHA-256 <code>${esc(n.source.review_sha256)}</code> · ${n.source.review_bytes} 字节</p></details>
+    </section>`;
+  }
+
+  async function loadCandidate(batchId, id) {
     const rev = ++revision;
-    selected = id;
-    selectedBatch = batchId;
     page.querySelectorAll('[data-pick]').forEach(btn => btn.setAttribute('aria-pressed', String(btn.dataset.pick === id && btn.closest('tr').dataset.batch === batchId)));
     const entry = lane.leaderboard[rankOf(batchId, id)];
     const head = page.querySelector('#blind-selected');
     head.innerHTML = entry ? selectedCard(entry) : '';
-    head.querySelector('[data-back]')?.addEventListener('click', () => {
-      const board = page.querySelector('#blind-board-section');
-      reveal(board, page.querySelector(`tr[data-batch="${CSS.escape(selectedBatch)}"] [data-pick="${CSS.escape(selected)}"]`));
-    });
     const target = page.querySelector('#blind-chart');
-    // Hold the current height while loading so the scroll target does not jump.
-    if (target.offsetHeight) target.style.minHeight = `${target.offsetHeight}px`;
     target.innerHTML = loading('正在核对归档账表与基准…');
-    if (show) reveal(page.querySelector('#blind-compare'), page.querySelector('#blind-compare-title'));
+    page.querySelector('#blind-nomination').innerHTML = '';
+    const drawer = page.querySelector('#blind-compare');
+    drawer.querySelector('.blind-drawer-body').scrollTop = 0;
+    if (!drawer.open) drawer.showModal();
     try {
       const result = await api(`${root}/${encodeURIComponent(batchId)}/candidates/${encodeURIComponent(id)}/curves`);
       if (!active() || rev !== revision) return;
@@ -283,6 +312,7 @@ export async function showBlindResearch({ page, api, esc, pct, signedPct, decima
       curves = result;
       windowId = (curves.windows.find(w => w.vault === 'V1' && w.series) || curves.windows.find(w => w.series || w.error))?.id;
       draw();
+      page.querySelector('#blind-nomination').innerHTML = nominationCard(curves.nomination);
     } catch (e) { if (active() && rev === revision) { target.style.minHeight = ''; renderError(target, e.message); } }
   }
 
@@ -297,9 +327,9 @@ export async function showBlindResearch({ page, api, esc, pct, signedPct, decima
       const counts = batch.counts, budgets = batch.budgets;
       const p = Object.values(batch.holm || {});
       const exposure = [...new Set((batch.vaults || []).filter(v => v.name !== 'V0').map(v => exposureLabels[v.exposure_status] || v.exposure_status))];
-      target.innerHTML = `<h3>${esc(batch.id)}</h3><p>${badge(stages[batch.phase] || '状态待核', batch.phase === 'unsealed')}
+      target.innerHTML = `<h3>${esc(batch.id)}</h3><p>${badge(stages[batch.display_phase || batch.phase] || '状态待核', batch.phase === 'unsealed')}
         ${esc(batch.promotion_status)} · C5 ${batch.c5} · V1 ${counts.V1}/${budgets.V1} · V2 ${counts.V2}/${budgets.V2} · V3 ${counts.V3}</p>
-        <p>${batch.phase === 'unsealed' ? esc(exposure.join(' · ')) : locked}
+        <p>${batch.display_phase === 'completed_no_finalists' ? '本批查询预算已用完，所有实验已结束，没有通过 V2 的入围策略。' : batch.phase === 'unsealed' ? esc(exposure.join(' · ')) : locked}
         ${p.length ? ` · Holm p ${pValue(Math.min(...p))} 至 ${pValue(Math.max(...p))}` : ''}</p>
         ${heading('全量迭代实验记录')}${trialsTable()}`;
     } catch (e) { if (active() && version === batchRevision) renderError(target, e.message); }
@@ -317,8 +347,7 @@ export async function showBlindResearch({ page, api, esc, pct, signedPct, decima
     showLane(catalog.lanes);
     const select = page.querySelector('#blind-batch');
     if (lane.batches.some(b => b.id === preferredBatch)) select.value = preferredBatch;
-    const first = lane.leaderboard[0];
-    await Promise.all([loadBatch(select.value), first && loadCandidate(first.batch_id, first.id)]);
+    await loadBatch(select.value);
   } catch (e) { if (active()) renderError(page, e.message); }
   finally { if (active()) page.setAttribute('aria-busy','false'); }
 }

@@ -2800,7 +2800,9 @@ tbody tr.row-clean td:first-child {
 .blind-view .section-heading > p { margin: .25rem 0 0; }
 
 /* Cross-batch leaderboard: fixed column budget, zero horizontal overflow from 1440px up. */
-.blind-board table { table-layout: fixed; }
+.blind-board { max-height: 68vh; overflow: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
+.blind-board table { table-layout: fixed; border-collapse: separate; border-spacing: 0; }
+.blind-board thead th { position: sticky; top: 0; z-index: 2; background: var(--surface-subtle); box-shadow: 0 1px 0 var(--line-strong); }
 .blind-board col.c-id { width: 16%; }
 .blind-board col.c-sig { width: 28%; }
 .blind-board col.c-win { width: 14%; }
@@ -2831,6 +2833,27 @@ tbody tr.row-clean td:first-child {
 .blind-tag { padding: 0 .4rem; border: 1px solid var(--amber-border); border-radius: 999px; background: var(--amber-bg); color: var(--amber); font-size: .72rem; }
 
 /* Comparison workspace: selected-strategy header, benchmark pills, side-by-side table. */
+body:has(.blind-drawer[open]) { overflow: hidden; }
+.blind-drawer { position: fixed; inset: 0 0 0 auto; margin: 0; padding: 0; width: min(88vw, 2400px); max-width: 100vw;
+  height: 100dvh; max-height: 100dvh; border: 0; border-left: 1px solid var(--line-strong); border-radius: 18px 0 0 18px;
+  background: var(--bg); color: var(--ink); box-shadow: -20px 0 70px #102b3433; overflow: hidden; }
+.blind-drawer[open] { display: flex; flex-direction: column; animation: blind-slide-in .22s ease-out; }
+.blind-drawer::backdrop { background: #102b3466; }
+.blind-drawer-head { flex: none; display: flex; justify-content: space-between; align-items: center; gap: 1rem;
+  padding: 1rem 1.5rem; background: var(--surface); border-bottom: 1px solid var(--line); }
+.blind-drawer-head h2, .blind-drawer-head p { margin: 0; }
+.blind-drawer-head h2 { font-size: 1.3rem; }
+.blind-drawer-head button { flex: none; }
+.blind-drawer-body { min-height: 0; padding: 1.2rem 1.5rem 2rem; overflow-y: auto; overscroll-behavior: contain; }
+.blind-selected-head + .blind-params { margin-top: .6rem; }
+.blind-nomination-verdict { color: var(--amber); font-size: .9rem; margin: .6rem 0; }
+.blind-nomination details { margin-top: 1rem; }
+.blind-reference { padding: .8rem 0; border-bottom: 1px solid var(--line); }
+.blind-reference h4, .blind-health h4 { margin: .3rem 0; }
+.blind-reference p, .blind-health p { margin: .3rem 0 .6rem; }
+.blind-health { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .8rem; margin: 1rem 0; }
+.blind-health article { padding: .8rem; border: 1px solid var(--line); border-radius: var(--radius-sm); }
+@keyframes blind-slide-in { from { transform: translateX(100%); } to { transform: translateX(0); } }
 .blind-compare h2 { outline: none; }
 .blind-compare h2:focus-visible { outline: 2px solid var(--teal); outline-offset: 4px; border-radius: 4px; }
 .blind-selected { margin-bottom: .8rem; padding: 1rem 1.2rem; border: 1px solid var(--teal-border); border-left: 4px solid var(--teal);
@@ -2894,7 +2917,11 @@ tbody tr.row-clean td:first-child {
 /* Phones: leaderboard rows become cards with labelled cells. */
 @media (max-width: 720px) {
   .blind-figures, .blind-view .blind-kpis { grid-template-columns: 1fr; }
-  .blind-board { overflow: visible; border: 0; background: none; box-shadow: none; }
+  .blind-board { overflow: visible; max-height: none; border: 0; background: none; box-shadow: none; }
+  .blind-drawer { width: 100vw; border-radius: 0; }
+  .blind-drawer-head { padding: .8rem; }
+  .blind-drawer-body { padding: .8rem; }
+  .blind-health { grid-template-columns: 1fr; }
   .blind-board table, .blind-board tbody, .blind-board td { display: block; width: auto; }
   .blind-board colgroup { display: none; }
   .blind-board thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }

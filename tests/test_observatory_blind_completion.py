@@ -1,0 +1,239 @@
+"""Completion and accepted continuous reviews remain read-only, separate projections."""
+from collections import Counter
+from contextlib import contextmanager
+from copy import deepcopy
+from hashlib import sha256
+from io import BytesIO
+import json
+import os
+from pathlib import Path
+from types import SimpleNamespace
+
+from fastapi.testclient import TestClient
+import pandas as pd
+import pytest
+
+from quant_research.core.evaluation import metrics
+from quant_research_observatory.app import DashboardService, create_app
+from quant_research_observatory.blind_nomination import (
+    ACCEPTANCE, CAMPAIGN, DEFINITIONS, REVIEW_BYTES, REVIEW_SHA, _archived_json, nomination_review, read_review,
+)
+from quant_research_observatory.blind_research import BlindResearch, read_account, series
+from quant_research_observatory.data import ObservatoryData
+
+
+WORKSPACE = Path(__file__).resolve().parents[1]
+ROOT = '/api/blind-research'
+
+
+class FinishedLedger:
+    def __init__(self, root):
+        self.archive_root, self.reads = root, []
+        self.state = dict(phase='open', counts={'V1': 2, 'V2': 2, 'V3': 0}, finalists=[], contamination=[],
+                          config=dict(adapter='aer_etf', budgets={'V1': 2, 'V2': 2}, c5_baseline=0, features=[],
+                                      tags={'asset_class': 'etf'}))
+        self.trials = [dict(id=str(i), vault=vault, definition='definition', status=status,
+                            feedback={'threshold': 'fail'} if vault == 'V2' and status == 'done' else {},
+                            receipt='PRIVATE_RECEIPT', spec={'private_date': 'PRIVATE_DATE'})
+                       for i, (vault, status) in enumerate([('V1', 'done'), ('V1', 'done'), ('V2', 'done'),
+                                                           ('V2', 'failed'), ('V0', 'failed')])]
+
+    @contextmanager
+    def connection(self):
+        yield self
+
+    @contextmanager
+    def cursor(self):
+        yield self
+
+    def execute(self, sql, args=()):
+        self.reads.append(sql)
+        assert sql.startswith(('SELECT', 'SET TRANSACTION', 'START TRANSACTION'))
+        if sql.startswith('SELECT cid,body'):
+            self.result = [('finished', json.dumps(self.state))]
+        elif 'COUNT(*)' in sql:
+            counts = Counter((r['vault'], r['status'], r.get('feedback', {}).get('threshold')) for r in self.trials)
+            self.result = [(*key, count) for key, count in counts.items()]
+        elif 'blind_campaign WHERE' in sql:
+            self.result = [(json.dumps(self.state),)]
+        elif 'blind_trial WHERE' in sql:
+            self.result = [(json.dumps(r),) for r in self.trials]
+
+    def fetchall(self):
+        return self.result
+
+    def fetchone(self):
+        return self.result[0]
+
+
+def test_exhausted_completion_is_consistent_across_routes_and_keeps_ledger_locked(tmp_path):
+    store = FinishedLedger(tmp_path)
+    before = deepcopy((store.state, store.trials))
+    svc = DashboardService(reader=SimpleNamespace(store=store))
+    svc.blind_research.installation = ('qr_bt_eng_fixture_', tmp_path)
+    with TestClient(create_app(svc, start=False)) as client:
+        for path in (ROOT+'/batches', ROOT+'/batches/finished', ROOT+'/lanes', ROOT+'/lanes/aer_etf'):
+            response = client.get(path)
+            assert response.status_code == 200
+            assert response.headers['cache-control'] == 'no-store'
+            assert 'PRIVATE_' not in response.text and 'private_date' not in response.text
+            if '/lanes' in path:
+                assert 'definition"' not in response.text
+            body = response.json()
+            if '/lanes' in path:
+                lane = body.get('lanes', [body])[0]
+                assert lane['completed_no_finalists_count'] == 1 and lane['open_count'] == 0
+                assert lane['shortlisted_count'] == 0 and lane.get('leaderboard', []) == []
+                batch = lane['batches'][0]
+            else:
+                batch = body.get('batches', [body])[0]
+            assert batch['phase'] == 'open' and batch['display_phase'] == 'completed_no_finalists'
+            assert batch['promotion_status'] == '已完成，无入围策略'
+        assert client.get(ROOT+'/batches/finished/candidates/0/curves').json() == {'locked': True}
+    assert before == (store.state, store.trials)
+    aggregates = [q for q in store.reads if 'COUNT(*)' in q]
+    assert aggregates and all('SELECT body' not in q and 'receipt' not in q and 'spec' not in q for q in aggregates)
+
+
+@pytest.mark.parametrize('condition', ['pending_v0', 'pending_v1', 'pending_v2', 'running', 'v2_pass',
+                                      'v2_unknown', 'missing_row', 'budget_left', 'finalist', 'v3', 'sealed'])
+def test_completion_requires_terminal_consistent_trials_without_a_successful_v2(tmp_path, condition):
+    store = FinishedLedger(tmp_path)
+    if condition.startswith('pending_'):
+        next(r for r in store.trials if r['vault'] == condition[-2:].upper())['status'] = 'pending'
+    elif condition == 'running':
+        store.trials[-1]['status'] = 'running'
+    elif condition.startswith('v2_'):
+        store.trials[2]['feedback'] = {'threshold': 'pass'} if condition == 'v2_pass' else {}
+    elif condition == 'missing_row':
+        store.trials.pop(0)
+    elif condition == 'budget_left':
+        store.state['config']['budgets']['V1'] += 1
+    elif condition == 'finalist':
+        store.state['finalists'] = ['private-finalist']
+    elif condition == 'v3':
+        store.trials.append(dict(vault='V3-Early', status='done'))
+    else:
+        store.state['phase'] = 'sealed'
+    br = BlindResearch(store, None, tmp_path)
+    br.installation = ('qr_bt_eng_fixture_', tmp_path)
+    result = br.batches()['batches'][0]
+    assert result['display_phase'] == result['phase'] == store.state['phase']
+
+
+def test_archive_review_checks_both_actual_bytes_and_length(tmp_path):
+    raw = b'{"accepted": true}'
+    digest = sha256(raw).hexdigest()
+    path = tmp_path/'quant_research/objects/sha256'/digest[:2]/digest[2:4]/digest
+    path.parent.mkdir(parents=True)
+    path.write_bytes(raw)
+    ref = dict(sha256=digest, bytes=len(raw))
+    assert _archived_json(tmp_path, ref) == {'accepted': True}
+    with pytest.raises(ValueError, match='摘要'):
+        _archived_json(tmp_path, dict(ref, bytes=len(raw)+1))
+    path.write_bytes(raw.replace(b'true', b'null'))
+    with pytest.raises(ValueError, match='摘要'):
+        _archived_json(tmp_path, ref)
+
+
+def test_review_cannot_attach_to_changed_definition_or_unaccepted_review(tmp_path):
+    tid = next(iter(DEFINITIONS))
+    with pytest.raises(ValueError, match='候选定义'):
+        nomination_review(tmp_path, tmp_path, {'id': tid, 'definition': 'changed'})
+    file = tmp_path/ACCEPTANCE
+    file.parent.mkdir(parents=True)
+    file.write_text(json.dumps(dict(review_sha256='changed', byte_exact=True)))
+    with pytest.raises(ValueError, match='验收记录'):
+        read_review(tmp_path, tmp_path)
+
+
+def test_continuous_exposure_separates_receivables_from_holdings_and_cash(tmp_path):
+    frame = pd.DataFrame(dict(trade_date=['2020-01-02', '2020-01-03'], daily_return=[0., 0.],
+                              cash_cny=[10., 10.], nav_cny=[100., 100.], receivable_cny=[0., 20.]))
+    buf = BytesIO()
+    frame.to_parquet(buf, index=False)
+    raw = buf.getvalue()
+    digest, comp = sha256(raw).hexdigest(), 'a'*64
+    path = tmp_path/'quant_research/objects/sha256'/digest[:2]/digest[2:4]/digest
+    path.parent.mkdir(parents=True)
+    path.write_bytes(raw)
+    account = dict(computation_id=comp, evidence=[dict(path=comp+'/daily_equity.parquet', sha256=digest, bytes=len(raw))])
+    actual = read_account(tmp_path, 'run', account, actual_exposure=True)
+    assert actual.exposure.tolist() == pytest.approx([.9, .7])
+    assert series(actual)['metrics']['average_exposure'] == pytest.approx(.8)
+    assert series(actual)['metrics']['cash_ratio'] == pytest.approx(.1)
+    assert read_account(tmp_path, 'run', account).exposure.tolist() == pytest.approx([.9, .9])
+
+
+def test_archive_failure_is_visible_without_inventing_a_continuous_account(tmp_path, monkeypatch):
+    tid, definition = next(iter(DEFINITIONS.items()))
+    candidate = dict(id=tid, definition=definition, spec={}, vault='V1', status='done')
+    state = dict(phase='unsealed', finalists=[tid], config={'adapter': 'aer_etf', 'tags': {'asset_class': 'etf'}})
+    br = BlindResearch(SimpleNamespace(archive_root=tmp_path), None, tmp_path)
+    br.installation = ('qr_bt_eng_fixture_', tmp_path)
+    monkeypatch.setattr(br, '_snapshot', lambda *a, **kw: (state, [candidate]))
+    board = br._shortlist(CAMPAIGN, state, [candidate])
+    curve = br.curves(CAMPAIGN, tid)
+    assert board[0]['nomination'] == curve['nomination']
+    assert curve['nomination']['status'] == 'unavailable'
+    assert [w['vault'] for w in curve['windows']] == ['V1']
+    assert 'metrics' not in curve['windows'][0]
+
+
+@pytest.mark.skipif(not os.getenv('BT_ARCHIVE_ROOT'), reason='requires engineering NAS')
+def test_real_r105d_review_accounts_and_all_endpoint_projections():
+    svc = DashboardService(reader=ObservatoryData())
+    br = svc.blind_research
+    review = read_review(br.installation[1], WORKSPACE)
+    state, rows = br._snapshot(CAMPAIGN)
+    originals = {r['id']: r for r in rows}
+    with TestClient(create_app(svc, start=False)) as client:
+        batch = client.get(ROOT+'/batches/'+CAMPAIGN).json()
+        lane = client.get(ROOT+'/lanes/aer_etf').json()
+        for tid in DEFINITIONS:
+            item = next(r for r in batch['shortlisted'] if r['id'] == tid)
+            leader = next(r for r in lane['leaderboard'] if r['id'] == tid and r['batch_id'] == CAMPAIGN)
+            response = client.get(f'{ROOT}/batches/{CAMPAIGN}/candidates/{tid}/curves')
+            assert response.status_code == 200
+            curve = response.json()
+            n = item['nomination']
+            assert n == leader['nomination'] == curve['nomination']
+            assert (n['status'], n['qualified'], n['start'], n['end'], n['sessions']) == (
+                'ineligible', False, '2020-01-02', '2026-12-07', 1679)
+            assert n['source']['review_sha256'] == REVIEW_SHA and n['source']['review_bytes'] == REVIEW_BYTES
+            assert [c['id'] for c in n['health_checks']] == [f'C{i}' for i in range(1, 11)]
+            assert {c['id'] for c in n['health_checks'] if c['status'] == 'unobserved'} == {'C5', 'C6', 'C7'}
+            assert len(json.dumps(n, ensure_ascii=False)) < 15000
+            assert not any(s in json.dumps(n) for s in ('readback_directory', 'scratch', 'central_at_freeze', 'job_events'))
+            for scenario in n['scenarios']:
+                account = review['accounts'][tid[:8]]['candidate/'+scenario['id']]
+                assert scenario['ending_nav_cny'] == account['final_nav_cny']
+                assert scenario['metrics']['total_return'] == account['total_return']
+            for comparison in n['comparisons']:
+                source = review['candidates'][tid[:8]]['pairs'][comparison['id']]
+                assert comparison['sessions'] == source['sessions']
+                assert comparison['c3']['bootstrap_se'] == source['C3']['bootstrap_se']
+                if comparison['kind'] == 'live':
+                    assert not comparison['qualified'] and not comparison['full_window']
+                    assert comparison['end'] == ('2026-09-30' if comparison['id'] == 'top1' else '2026-11-17')
+            central = next(c for c in n['comparisons'] if c['id'] == 'aer255_central')
+            assert central['scenarios'][1]['status'] == 'unobserved' and central['scenarios'][1]['control'] is None
+            full, = [w for w in curve['windows'] if w['vault'] == 'Continuous']
+            assert full['diagnostic'] and 'p_value' not in full and 'p_holm' not in full
+            strategy = full['series']['strategy']
+            assert len(strategy['dates']) == 1679 and strategy['dates'][0] == n['start'] and strategy['dates'][-1] == n['end']
+            assert strategy['metrics']['total_return'] == pytest.approx(n['scenarios'][0]['metrics']['total_return'])
+            assert strategy['metrics']['average_exposure'] == pytest.approx(n['scenarios'][0]['average_exposure'])
+            normal_frame, _ = br._accounts(full['receipt'])
+            assert metrics(normal_frame.daily_return)['max_drawdown'] == n['scenarios'][0]['metrics']['max_drawdown']
+            for window in curve['windows']:
+                if window['vault'] == 'Continuous':
+                    continue
+                assert window['p_value'] == originals[window['id']].get('p_value')
+                assert window['p_holm'] == state.get('holm', {}).get(window['id'])
+        third = next(r for r in batch['shortlisted'] if r['id'] not in DEFINITIONS)
+        assert 'nomination' not in third and all(w['vault'] != 'Continuous' for w in third['windows'])
+        all_batches = client.get(ROOT+'/batches').json()['batches']
+        completed = {b['id'] for b in all_batches if b['display_phase'] == 'completed_no_finalists'}
+        assert completed >= {'r104a-main-mom', 'r104b-main-rev', 'r105b-main-rev-regime',
+                             'r106a-main-steady-cash', 'r106b-main-compression-cash', 'r106c-etf1878-momentum-cash'}

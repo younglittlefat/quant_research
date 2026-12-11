@@ -12,6 +12,7 @@ from quant_research.core.evaluation import metrics
 from quant_research_backtest_service.daily import daily_release
 from quant_research_blind_oracle.feedback import public_report
 from .blind_benchmarks import GROUPS, LABELS, market_series, verified_frame
+from .blind_nomination import nomination_review, continuous_window, has_nomination
 
 
 LOG = logging.getLogger(__name__)
@@ -43,15 +44,18 @@ def governance(batch_id, state):
     open_results = state['phase'] == 'unsealed'
     breaches = len(state['contamination'])
     holm = state.get('holm', {}) if open_results else {}
+    display_phase = state.get('display_phase', state['phase'])
     if breaches:
         status = '存在越界披露'
+    elif display_phase == 'completed_no_finalists':
+        status = '已完成，无入围策略'
     elif not open_results:
         status = '探索/锁定中'
     elif holm and len(holm) == counts['V3'] and min(holm.values()) < .05:
         status = '待实盘口径对照'
     else:
         status = '仅研究留档'
-    summary = dict(id=batch_id, phase=state['phase'], counts=counts, budgets=config['budgets'],
+    summary = dict(id=batch_id, phase=state['phase'], display_phase=display_phase, counts=counts, budgets=config['budgets'],
                    c5=config['c5_baseline'] + sum(counts.values()), feature_count=len(config['features']),
                    contamination_count=breaches, promotion_status=status, asset_class=config['tags']['asset_class'])
     if open_results:
@@ -71,7 +75,7 @@ def public_trial(row, unsealed):
     return trial
 
 
-def read_account(root, run, account):
+def read_account(root, run, account, *, actual_exposure=False):
     computation = account['computation_id']
     if not HEX.fullmatch(computation):
         raise ValueError('账户标识无效')
@@ -98,6 +102,11 @@ def read_account(root, run, account):
         cash, nav = book.cash_after, book.reported_nav
     if not np.isfinite(nav).all() or (nav <= 0).any() or not np.isfinite(cash).all():
         raise ValueError('现金或净值无效')
+    if actual_exposure:
+        receivables = equity['receivable_cny']
+        if not np.isfinite(receivables).all():
+            raise ValueError('待收款账无效')
+        return equity[['daily_return']].assign(exposure=1. - (cash+receivables)/nav, cash_ratio=cash/nav)
     return equity[['daily_return']].assign(exposure=1. - cash/nav)
 
 
@@ -107,7 +116,8 @@ def series(frame):
     nav = (1. + ret).cumprod()
     return dict(dates=frame.index.tolist(), nav=nav.tolist(), daily_return=ret.tolist(),
                 drawdown=(nav/nav.cummax().clip(lower=1.)-1.).tolist(), exposure=frame.exposure.tolist(),
-                metrics={**stats, 'average_exposure': frame.exposure.mean(), 'cash_ratio': 1. - frame.exposure.mean()})
+                metrics={**stats, 'average_exposure': frame.exposure.mean(),
+                         'cash_ratio': frame.cash_ratio.mean() if 'cash_ratio' in frame else 1. - frame.exposure.mean()})
 
 
 class BlindResearch:
@@ -129,8 +139,31 @@ class BlindResearch:
     def batches(self):
         prefix, _ = self.installation
         with self.store.connection() as con, con.cursor() as cur:
+            cur.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY')
+            cur.execute('START TRANSACTION WITH CONSISTENT SNAPSHOT')
             cur.execute(f'SELECT cid,body FROM {prefix}blind_campaign ORDER BY cid')
-            return {'batches': [governance(cid, json.loads(body)) for cid, body in cur.fetchall()]}
+            return {'batches': [governance(cid, self._display_state(cur, cid, json.loads(body)))
+                                for cid, body in cur.fetchall()]}
+
+    def _display_state(self, cur, batch, state):
+        """Completion is a projection; the blind ledger remains open and locked."""
+        state = dict(state, display_phase=state['phase'])
+        counts, budgets = state['counts'], state['config']['budgets']
+        if (state['phase'] != 'open' or state.get('finalists') or counts.get('V3', 0)
+                or any(counts.get(v, 0) < budgets.get(v, 1) for v in ('V1', 'V2'))):
+            return state
+        prefix, _ = self.installation
+        # Only public status/threshold aggregates; no definitions, private receipts or V3 values.
+        cur.execute(f"SELECT JSON_VALUE(body,'$.vault'), JSON_VALUE(body,'$.status'), "
+                    f"JSON_VALUE(body,'$.feedback.threshold'), COUNT(*) FROM {prefix}blind_trial "
+                    "WHERE cid=%s GROUP BY 1,2,3", (batch,))
+        activity = cur.fetchall()
+        if (activity and all(v in ('V0', 'V1', 'V2') and status in ('done', 'failed')
+                             and (v != 'V2' or (threshold != 'pass' and (status == 'failed' or threshold == 'fail')))
+                             for v, status, threshold, _ in activity)
+                and all(sum(n for vault, _, _, n in activity if vault == v) == counts[v] for v in ('V1', 'V2'))):
+            state['display_phase'] = 'completed_no_finalists'
+        return state
 
     def _snapshot(self, batch_id, *, curves=False):
         prefix, _ = self.installation
@@ -144,6 +177,7 @@ class BlindResearch:
             state = json.loads(found[0])
             if curves and state['phase'] != 'unsealed':
                 return state, []
+            state = self._display_state(cur, batch_id, state)
             sql = f'SELECT body FROM {prefix}blind_trial WHERE cid=%s'
             if state['phase'] != 'unsealed':
                 sql += " AND JSON_VALUE(body,'$.vault') IN ('V1','V2')"
@@ -151,7 +185,7 @@ class BlindResearch:
             return state, [json.loads(row[0]) for row in cur.fetchall()]
 
     @lru_cache(maxsize=64)
-    def _accounts(self, receipt):
+    def _accounts(self, receipt, *, continuous=False):
         run, artifact = receipt.split('/')
         if not re.fullmatch('[0-9a-f]{32}', run) or not HEX.fullmatch(artifact):
             raise ValueError('回执标识无效')
@@ -170,12 +204,12 @@ class BlindResearch:
             raise ValueError('归档作业与回执不匹配')
         normal = [a for a in manifest['accounts'] if a['scenario'] == 'normal']
         candidate, = [a for a in normal if a['role'] == 'candidate']
-        frame = read_account(root, run, candidate)
+        frame = read_account(root, run, candidate, actual_exposure=continuous)
         base = None
         bases = [a for a in normal if a['role'] == 'base' or a['role'].startswith('base-')]
         if bases:
             account, = bases
-            base = read_account(root, run, account)
+            base = read_account(root, run, account, actual_exposure=continuous)
             if not frame.index.equals(base.index):
                 raise ValueError('同池基准日历不匹配')
         return frame, base
@@ -191,7 +225,16 @@ class BlindResearch:
                 return matches[-1].read_text(encoding='utf-8')
         return None
 
-    def _windows(self, batch, candidate, rows, holm):
+    def _nomination(self, batch, candidate):
+        if not has_nomination(batch, candidate['id']):
+            return None
+        try:
+            return nomination_review(self.installation[1], self.workspace, candidate)
+        except (OSError, ValueError, KeyError):
+            LOG.warning('Continuous review unavailable for %s', candidate['id'], exc_info=True)
+            return dict(status='unavailable', title='2020 起连续账户点名复核', summary='归档复核暂不可核验。')
+
+    def _windows(self, batch, candidate, rows, holm, nomination=None):
         windows = []
         for row in rows:
             v = row['vault']
@@ -206,6 +249,8 @@ class BlindResearch:
             windows.append(dict(id='diagnostic-early', vault='V3-Early', status='done', diagnostic=True,
                                 receipt=diagnostic['run_id'] + '/' + diagnostic['artifact_sha256'],
                                 p_value=diagnostic['p_value']))
+        if nomination and nomination['status'] != 'unavailable':
+            windows.append(continuous_window(nomination))
         return windows
 
     def detail(self, batch):
@@ -227,18 +272,24 @@ class BlindResearch:
         indexed = {r['id']: r for r in rows}
         for tid in state['finalists']:
             candidate = indexed[tid]
-            windows = self._windows(batch, candidate, rows, state.get('holm', {}))
+            nomination = self._nomination(batch, candidate)
+            windows = self._windows(batch, candidate, rows, state.get('holm', {}), nomination)
             for window in windows:
                 if not window['receipt']:
                     continue
                 try:
-                    frame, base = self._accounts(window['receipt'])
+                    frame, base = self._window_account(window)
+                    self._check_window(window, frame)
                     exposure = frame.exposure.mean()
                     window.update(metrics=metrics(frame.daily_return), average_exposure=exposure,
-                                  cash_ratio=1. - exposure, base_metrics=metrics(base.daily_return) if base is not None else None)
+                                  cash_ratio=frame.cash_ratio.mean() if 'cash_ratio' in frame else 1. - exposure,
+                                  base_metrics=metrics(base.daily_return) if base is not None else None)
                 except (OSError, ValueError, KeyError):
                     window['error'] = '账户账表暂不可核验'
-            result.append(dict(id=tid, definition=candidate['definition'], spec=candidate['spec'], windows=windows))
+            item = dict(id=tid, definition=candidate['definition'], spec=candidate['spec'], windows=windows)
+            if nomination is not None:
+                item['nomination'] = nomination
+            result.append(item)
         return result
 
     def lanes(self, lane_id=None):
@@ -253,6 +304,7 @@ class BlindResearch:
                 adapter = state['config']['adapter']
                 if lane_id is not None and lane_id != adapter:
                     continue
+                state = self._display_state(cur, batch, state)
                 rows = []
                 if state['phase'] == 'unsealed':
                     cur.execute(f'SELECT body FROM {prefix}blind_trial WHERE cid=%s ORDER BY id', (batch,))
@@ -264,7 +316,7 @@ class BlindResearch:
             batches, leaders = [], []
             for batch, state, rows in records:
                 summary = governance(batch, state)
-                batches.append({k: summary[k] for k in ('id', 'phase', 'counts', 'contamination_count', 'promotion_status')})
+                batches.append({k: summary[k] for k in ('id', 'phase', 'display_phase', 'counts', 'contamination_count', 'promotion_status')})
                 leaders.extend(dict(r, batch_id=batch, batch_phase='unsealed', rank_in_batch=i)
                                for i, r in enumerate(self._shortlist(batch, state, rows), 1))
             def rank(r):
@@ -280,7 +332,8 @@ class BlindResearch:
                                 if w['vault'].startswith('V3') and 'metrics' in w])
             lane = lane_info(adapter, records[0][1]['config']['tags']['asset_class'])
             lane.update(batch_count=len(batches), unsealed_count=sum(b['phase']=='unsealed' for b in batches),
-                        open_count=sum(b['phase']=='open' for b in batches), sealed_count=sum(b['phase']=='sealed' for b in batches),
+                        open_count=sum(b['display_phase']=='open' for b in batches), sealed_count=sum(b['phase']=='sealed' for b in batches),
+                        completed_no_finalists_count=sum(b['display_phase']=='completed_no_finalists' for b in batches),
                         shortlisted_count=len(leaders), contamination_count=sum(b['contamination_count'] for b in batches),
                         batches=batches, best_verified=best)
             if lane_id is not None:
@@ -290,6 +343,17 @@ class BlindResearch:
             raise HTTPException(404, '研究方向不存在')
         return {'lanes': lanes}
 
+    @staticmethod
+    def _check_window(window, frame):
+        if window['vault'] == 'Continuous' and (len(frame), frame.index[0], frame.index[-1]) != (
+                window['sessions'], window['start'], window['end']):
+            raise ValueError('连续账户区间与归档复核不符')
+
+    def _window_account(self, window):
+        if window['vault'] == 'Continuous':
+            return self._accounts(window['receipt'], continuous=True)
+        return self._accounts(window['receipt'])
+
     def curves(self, batch, tid):
         state, rows = self._snapshot(batch, curves=True)
         if state['phase'] != 'unsealed':
@@ -297,12 +361,14 @@ class BlindResearch:
         if tid not in state['finalists']:
             raise HTTPException(404, '入围策略不存在')
         candidate = next(r for r in rows if r['id'] == tid)
-        windows = self._windows(batch, candidate, rows, state.get('holm', {}))
+        nomination = self._nomination(batch, candidate)
+        windows = self._windows(batch, candidate, rows, state.get('holm', {}), nomination)
         for window in windows:
             if not window['receipt']:
                 continue
             try:
-                frame, base = self._accounts(window['receipt'])
+                frame, base = self._window_account(window)
+                self._check_window(window, frame)
                 lines = {'strategy': series(frame)}
                 if base is not None:
                     lines['liquidity_base'] = series(base)
@@ -316,5 +382,8 @@ class BlindResearch:
                 LOG.warning('Blind account readback unavailable for %s', window['id'], exc_info=True)
                 window['error'] = '账户账表暂不可核验'
         info = lane_info(state['config']['adapter'], state['config']['tags']['asset_class'])
-        return dict(locked=False, trial_id=tid, benchmarks=LABELS, benchmark_groups=GROUPS,
-                    default_benchmarks=info['default_benchmarks'], windows=windows)
+        result = dict(locked=False, trial_id=tid, benchmarks=LABELS, benchmark_groups=GROUPS,
+                      default_benchmarks=info['default_benchmarks'], windows=windows)
+        if nomination is not None:
+            result['nomination'] = nomination
+        return result
