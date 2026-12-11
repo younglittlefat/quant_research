@@ -25,3 +25,11 @@
 - 实际 17 ETF 行情及限制已补齐至 2026-12-10。读回面板 NAS SHA `91b837864a27ba5dece144388d26227d2f085b1edd8a46326644fafa138cf3f5`，743,210 字节。
 
 最终部署、门禁和进程验收记录在本目录 deployment.json。源码分别位于 quant-research 的 `src/quant_research_signals/live/blind_etf_shadow.py` 与 backtesting 的 `web_api/services/shadow_blind_etf.py`、`scripts/ops/refresh_blind_etf_shadow.py`。未来停用只需禁用对应配置；历史信号和账本保留。
+
+## 上线验收
+
+2026-12-11 10:22 完成生产重载和 API 读回：每日信号服务已启用两个影子，8788「每日实盘交易」的影子区域已显示各 50,000 元、净值1、零持仓的独立账户及原 V1 历史参考。盘前信号尚未到首次触发时间，中央零条伪信号运行、两条基线快照。实际交易预检仍为原有5策略，blockers/warnings为空。原有7项每日计划任务保留，09:00信号和22:30刷新/收盘任务均启用。
+
+最终专项26项、后端影子回归10项、仓库门禁111项通过；两仓提交钩子均执行。事前承诺见[冻结登记](../prospective-commitments/blind-etf-shadow-registry.json)，完整机器记录见[部署回执](deployment.json)。
+
+重启影响核查：今日09:35自动交易批次于09:40:14成功结束，6笔全部成交；09:50及10:10复核均为no_remaining_orders，剩余0、blockers/warnings为空。后端于10:20:16开始重启，不与这三轮执行重叠；13:05续查、22:30刷新/对账保持。
