@@ -298,3 +298,9 @@ ChatGPT Astra 6 xhigh 后端交付三文件，Root已逐项读差异并集成。
 磁盘审计与处置证据保存在`D:/quant-engineering/storage-audit-20261211/`。三个历史`stock-source.zip`按NAS原件SHA核对，R104派生缓存按manifest逐文件核对后，共33文件、7,235,931,856字节移至`D:/cleanup/agent-research-temp-20261211/`，移后重哈希通过，源目录已消失。唯一NAS原件、现役工具链和依赖未明的缓存保留。用户明确要求删除最大旧ETF会话后，通过Codex官方`thread/delete`删除该根及13个子会话；独立核数据库与rollout均无残留，C盘实际可用空间增加1.117GiB至22.973GiB。数据库空闲页仅可复用，未宣称已返还文件系统。其他会话未删。
 
 后续存储建议是启动器TEMP/TMP与现有缓存环境变量指向D盘；全部活动worktree结案后再把T3 worktrees根迁至D盘并以目录联接兼容原路径；Codex历史迁移需完整保留配置并重启验证。这里只记录方案，未更改全局环境、历史根或联接。当前工程验证临时输出已明确放D盘。
+
+网站实现提交`2dd67fdd8`，pre-commit门禁docs+python通过，128 passed，30.85s。8788原进程身份核对后用原无窗口启动器更新，当前服务PID19480、wrapper24992；启动器及日志移至固定目录`D:/agent-data/observatory/run-20261211-drawer/`，该服务TEMP/TMP指向`D:/agent-data/tmp`。59185临时服务已停止。首次上线复查发现已有浏览器沿用旧JS/CSS缓存，实际仍呈现section且没有夏普；给index两资源和app内blind模块引用补本次版本号后，普通刷新已取得新资源，未修改金融计算。
+
+8788完整浏览器验收再次通过：4K/1440/390、A++、固定表头、抽屉键盘关闭/焦点返回、13条SVG、两类Base、R105-D连续账户、C1–C10、六个完成批次及原锁定边界，无控制台/页面/请求/HTTP错误。Root共享浏览器另核实际DOM为dialog、背景scrollY打开前后均0，Continuous为1679交易日且7条默认曲线，点名未通过结论和10个体检项完整可见。截图保存在`D:/quant-engineering/observatory-ui-20261211/`。
+
+提交保留代码后，Root核后端三文件与主树SHA逐字一致、前端工作树无改动、两目录解析范围及无reparse，再移除两个worktree及对应已合入祖先分支；磁盘目录亦无残留，Git仅剩主树。清理当次C盘增加4.153GiB，最终复查可用28.551GiB。映射与释放记录见`D:/quant-engineering/storage-audit-20261211/website-worktree-cleanup.json`。此次没有新的研究预算、Agent派发或实盘切换，R107仍为待冻结方案。
