@@ -1,4 +1,4 @@
-"""Compact read-only display of the accepted R105-D continuous-account review."""
+"""Read-only display of archived continuous-account reviews."""
 from hashlib import sha256
 import json
 
@@ -11,6 +11,8 @@ DEFINITIONS = {
     'c5e6d94d94ae46239e13917a4f92dada': '9e96ecaf08f8609de4fc0b5bf25b2b4a5e8583cd51be17ec0f879a81c8e07a91',
     '62b1fc04e0684ad5ae0657a2494c4205': '2a0894783bfbc052db4ffed7a7b2de1d53faffb9ff320d1aacefcceb6aa4b425',
 }
+R107_CAMPAIGNS = {'r107a-aer17-selection', 'r107b-aer17-entry-exit'}
+R107_REF = 'reports/blind-oracle-r107-20261211/validation/website-projection-ref.json'
 SCENARIOS = {'normal': '普通执行', 'cost': '2×成本', 'delay': '+1日延迟'}
 REFERENCES = {'aer255_central': 'AER255 中央原账户', 'aer255_matched': 'AER255 同执行口径',
               'top1': '修复后实盘 Top1', 'campaign_base': '原研究同池流动性基准'}
@@ -21,7 +23,39 @@ REASONS = {'deeper_drawdown': '最大回撤更深', 'diagnostics_2020_unverified
 
 
 def has_nomination(batch, tid):
-    return batch == CAMPAIGN and tid in DEFINITIONS
+    return (batch == CAMPAIGN and tid in DEFINITIONS) or batch in R107_CAMPAIGNS
+
+
+def r107_nomination_review(root, workspace, batch, candidate):
+    ref = json.loads((workspace / R107_REF).read_bytes())
+    projection = _archived_json(root, ref)
+    if projection['schema'] != 'qr-r107-nomination-projection-v1' or batch not in projection['campaign_ids']:
+        raise ValueError('连续账户复核类型不符')
+    item, = [r for r in projection['finalists'] if r['batch_id'] == batch and r['trial_id'] == candidate['id']]
+    if item['definition_sha256'] != candidate['definition']:
+        raise ValueError('连续账户候选定义不符')
+    nomination = dict(item['nomination'])
+    if nomination['status'] in ('unobserved', 'unavailable'):
+        return dict(status='unavailable', title=nomination['title'], summary='连续账户及对照证据待核验。')
+    if (nomination['start'] != '2020-01-02' or type(nomination['sessions']) is not int or nomination['sessions'] < 2
+            or nomination['source']['environment'] != 'engineering'):
+        raise ValueError('连续账户复核范围不符')
+    nomination['source'] = dict(nomination['source'], projection_ref=ref)
+    # Account selection comes from the review's explicit identities, never from return ranks.
+    normal, = [s for s in nomination['scenarios'] if s['id'] == 'normal']
+    base, = [c for c in nomination['comparisons'] if c['kind'] == 'research_base']
+    control, = [s for s in base['scenarios'] if s['id'] == 'normal']
+    def account(value):
+        receipt = value['receipt']
+        found, = [r for r in nomination['account_refs'] if r['role'] == value['account_role']
+                  and r['scenario'] == 'normal' and r['run_id'] == receipt['run_id']
+                  and r['artifact_sha256'] == receipt['artifact_sha256']]
+        return found
+    nomination['continuous_accounts'] = dict(candidate=account(normal['candidate']), base=account(control['control']))
+    candidate_ref = nomination['continuous_accounts']['candidate']
+    if any(candidate_ref[key] != nomination['source'][key] for key in ('run_id', 'artifact_sha256')):
+        raise ValueError('连续账户回执与复核来源不符')
+    return nomination
 
 
 def _archived_json(root, ref):
@@ -128,6 +162,9 @@ def nomination_review(root, workspace, candidate):
 
 def continuous_window(nomination):
     source = nomination['source']
-    return dict(id='continuous-2020', vault='Continuous', title='连续账户 · 2020–2026', status='done', diagnostic=True,
+    window = dict(id='continuous-2020', vault='Continuous', title='连续账户 · 2020–2026', status='done', diagnostic=True,
                 receipt=source['run_id'] + '/' + source['artifact_sha256'],
                 start=nomination['start'], end=nomination['end'], sessions=nomination['sessions'])
+    if 'continuous_accounts' in nomination:
+        window['account_refs'] = nomination['continuous_accounts']
+    return window

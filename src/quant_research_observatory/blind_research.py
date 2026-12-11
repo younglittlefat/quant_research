@@ -12,7 +12,7 @@ from quant_research.core.evaluation import metrics
 from quant_research_backtest_service.daily import daily_release
 from quant_research_blind_oracle.feedback import public_report
 from .blind_benchmarks import GROUPS, LABELS, market_series, verified_frame
-from .blind_nomination import nomination_review, continuous_window, has_nomination
+from .blind_nomination import nomination_review, continuous_window, has_nomination, R107_CAMPAIGNS, r107_nomination_review
 
 
 LOG = logging.getLogger(__name__)
@@ -58,6 +58,10 @@ def governance(batch_id, state):
     summary = dict(id=batch_id, phase=state['phase'], display_phase=display_phase, counts=counts, budgets=config['budgets'],
                    c5=config['c5_baseline'] + sum(counts.values()), feature_count=len(config['features']),
                    contamination_count=breaches, promotion_status=status, asset_class=config['tags']['asset_class'])
+    exclusions = state.get('qualification_exclusions', {})
+    summary['technical_exclusion_count'] = len(exclusions)
+    summary['technical_exclusion_reasons'] = (sorted({r['reason'] for r in exclusions.values()}) if open_results
+                                            else ['技术资格不满足；验真后展示原因与证据'] if exclusions else [])
     if open_results:
         summary.update(adapter=config['adapter'], market=config['tags']['market'], holm=holm,
                        vaults=config['vaults'], features=config['features'], menu=config['menu'],
@@ -185,7 +189,7 @@ class BlindResearch:
             return state, [json.loads(row[0]) for row in cur.fetchall()]
 
     @lru_cache(maxsize=64)
-    def _accounts(self, receipt, *, continuous=False):
+    def _manifest(self, receipt):
         run, artifact = receipt.split('/')
         if not re.fullmatch('[0-9a-f]{32}', run) or not HEX.fullmatch(artifact):
             raise ValueError('回执标识无效')
@@ -202,6 +206,12 @@ class BlindResearch:
                 or job['trial_id'] != manifest['trial_id'] or job['definition_sha256'] != manifest['definition_sha256']
                 or manifest['environment'] != 'engineering' or manifest['artifact_ref']['sha256'] != artifact):
             raise ValueError('归档作业与回执不匹配')
+        return manifest
+
+    @lru_cache(maxsize=64)
+    def _accounts(self, receipt, *, continuous=False):
+        manifest = self._manifest(receipt)
+        run, root = manifest['run_id'], self.installation[1]
         normal = [a for a in manifest['accounts'] if a['scenario'] == 'normal']
         candidate, = [a for a in normal if a['role'] == 'candidate']
         frame = read_account(root, run, candidate, actual_exposure=continuous)
@@ -213,6 +223,17 @@ class BlindResearch:
             if not frame.index.equals(base.index):
                 raise ValueError('同池基准日历不匹配')
         return frame, base
+
+    def _review_account(self, ref):
+        manifest = self._manifest(ref['run_id'] + '/' + ref['artifact_sha256'])
+        if ref['scope'] != 'engineering' or ref['formation_authenticated'] is not True:
+            raise ValueError('连续账户形成认证不符')
+        account, = [a for a in manifest['accounts'] if all(a[k] == ref[k] for k in ('role', 'scenario', 'cohort', 'computation_id'))]
+        actual = {Path(r['path']).stem: (r['sha256'], r['bytes']) for r in account['evidence']}
+        expected = {Path(r['name']).stem: (r['sha256'], r['bytes']) for r in ref['tables']}
+        if actual != expected:
+            raise ValueError('连续账户复核账表引用不符')
+        return read_account(self.installation[1], ref['run_id'], account, actual_exposure=True)
 
     def _report_file(self, batch, name):
         if batch == MVP:
@@ -229,9 +250,12 @@ class BlindResearch:
         if not has_nomination(batch, candidate['id']):
             return None
         try:
+            if batch in R107_CAMPAIGNS:
+                return r107_nomination_review(self.installation[1], self.workspace, batch, candidate)
             return nomination_review(self.installation[1], self.workspace, candidate)
-        except (OSError, ValueError, KeyError):
-            LOG.warning('Continuous review unavailable for %s', candidate['id'], exc_info=True)
+        except (OSError, ValueError, KeyError) as exc:
+            if not isinstance(exc, FileNotFoundError):
+                LOG.warning('Continuous review unavailable for %s', candidate['id'], exc_info=True)
             return dict(status='unavailable', title='2020 起连续账户点名复核', summary='归档复核暂不可核验。')
 
     def _windows(self, batch, candidate, rows, holm, nomination=None):
@@ -258,6 +282,12 @@ class BlindResearch:
         unsealed = state['phase'] == 'unsealed'
         detail = governance(batch, state)
         detail['trials'] = [public_trial(r, unsealed) for r in rows if r['vault'] in ('V1', 'V2')]
+        if unsealed:
+            exclusions = state.get('qualification_exclusions', {})
+            for trial in detail['trials']:
+                exclusion = exclusions.get(trial['definition'])
+                trial['qualification'] = (dict(status='excluded', **exclusion) if exclusion
+                                          else dict(status='not_excluded'))
         detail['shortlisted'] = []
         if not unsealed:
             return detail
@@ -316,7 +346,8 @@ class BlindResearch:
             batches, leaders = [], []
             for batch, state, rows in records:
                 summary = governance(batch, state)
-                batches.append({k: summary[k] for k in ('id', 'phase', 'display_phase', 'counts', 'contamination_count', 'promotion_status')})
+                batches.append({k: summary[k] for k in ('id', 'phase', 'display_phase', 'counts', 'contamination_count',
+                                                       'promotion_status', 'technical_exclusion_count', 'technical_exclusion_reasons')})
                 leaders.extend(dict(r, batch_id=batch, batch_phase='unsealed', rank_in_batch=i)
                                for i, r in enumerate(self._shortlist(batch, state, rows), 1))
             def rank(r):
@@ -336,12 +367,58 @@ class BlindResearch:
                         completed_no_finalists_count=sum(b['display_phase']=='completed_no_finalists' for b in batches),
                         shortlisted_count=len(leaders), contamination_count=sum(b['contamination_count'] for b in batches),
                         batches=batches, best_verified=best)
+            research_summary = self._round_summary(batches, leaders)
+            if research_summary:
+                lane['research_summary'] = research_summary
             if lane_id is not None:
                 return dict(lane, leaderboard=leaders)
             lanes.append(lane)
         if lane_id is not None:
             raise HTTPException(404, '研究方向不存在')
         return {'lanes': lanes}
+
+    def _round_summary(self, batches, leaders):
+        """Editorial notes link to live projections; no financial values are read from the notes."""
+        root = self.workspace / 'reports/blind-oracle-r107-20261211'
+        source = root / 'website-summary.json'
+        if not source.is_file():
+            return None
+        notes = json.loads(source.read_bytes())
+        indexed = {b['id']: b for b in batches}
+        if not any(p.get('campaign') in indexed for p in notes['paths']):
+            return None
+        paths = []
+        for note in notes['paths']:
+            batch = indexed.get(note.get('campaign'))
+            item = {k: note[k] for k in ('id', 'title', 'conclusion')}
+            item.update(status='待完成', comparisons=[], reports=[])
+            unlocked = not note.get('campaign') or (batch and batch['phase'] == 'unsealed')
+            if batch:
+                item.update(batch=batch, status=batch['promotion_status'])
+                item['comparisons'] = [dict(id=r['id'], batch_id=r['batch_id'], definition=r['definition'],
+                                             v1=verified_v1(r)) for r in leaders if r['batch_id'] == batch['id']]
+            if note['id'] == 'PIT':
+                ref = root / 'pit/evidence-ref.json'
+                if ref.is_file():
+                    evidence = json.loads(ref.read_bytes())
+                    item['status'] = '已准入' if evidence.get('admitted') is True else '数据缺口 · 未准入'
+                else:
+                    item['status'] = '数据证据待核验'
+            if not unlocked:
+                item['conclusion'] = '批次锁定中；原始报告、候选及收益对比在验真后展示。'
+            else:
+                for report in note.get('reports', []):
+                    path = (root / report['path']).resolve()
+                    if not path.is_relative_to(root.resolve()) or path.suffix != '.md':
+                        raise ValueError('研究报告路径无效')
+                    if path.is_file():
+                        item['reports'].append(dict(title=report['title'], path=report['path'],
+                                                    text=path.read_text(encoding='utf-8')))
+            if note['id'] == 'C' and item['reports']:
+                item['status'] = '资料已交付 · 账户待核验'
+            paths.append(item)
+        return dict(title=notes['title'], objective='完整 V1 普通扣费净年化 >25%', paths=paths,
+                    note='研究说明不替代账户证据；收益来自已核账表。技术排除不等于收益失败。')
 
     @staticmethod
     def _check_window(window, frame):
@@ -351,6 +428,12 @@ class BlindResearch:
 
     def _window_account(self, window):
         if window['vault'] == 'Continuous':
+            if 'account_refs' in window:
+                refs = window['account_refs']
+                frame, base = self._review_account(refs['candidate']), self._review_account(refs['base'])
+                if not frame.index.equals(base.index):
+                    raise ValueError('连续账户与研究基准交易日不匹配')
+                return frame, base
             return self._accounts(window['receipt'], continuous=True)
         return self._accounts(window['receipt'])
 

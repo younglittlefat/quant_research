@@ -67,6 +67,8 @@ def test_locked_routes_never_leak_private_dates_receipts_market_or_shortlist(tmp
     store.state['config']['tags']['market'] = 'private-market'
     store.state['config']['vaults'][1]['view'] = '2018-01-02'
     store.state['contamination'] = ['private disclosure 2018-01-02']
+    store.state['qualification_exclusions'] = {'private-digest': {
+        'reason': 'private exclusion 2018-01-02', 'evidence_ref': 'private-receipt'}}
     svc = DashboardService(reader=SimpleNamespace(store=store), benchmarks=BenchmarkStore(store))
     svc.blind_research.installation = ('qr_bt_eng_fixture_', tmp_path)
     with TestClient(create_app(svc, start=False)) as client:
@@ -76,6 +78,9 @@ def test_locked_routes_never_leak_private_dates_receipts_market_or_shortlist(tmp
             assert not any(s in response.text for s in ('receipt', 'market', '2018-01-02', 'p_holm', 'proposer_log',
                                                          'finalists', 'V3-Early', 'original', 'private disclosure'))
         body = response.json()
+        assert body['technical_exclusion_count'] == 1
+        assert body['technical_exclusion_reasons'] == ['技术资格不满足；验真后展示原因与证据']
+        assert all('qualification' not in t for t in body['trials'])
         assert body['shortlisted'] == [] and len(body['trials']) == 18
         assert {t['vault'] for t in body['trials']} == {'V1', 'V2'}
         store.reads.clear()
@@ -86,8 +91,10 @@ def test_locked_routes_never_leak_private_dates_receipts_market_or_shortlist(tmp
             lane = response.json().get('lanes', [response.json()])[0]
             assert (lane['shortlisted_count'], lane['best_verified']) == (0, None)
             assert lane.get('leaderboard', []) == []
+            assert lane['batches'][0]['technical_exclusion_count'] == 1
             assert all(secret not in response.text for secret in (
-                'private-market', '2018-01-02', 'receipt', 'vaults', 'signal_code', 'private disclosure', FIRST))
+                'private-market', '2018-01-02', 'receipt', 'vaults', 'signal_code', 'private disclosure',
+                'private-digest', 'private exclusion', FIRST))
         assert not any('blind_trial' in sql for sql in store.reads)
         assert client.get(lanes_url+'/missing').status_code == 404
         for tid in (FIRST, 'unknown-candidate'):
@@ -321,3 +328,54 @@ def test_pool_marks_only_disclosed_suspensions():
     halts.at[days[1], 'a'] = True
     assert pool_levels(prices, halts, days).tolist() == pytest.approx([1., 1.05, 1.10])
     assert pool_levels(prices.drop(days[1]), halts, days).empty
+
+
+def test_exclusions_are_qualification_not_rewritten_trial_results(monkeypatch, tmp_path):
+    store = LedgerFixture(tmp_path, 'unsealed')
+    svc = DashboardService(reader=SimpleNamespace(store=store), benchmarks=BenchmarkStore(store))
+    svc.blind_research.installation = ('qr_bt_eng_fixture_', tmp_path)
+    excluded = next(r for r in AUDIT['trials'] if r['vault'] == 'V1' and r['id'] not in store.state['finalists'])
+    evidence = dict(reason='Whole-panel reduction', evidence_ref='fixture://technical-review')
+    store.state['qualification_exclusions'] = {excluded['definition']: evidence}
+    before = deepcopy(store.state)
+    monkeypatch.setattr(svc.blind_research, '_accounts', lambda *a: (_ for _ in ()).throw(ValueError('offline')))
+    with TestClient(create_app(svc, start=False)) as client:
+        detail = client.get(f'{ROOT}/{MVP}').json()
+        trial = next(r for r in detail['trials'] if r['id'] == excluded['id'])
+        assert trial['status'] == excluded['status'] and trial['feedback'] == excluded['feedback']
+        assert trial['qualification'] == dict(status='excluded', **evidence)
+        assert [c['id'] for c in detail['shortlisted']] == store.state['finalists']
+        assert detail['technical_exclusion_count'] == 1 and detail['technical_exclusion_reasons'] == [evidence['reason']]
+        assert detail['counts'] == before['counts']
+        assert store.state == before
+
+
+def test_r107_editorial_notes_cannot_override_central_status_metrics_or_lock(tmp_path):
+    from quant_research_observatory.blind_research import BlindResearch
+    root = tmp_path / 'reports/blind-oracle-r107-20261211'
+    root.mkdir(parents=True)
+    notes = json.loads((WORKSPACE / 'reports/blind-oracle-r107-20261211/website-summary.json').read_bytes())
+    notes['paths'][0].update(status='fake complete', annual_return=9.9)
+    (root / 'website-summary.json').write_text(json.dumps(notes), encoding='utf8')
+    report = root / notes['paths'][0]['reports'][0]['path']
+    report.parent.mkdir()
+    report.write_text('private original report', encoding='utf8')
+    (root / 'pit').mkdir()
+    (root / 'pit/evidence-ref.json').write_text('{"admitted":false}', encoding='utf8')
+    service = BlindResearch(None, None, tmp_path)
+    batch = dict(id=notes['paths'][0]['campaign'], phase='sealed', promotion_status='探索/锁定中')
+    assert service._round_summary([], []) is None
+    locked = service._round_summary([batch], [])
+    a, b, c, pit = locked['paths']
+    assert a['status'] == '探索/锁定中' and not a['reports'] and not a['comparisons']
+    assert 'private original report' not in json.dumps(locked)
+    assert c['status'] == '待完成' and 'batch' not in c
+    assert pit['status'] == '数据缺口 · 未准入'
+    batch.update(phase='unsealed', promotion_status='仅研究留档')
+    candidate = dict(id='trial', definition='digest', batch_id=batch['id'], windows=[
+        dict(vault='V1', status='done', metrics={'annual_return': .24})])
+    opened = service._round_summary([batch], [candidate])['paths'][0]
+    assert opened['status'] == '仅研究留档'
+    assert opened['comparisons'][0]['v1']['annual_return'] == .24
+    assert opened['reports'][0]['text'] == 'private original report'
+    assert '9.9' not in json.dumps(opened)

@@ -17,6 +17,7 @@ from quant_research.core.evaluation import metrics
 from quant_research_observatory.app import DashboardService, create_app
 from quant_research_observatory.blind_nomination import (
     ACCEPTANCE, CAMPAIGN, DEFINITIONS, REVIEW_BYTES, REVIEW_SHA, _archived_json, nomination_review, read_review,
+    R107_REF, r107_nomination_review, continuous_window,
 )
 from quant_research_observatory.blind_research import BlindResearch, read_account, series
 from quant_research_observatory.data import ObservatoryData
@@ -237,3 +238,69 @@ def test_real_r105d_review_accounts_and_all_endpoint_projections():
         completed = {b['id'] for b in all_batches if b['display_phase'] == 'completed_no_finalists'}
         assert completed >= {'r104a-main-mom', 'r104b-main-rev', 'r105b-main-rev-regime',
                              'r106a-main-steady-cash', 'r106b-main-compression-cash', 'r106c-etf1878-momentum-cash'}
+
+
+def test_r107_projection_binds_archived_bytes_candidate_and_account_roles(tmp_path):
+    batch, tid, digest = 'r107a-aer17-selection', 'a'*32, 'b'*64
+    candidate = dict(id=tid, definition=digest)
+    source = dict(run_id='c'*32, artifact_sha256='d'*64, environment='engineering')
+    receipt = {k: source[k] for k in ('run_id', 'artifact_sha256')}
+    def account(role):
+        return dict(role=role, scenario='normal', cohort='continuous', computation_id=role,
+                    scope='engineering', formation_authenticated=True, tables=[], **receipt)
+    def side(role):
+        return dict(account_role=role, receipt=receipt, metrics={'annual_return': .1})
+    nomination = dict(status='ineligible', title='Continuous review', source=source,
+                      start='2020-01-02', end='2020-01-03', sessions=2,
+                      scenarios=[dict(id='normal', candidate=side('candidate'))],
+                      comparisons=[dict(kind='research_base', scenarios=[dict(id='normal', control=side('base'))])],
+                      account_refs=[account('candidate'), account('base')])
+    projection = dict(schema='qr-r107-nomination-projection-v1', campaign_ids=[batch],
+                      finalists=[dict(batch_id=batch, trial_id=tid, definition_sha256=digest, nomination=nomination)])
+    def write():
+        raw = json.dumps(projection).encode()
+        sha = sha256(raw).hexdigest()
+        path = tmp_path/'quant_research/objects/sha256'/sha[:2]/sha[2:4]/sha
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(raw)
+        sidecar = tmp_path/R107_REF
+        sidecar.parent.mkdir(parents=True, exist_ok=True)
+        sidecar.write_text(json.dumps(dict(sha256=sha, bytes=len(raw))))
+    write()
+    reviewed = r107_nomination_review(tmp_path, tmp_path, batch, candidate)
+    window = continuous_window(reviewed)
+    assert window['account_refs']['candidate']['role'] == 'candidate'
+    assert window['account_refs']['base']['role'] == 'base'
+    assert window['receipt'] == source['run_id'] + '/' + source['artifact_sha256']
+    with pytest.raises(ValueError, match='候选定义'):
+        r107_nomination_review(tmp_path, tmp_path, batch, candidate | {'definition': 'changed'})
+    nomination['status'] = 'unobserved'
+    write()
+    assert r107_nomination_review(tmp_path, tmp_path, batch, candidate)['status'] == 'unavailable'
+    br = BlindResearch(SimpleNamespace(archive_root=tmp_path), None, tmp_path)
+    br.installation = ('qr_bt_eng_fixture_', tmp_path)
+    n = br._nomination(batch, candidate)
+    assert br._windows(batch, candidate, [], {}, n) == []
+    (tmp_path/R107_REF).unlink()
+    assert br._nomination(batch, candidate)['status'] == 'unavailable'
+
+
+def test_r107_account_identity_and_calendar_are_checked_before_curve(monkeypatch, tmp_path):
+    br = BlindResearch(None, None, tmp_path)
+    br.installation = ('qr_bt_eng_fixture_', tmp_path)
+    account = dict(role='candidate', scenario='normal', cohort='continuous', computation_id='c'*64,
+                   evidence=[dict(path='c'*64+'/daily_equity.parquet', sha256='d'*64, bytes=12)])
+    ref = dict(role='candidate', scenario='normal', cohort='continuous', computation_id='c'*64,
+               run_id='a'*32, artifact_sha256='b'*64, scope='engineering', formation_authenticated=True,
+               tables=[dict(name='daily_equity', sha256='d'*64, bytes=12)])
+    monkeypatch.setattr(br, '_manifest', lambda receipt: {'accounts': [account]})
+    frame = pd.DataFrame({'daily_return': [0., .1]}, index=['2020-01-02', '2020-01-03'])
+    monkeypatch.setattr('quant_research_observatory.blind_research.read_account', lambda *a, **kw: frame)
+    assert br._review_account(ref) is frame
+    for change in ({'role': 'parent'}, {'cohort': 'other'}, {'computation_id': 'e'*64},
+                   {'tables': [dict(name='daily_equity', sha256='d'*64, bytes=13)]}):
+        with pytest.raises(ValueError):
+            br._review_account(ref | change)
+    monkeypatch.setattr(br, '_review_account', lambda ref: frame if ref == 'candidate' else frame.iloc[:1])
+    with pytest.raises(ValueError, match='交易日不匹配'):
+        br._window_account(dict(vault='Continuous', account_refs={'candidate':'candidate', 'base':'base'}))
