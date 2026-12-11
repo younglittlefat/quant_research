@@ -17,7 +17,7 @@
 |---|---|---|
 | ChatGPT 1 | gpt-6-astra / xhigh | 已支付股息 PIT 最小准入，已派发；来源不足即交具体缺口，不替换版本或缩窗。 |
 | ChatGPT 2 | gpt-6-astra / xhigh | A路匿名相对选强，已派发，专用 blind-r107a MCP 预检通过。 |
-| ChatGPT 3 | gpt-6-astra / xhigh | 主板股息信息＋趋势，依赖PIT裁决，尚未派发或花费经济预算。 |
+| ChatGPT 3 | gpt-6-astra / xhigh | 主板股息依赖未准入，不启动经济搜索；改为本轮网站结论接入，待空闲槽位派发。 |
 | OpenCode 1 | kk-vibe/gpt-6.2-astra / xhigh | B路匿名退出与恢复确认，已派发，专用 blind-r107b MCP 预检通过。 |
 | OpenCode 2 | kk-vibe/gpt-6.2-astra / xhigh | 核心ETF相关持仓配置，后续先验最小构建、再冻结研究；不在A/B运行中修改其冻结源码。 |
 | OpenCode 3 | kk-vibe/gpt-6.2-astra / xhigh | 锁定后连续账户、同口径Base和压力验证，待前置完成；网站接入与Root真实核账共同形成最终交付。 |
@@ -31,3 +31,9 @@
 worktree根已核为 `C:/Users/zijunliu/.t3/worktrees → D:/agent-data/t3-worktrees`；Git实际登记三个子工作树都在D盘。scratch使用D:/agent-data/tmp，缓存D:/agent-data/cache/blind-oracle，正式输入与账户证据归NAS。交付核对及提交后逐个移除worktree和已合入临时分支；不可清理的可丢弃副本移D:/cleanup并留映射。仍依赖的原件与私有恢复密钥不进入cleanup。
 
 最终交付尚待：四路可行性/研究结论、全部已算候选的经济复盘、实际账户与Base比较、目标判定、8788网站展示及浏览器验收、Git门禁和清理。未启动的依赖项不预称完成，不把数据准入受阻记为策略收益失败。
+
+## PIT 里程碑与分工调整
+
+C1有界核验不支持主板股息特征准入。Root已独立从NAS读取并核验完整审计对象 `4326ae9d5f391a238a97f07aa1c14cc68b00289900dc4ed352b13b3ec2a72fc4`（5,940,252字节），并从原股票包读取 `implemented_dividends.parquet`、核其原摘要，复现 `000033.SZ` 同登记/除权事件两个不同股份可交易日及现金零/缺失的歧义。`known_at` 与 `imp_ann_date` 完全一致，未增加历史版本证据。完整交付和门禁仍待C1最终回报。
+
+原始响应包含早期预热记录，不能把处理表裁剪称为原始历史不存在；关键缺口是原始披露/修订时间链、单位裁决及无支付/未知的覆盖证据。依赖该特征的主板研究因此不创建批次、不花经济预算，不以当前财务快照替换。沿用户的六人分工和最终网站交付要求，ChatGPT 3改做R107结果展示接入；不会重复已有网站修复。计划变为三条ETF研究、PIT支持和网站/连续账户交付。原主板问题保留“数据未准入”，不写成“策略收益失败”。
