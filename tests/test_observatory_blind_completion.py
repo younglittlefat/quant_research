@@ -289,7 +289,9 @@ def test_r107_account_identity_and_calendar_are_checked_before_curve(monkeypatch
     br = BlindResearch(None, None, tmp_path)
     br.installation = ('qr_bt_eng_fixture_', tmp_path)
     account = dict(role='candidate', scenario='normal', cohort='continuous', computation_id='c'*64,
-                   evidence=[dict(path='c'*64+'/daily_equity.parquet', sha256='d'*64, bytes=12)])
+                   evidence=[dict(path='c'*64+'/daily_equity.parquet', sha256='d'*64, bytes=12),
+                             dict(path='research/admission.json', sha256='e'*64, bytes=50),
+                             dict(path='audit.json', sha256='f'*64, bytes=30)])
     ref = dict(role='candidate', scenario='normal', cohort='continuous', computation_id='c'*64,
                run_id='a'*32, artifact_sha256='b'*64, scope='engineering', formation_authenticated=True,
                tables=[dict(name='daily_equity', sha256='d'*64, bytes=12)])
@@ -298,6 +300,8 @@ def test_r107_account_identity_and_calendar_are_checked_before_curve(monkeypatch
     monkeypatch.setattr('quant_research_observatory.blind_research.read_account', lambda *a, **kw: frame)
     assert br._review_account(ref) is frame
     for change in ({'role': 'parent'}, {'cohort': 'other'}, {'computation_id': 'e'*64},
+                   {'tables': []},
+                   {'tables': [dict(name='daily_equity', sha256='e'*64, bytes=12)]},
                    {'tables': [dict(name='daily_equity', sha256='d'*64, bytes=13)]}):
         with pytest.raises(ValueError):
             br._review_account(ref | change)

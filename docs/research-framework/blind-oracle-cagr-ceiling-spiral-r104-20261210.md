@@ -347,3 +347,5 @@ O2 修订的未知相关替补、旧载荷兼容两项问题已由 Root 验收�
 O3 的 A/B 原账复核已有 NAS 可读证据，Root 完成 5 个代表回执（22 个角色账户、238 张表引用）独立抽核；两项退化全现金的技术排除得到实际订单/持仓支持。两批查询增量 30+25 加共同下界 595，当前 A/B C5=650，后续 C 路另行续接，不能相加局部 C5 或把工程门禁账户充候选。A/B 连续账户不依赖 C 交接，已明确继续执行；原账复核、连续点名与网站发布分开记录。[原账里程碑](../../reports/blind-oracle-r107-20261211/validation/root-milestone.md)
 
 O2 执行探测遇到另一项 AER round 256 mandate 的 runtime 预检失败。Root 核本次冻结及现有 formed-study 服务入口后，确认继续沿 R107 独立任务的源声明、完整矩阵、prepare-orders 和 Rust 提交，不推进另一轮或修改其合同，也不跳过 R107 自身准入。先冻结五计划再读收益，保留失败和恢复记录；并列排序采用最新 Root 冻结，定义数与实际查询计数分开。[恢复边界](../../reports/blind-oracle-r107-20261211/allocation/root-integration-review.md#执行恢复的任务归属)
+
+C路完成五候选V1及固定前三Early/Recent，Root核全部11运行/63格/693表，冻结目标一致、账户指标无差异；五者均未改善父策略，也未超过25%。按原排序交corr-090/080/060给O3连续复核，保留负结果、残余现金与敞口限制。[账户验收](../../reports/blind-oracle-r107-20261211/allocation/root-account-review.md)。A/B真实网站侧车已接通；Root修正manifest混合元数据与账表的比较范围，保留严格账表/账户绑定，六条1679日Continuous API通过。最终金融交付、C资料、浏览器验收和8788发布仍待完成。

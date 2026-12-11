@@ -229,7 +229,8 @@ class BlindResearch:
         if ref['scope'] != 'engineering' or ref['formation_authenticated'] is not True:
             raise ValueError('连续账户形成认证不符')
         account, = [a for a in manifest['accounts'] if all(a[k] == ref[k] for k in ('role', 'scenario', 'cohort', 'computation_id'))]
-        actual = {Path(r['path']).stem: (r['sha256'], r['bytes']) for r in account['evidence']}
+        actual = {Path(r['path']).stem: (r['sha256'], r['bytes']) for r in account['evidence']
+                  if Path(r['path']).suffix == '.parquet'}
         expected = {Path(r['name']).stem: (r['sha256'], r['bytes']) for r in ref['tables']}
         if actual != expected:
             raise ValueError('连续账户复核账表引用不符')
