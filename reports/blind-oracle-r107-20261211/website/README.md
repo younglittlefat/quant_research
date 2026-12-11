@@ -48,3 +48,5 @@ O3 的真实 `website-projection-ref.json` 尚待交付：当前完成契约读�
 Root逐项检查十文件并集成主树，未覆盖第一阶段修复或追加验收文档。主树显式NAS只读专项40 passed（18.75秒）；实际TestClient读回A的3名入围和0个新Continuous窗口、B sealed及3项技术排除、C待完成、PIT未准入，未生成缺少证据的连续指标。读回为 `D:/quant-engineering/blind-oracle-r107-20261211/root-website-readback.json`。Root另将总览中的多个同目的地链接合并为准确的“进入本路账户对比”入口；进入方向后，各具体策略按钮仍直接打开右侧抽屉。
 
 正式8788尚未更新。最终部署及Root浏览器验收等O3真实投影引用与C路结论齐备后执行，不将此阶段契约测试或代理预览冒称完整金融交付。
+
+主树提交 `42df52130`，自动门禁148 passed / 3 skipped（21.62秒），JS语法检查通过。Root核原两个阶段18个文件均已保存（两报告仅追加验收段、JS仅上述入口小修），其余差异逐字相同；工作树忽略文件仅Python/pytest缓存及Rust target构建输出，共2016文件、1,537,610,418字节，无目录联接，也未被当前安装引用。核D盘绝对路径及临时分支为已合入祖先后，已移除 `t3-4763e3c7-f81c2976f39dfe78` 工作树、Git登记及 `t3/repair-causal-sandbox-qualification` 分支，原目录不存在，无需cleanup搬迁。操作映射为 `D:/quant-engineering/blind-oracle-r107-20261211/c3-cleanup.json`；正式NAS输入/账户未动。C3交付已结束，O3后续真实引用直接交Root处理。
