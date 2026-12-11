@@ -12,7 +12,7 @@ from quant_research.core.evaluation import metrics
 from quant_research_backtest_service.daily import daily_release
 from quant_research_blind_oracle.feedback import public_report
 from .blind_benchmarks import GROUPS, LABELS, market_series, verified_frame
-from .blind_nomination import nomination_review, continuous_window, has_nomination, R107_CAMPAIGNS, r107_nomination_review
+from .blind_nomination import nomination_review, continuous_window, has_nomination, R107_CAMPAIGNS, r107_nomination_review, ALLOCATION, allocation_finalists
 
 
 LOG = logging.getLogger(__name__)
@@ -417,6 +417,16 @@ class BlindResearch:
                                                     text=path.read_text(encoding='utf-8')))
             if note['id'] == 'C' and item['reports']:
                 item['status'] = '配置报告已交付'
+                try:
+                    for candidate in allocation_finalists(self.installation[1], self.workspace):
+                        nomination = self._nomination(ALLOCATION, dict(id=candidate['trial_id'], definition=candidate['definition_sha256']))
+                        if nomination['status'] == 'unavailable':
+                            continue
+                        normal, = [s for s in nomination['scenarios'] if s['id'] == 'normal']
+                        item['comparisons'].append(dict(id=candidate['trial_id'], batch_id=ALLOCATION,
+                                                        definition=candidate['trial_id'], continuous=normal['metrics']))
+                except (OSError, ValueError, KeyError):
+                    LOG.warning('Allocation projection unavailable', exc_info=True)
             paths.append(item)
         return dict(title=notes['title'], objective='完整 V1 普通扣费净年化 >25%', paths=paths,
                     note='研究说明不替代账户证据；收益来自已核账表。技术排除不等于收益失败。')
@@ -439,14 +449,24 @@ class BlindResearch:
         return self._accounts(window['receipt'])
 
     def curves(self, batch, tid):
-        state, rows = self._snapshot(batch, curves=True)
-        if state['phase'] != 'unsealed':
-            return {'locked': True}
-        if tid not in state['finalists']:
-            raise HTTPException(404, '入围策略不存在')
-        candidate = next(r for r in rows if r['id'] == tid)
-        nomination = self._nomination(batch, candidate)
-        windows = self._windows(batch, candidate, rows, state.get('holm', {}), nomination)
+        if batch == ALLOCATION:
+            candidates = allocation_finalists(self.installation[1], self.workspace)
+            candidate = next((r for r in candidates if r['trial_id'] == tid), None)
+            if candidate is None:
+                raise HTTPException(404, '配置候选不存在')
+            nomination = self._nomination(batch, dict(id=tid, definition=candidate['definition_sha256']))
+            windows = [] if nomination['status'] == 'unavailable' else [continuous_window(nomination)]
+            adapter, asset_class = 'aer_etf', 'etf'
+        else:
+            state, rows = self._snapshot(batch, curves=True)
+            if state['phase'] != 'unsealed':
+                return {'locked': True}
+            if tid not in state['finalists']:
+                raise HTTPException(404, '入围策略不存在')
+            candidate = next(r for r in rows if r['id'] == tid)
+            nomination = self._nomination(batch, candidate)
+            windows = self._windows(batch, candidate, rows, state.get('holm', {}), nomination)
+            adapter, asset_class = state['config']['adapter'], state['config']['tags']['asset_class']
         for window in windows:
             if not window['receipt']:
                 continue
@@ -460,14 +480,23 @@ class BlindResearch:
                     annual = (1. + pair).groupby(pair.index.str[:4]).prod()
                     window['annual_excess'] = (annual.daily_return - annual.base).to_dict()
                 nav = (1. + frame.daily_return).cumprod()
-                lines.update(market_series(state['config']['adapter'], nav, self.store.archive_root, self.benchmarks))
+                lines.update(market_series(adapter, nav, self.store.archive_root, self.benchmarks))
+                if window['vault'] == 'Continuous' and nomination:
+                    parents = [r for r in nomination.get('account_refs', []) if r['role'] == 'parent' and r['scenario'] == 'normal']
+                    if parents:
+                        parent = self._review_account(parents[0])
+                        self._check_window(window, parent)
+                        lines['parent'] = series(parent)
                 window['series'] = lines
             except (OSError, ValueError, KeyError):
                 LOG.warning('Blind account readback unavailable for %s', window['id'], exc_info=True)
                 window['error'] = '账户账表暂不可核验'
-        info = lane_info(state['config']['adapter'], state['config']['tags']['asset_class'])
+        info = lane_info(adapter, asset_class)
         result = dict(locked=False, trial_id=tid, benchmarks=LABELS, benchmark_groups=GROUPS,
                       default_benchmarks=info['default_benchmarks'], windows=windows)
+        if any('parent' in w.get('series', {}) for w in windows):
+            result.update(benchmarks=dict(LABELS, parent='精确父策略'),
+                          benchmark_groups=dict(GROUPS, research=['parent']))
         if nomination is not None:
             result['nomination'] = nomination
         return result

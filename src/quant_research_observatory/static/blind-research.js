@@ -1,7 +1,7 @@
 const stages = { open: '探索中', sealed: '已锁定', unsealed: '已验真', completed_no_finalists: '已完成，无入围策略' };
 const titles = { 'V3-Early': '早段留出 (V3-Early)', V1: '探索期 (V1)', V2: '交叉验证 (V2)', 'V3-Recent': '近段留出 (V3-Recent)', Continuous: '连续账户 · 2020–2026' };
 const shortTitles = { V1: ['探索期', 'V1'], V2: ['交叉验证', 'V2'], 'V3-Early': ['早段留出', 'V3-Early'], 'V3-Recent': ['近段留出', 'V3-Recent'] };
-const colors = { strategy: '#0f766e', liquidity_base: '#64748b', aer255_live_base: '#d97706',
+const colors = { strategy: '#0f766e', parent: '#c026d3', liquidity_base: '#64748b', aer255_live_base: '#d97706',
   pool_equal_weight: '#0891b2', csi300_etf: '#2563eb', sp500_etf: '#be5796', nasdaq100_etf: '#7c3aed', treasury_etf: '#876c36', live_aer_top1: '#386046',
   live_aer228_gold_bond: '#ac4136', live_t43_opening: '#375ba2', live_fire_i9a3: '#85476b', live_bank_income: '#3a7787' };
 const exposureLabels = { contaminated_retest: '已暴露样本复测', clean_lockbox: '未暴露留出样本', exploration: '探索样本' };
@@ -74,7 +74,7 @@ export async function showBlindResearch({ page, api, esc, pct, signedPct, decima
         ${p.comparisons.length ? `<div class="blind-round-links">${overview
           ? `<a href="#blind-research/lane/aer_etf">进入本路 ${p.comparisons.length} 个策略的账户对比</a>`
           : p.comparisons.map(c => `<button type="button" class="button button-quiet" data-round-candidate="${esc(c.id)}" data-batch="${esc(c.batch_id)}">
-            ${esc(c.definition.slice(0, 8))} · V1 ${signedPct(c.v1.annual_return)}${Number.isFinite(c.v1.annual_return) ? c.v1.annual_return > .25 ? ' · 超过目标' : ' · 未达目标' : ' · 待核验'} ↗</button>`).join('')}</div>
+            ${esc(c.definition.slice(0, 8))} · ${c.v1 ? 'V1' : '2020起连续'} ${signedPct((c.v1 || c.continuous).annual_return)}${c.v1 && Number.isFinite(c.v1.annual_return) ? c.v1.annual_return > .25 ? ' · 超过目标' : ' · 未达目标' : ''} ↗</button>`).join('')}</div>
           <small>右侧详情：父策略复核、连续账户、市场 Base / 实盘 Base；缺少已核资料时显示待核验。</small>` : p.reports.length ? '<small>详细对照与核验范围见下方报告。</small>' : '<small>账户比较待核验 / 尚未开放</small>'}
         ${p.reports.map(r => `<details><summary>${esc(r.title)}</summary><small>原始记录 · 当前状态以上方中央投影为准 · ${esc(r.path)}</small><pre>${esc(r.text)}</pre></details>`).join('')}
         </article>`).join('')}</div><small>${esc(summary.note)}</small></section>`;
@@ -263,14 +263,14 @@ export async function showBlindResearch({ page, api, esc, pct, signedPct, decima
       <td class="n">${num(null, pct(m.annual_volatility))}</td><td class="n">${num(null, pct(m.max_drawdown))}</td><td class="n">${num(null, decimal(m.sharpe))}</td></tr>`;
     const stats = ids.map(k => {
       const line = lines[k], paired = line.candidate_metrics || s.metrics;
-      const group = k === 'strategy' ? '入围策略' : curves.benchmark_groups.live.includes(k) ? '实盘基准' : '市场基准';
+      const group = k === 'strategy' ? '入围策略' : curves.benchmark_groups.research?.includes(k) ? '研究对照' : curves.benchmark_groups.live.includes(k) ? '实盘基准' : '市场基准';
       const excess = k === 'strategy' ? null : paired.annual_return - line.metrics.annual_return;
       const overlap = line.candidate_metrics && (line.dates.length !== s.dates.length || group === '实盘基准');
       return statsRow(k === 'strategy' ? 'is-strategy' : '', colors[k] || '#64748b', labels[k], `${group} · ${span(line)}`, line.metrics, excess)
         + (overlap ? statsRow('is-paired', colors.strategy, `同区间 · ${labels[k]}`, `入围策略 · ${span(line)}`, paired, null) : '');
     }).join('');
     const checks = Object.entries(curves.benchmark_groups).map(([group, keys]) =>
-      `<fieldset class="blind-checks" data-group="${group}"><legend>${group === 'market' ? '第一类 · 市场股债 ETF 基准' : '第二类 · 当前实盘策略基准'}</legend>
+      `<fieldset class="blind-checks" data-group="${group}"><legend>${group === 'market' ? '第一类 · 市场股债 ETF 基准' : group === 'research' ? '研究对照 · 精确父策略' : '第二类 · 当前实盘策略基准'}</legend>
       <div class="blind-pills">${keys.map(k => `<label class="blind-pill" style="--dot:${colors[k] || '#64748b'}"><input type="checkbox" value="${esc(k)}" ${ids.includes(k)?'checked':''} ${lines[k]?'':'disabled'}><span>${esc(labels[k])}${lines[k]?'':' · 无同窗数据'}</span></label>`).join('')}</div></fieldset>`).join('');
     const specs = ids.map(k => [k, labels[k], colors[k], k === 'liquidity_base' ? '6 4' : '', k === 'strategy' ? 2.6 : 1.7]);
     const [run, sha] = w.receipt.split('/');
@@ -335,6 +335,8 @@ export async function showBlindResearch({ page, api, esc, pct, signedPct, decima
       if (!active() || rev !== revision) return;
       if (result.locked) { location.reload(); return; }
       curves = result;
+      if (curves.benchmarks.parent) checked.add('parent');
+      if (!entry) head.innerHTML = `<h3>${esc(id)} · 配置路径连续账户</h3><p>V1及早期、近期对照见本轮配置报告；此处为2020起独立连续账户。</p>`;
       windowId = (curves.windows.find(w => w.vault === 'V1' && w.series) || curves.windows.find(w => w.series || w.error))?.id;
       draw();
       page.querySelector('#blind-nomination').innerHTML = nominationCard(curves.nomination);

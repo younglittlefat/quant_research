@@ -240,8 +240,9 @@ def test_real_r105d_review_accounts_and_all_endpoint_projections():
                              'r106a-main-steady-cash', 'r106b-main-compression-cash', 'r106c-etf1878-momentum-cash'}
 
 
-def test_r107_projection_binds_archived_bytes_candidate_and_account_roles(tmp_path):
-    batch, tid, digest = 'r107a-aer17-selection', 'a'*32, 'b'*64
+@pytest.mark.parametrize('batch', ['r107a-aer17-selection', 'r107c-allocation-close-only'])
+def test_r107_projection_binds_archived_bytes_candidate_and_account_roles(tmp_path, batch, monkeypatch):
+    tid, digest = 'a'*32, 'b'*64
     candidate = dict(id=tid, definition=digest)
     source = dict(run_id='c'*32, artifact_sha256='d'*64, environment='engineering')
     receipt = {k: source[k] for k in ('run_id', 'artifact_sha256')}
@@ -272,6 +273,18 @@ def test_r107_projection_binds_archived_bytes_candidate_and_account_roles(tmp_pa
     assert window['account_refs']['candidate']['role'] == 'candidate'
     assert window['account_refs']['base']['role'] == 'base'
     assert window['receipt'] == source['run_id'] + '/' + source['artifact_sha256']
+    if batch == 'r107c-allocation-close-only':
+        br = BlindResearch(SimpleNamespace(archive_root=tmp_path), None, tmp_path)
+        br.installation = ('qr_bt_eng_fixture_', tmp_path)
+        monkeypatch.setattr(br, '_snapshot', lambda *a, **kw: pytest.fail('allocation is not a blind campaign'))
+        monkeypatch.setattr(br, '_window_account', lambda *a: (_ for _ in ()).throw(ValueError('offline')))
+        result = br.curves(batch, tid)
+        assert len(result['windows']) == 1 and result['windows'][0]['vault'] == 'Continuous'
+        assert 'p_value' not in result['windows'][0] and not result['locked']
+        from fastapi import HTTPException
+        with pytest.raises(HTTPException) as exc:
+            br.curves(batch, 'unknown')
+        assert exc.value.status_code == 404
     with pytest.raises(ValueError, match='候选定义'):
         r107_nomination_review(tmp_path, tmp_path, batch, candidate | {'definition': 'changed'})
     nomination['status'] = 'unobserved'

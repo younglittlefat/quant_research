@@ -11,7 +11,8 @@ DEFINITIONS = {
     'c5e6d94d94ae46239e13917a4f92dada': '9e96ecaf08f8609de4fc0b5bf25b2b4a5e8583cd51be17ec0f879a81c8e07a91',
     '62b1fc04e0684ad5ae0657a2494c4205': '2a0894783bfbc052db4ffed7a7b2de1d53faffb9ff320d1aacefcceb6aa4b425',
 }
-R107_CAMPAIGNS = {'r107a-aer17-selection', 'r107b-aer17-entry-exit'}
+ALLOCATION = 'r107c-allocation-close-only'
+R107_CAMPAIGNS = {'r107a-aer17-selection', 'r107b-aer17-entry-exit', ALLOCATION}
 R107_REF = 'reports/blind-oracle-r107-20261211/validation/website-projection-ref.json'
 SCENARIOS = {'normal': '普通执行', 'cost': '2×成本', 'delay': '+1日延迟'}
 REFERENCES = {'aer255_central': 'AER255 中央原账户', 'aer255_matched': 'AER255 同执行口径',
@@ -24,6 +25,14 @@ REASONS = {'deeper_drawdown': '最大回撤更深', 'diagnostics_2020_unverified
 
 def has_nomination(batch, tid):
     return (batch == CAMPAIGN and tid in DEFINITIONS) or batch in R107_CAMPAIGNS
+
+
+def allocation_finalists(root, workspace):
+    ref = json.loads((workspace / R107_REF).read_bytes())
+    projection = _archived_json(root, ref)
+    if projection['schema'] != 'qr-r107-nomination-projection-v1':
+        raise ValueError('配置账户复核类型不符')
+    return [item for item in projection['finalists'] if item['batch_id'] == ALLOCATION]
 
 
 def r107_nomination_review(root, workspace, batch, candidate):
