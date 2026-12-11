@@ -24,4 +24,4 @@ ChatGPT 3先承接这项最小修复，再继续原计划的网站结果接入�
 
 Root已核六个V2的完整四字段与对应V1逐字一致，三项技术排除的定义摘要在打开V3之前固定，见[合同核验](root-contract-check.json)。A路17个成功V1没有调用全矩阵mean/std，本次缺陷不作为重算A路的理由。C3已实际派发，请求键为 `r107-c3-causal-repair-and-website-20261211`，先交最小代码及测试、不提交金融账户；O3复用原账核B实际行为，仍优先完成A连续账户。
 
-原提案与问题记录提交 `3cc96679e`，文档门禁通过。Root核O1工作树只有提案日志、无其他改动或忽略文件，逐字核Git副本及NAS摘要，验证D盘绝对路径及分支为已合入祖先后，删除工作树 `t3-b10c2de9-a5098cc37a4c7a71` 和分支 `t3/market-entry-exit-recovery-gates`。恢复密钥和NAS原件保留，无需cleanup搬迁；映射为 `D:/quant-engineering/blind-oracle-r107-20261211/o1-cleanup.json`。
+原提案与问题记录提交 `3cc96679e`，文档门禁通过。Root核O1工作树只有提案日志、无其他改动或忽略文件，逐字核Git副本及NAS摘要，验证D盘绝对路径及分支为已合入祖先后执行清理。最终删除了全部文件、Git worktree登记和分支 `t3/market-entry-exit-recovery-gates`；空目录 `t3-b10c2de9-a5098cc37a4c7a71` 因另一个进程占用无法删除，尝试移往 `D:/cleanup/r107-o1-worktree-20261211` 同样被占用拒绝。该目录无子项、剩余文件字节为0，不冒称已搬迁成功，也不终止其他进程。此前提交记录清理完成早于命令终态，现据最终返回纠正。恢复密钥和NAS原件保留；映射为 `D:/quant-engineering/blind-oracle-r107-20261211/o1-cleanup.json`，全轮收尾再处理空目录。
