@@ -42,6 +42,18 @@ def verified_v1(candidate):
                  w['status'] == 'done' and 'metrics' in w), {})
 
 
+def strategy_rows(entries):
+    """Group within one lane, in batch-ID order, before ranking by performance."""
+    groups = {}
+    for entry in entries:
+        groups.setdefault(entry['definition'], []).append(entry)
+    rows = []
+    for appearances in groups.values():
+        primary = next((item for item in appearances if verified_v1(item)), appearances[0])
+        rows.append(dict(primary, other_appearances=[item for item in appearances if item is not primary]))
+    return rows
+
+
 def governance(batch_id, state):
     config, counts = state['config'], state['counts']
     open_results = state['phase'] == 'unsealed'
@@ -359,10 +371,10 @@ class BlindResearch:
             def rank(r):
                 stats = verified_v1(r)
                 return tuple(-stats[k] if stats.get(k) is not None else float('inf') for k in ('annual_return', 'sharpe'))
-            leaders.sort(key=rank)
+            board = sorted(strategy_rows(leaders), key=rank)
             best = None
-            if leaders and verified_v1(leaders[0]):
-                first = leaders[0]
+            if board and verified_v1(board[0]):
+                first = board[0]
                 best = dict(batch_id=first['batch_id'], id=first['id'], v1=verified_v1(first),
                             v3=[{'vault': w['vault'], 'view': w.get('view'), 'diagnostic': w['diagnostic'],
                                  'metrics': w['metrics']} for w in first['windows']
@@ -371,13 +383,14 @@ class BlindResearch:
             lane.update(batch_count=len(batches), unsealed_count=sum(b['phase']=='unsealed' for b in batches),
                         open_count=sum(b['display_phase']=='open' for b in batches), sealed_count=sum(b['phase']=='sealed' for b in batches),
                         completed_no_finalists_count=sum(b['display_phase']=='completed_no_finalists' for b in batches),
-                        shortlisted_count=len(leaders), contamination_count=sum(b['contamination_count'] for b in batches),
+                        shortlisted_count=len(board), shortlist_entry_count=len(leaders),
+                        contamination_count=sum(b['contamination_count'] for b in batches),
                         batches=batches, best_verified=best)
-            research_summary = self._round_summary(batches, leaders)
+            research_summary = self._round_summary(batches, sorted(leaders, key=rank))
             if research_summary:
                 lane['research_summary'] = research_summary
             if lane_id is not None:
-                return dict(lane, leaderboard=leaders)
+                return dict(lane, leaderboard=board)
             lanes.append(lane)
         if lane_id is not None:
             raise HTTPException(404, '研究方向不存在')

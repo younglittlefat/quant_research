@@ -142,9 +142,25 @@ def verify_blind_research(base_url, output=None):
             assert chart.locator('input[value="aer255_live_base"]').is_enabled() == ('Early' not in label)
         assert chart.locator('.blind-exposure').is_visible()
         page.locator('[data-close]').click()
+        definition = '2b8f822dbb64bfe17dfad06ccb42a1c63c270229130cdbf55a02035d11899013'
+        repeated = page.locator(f'.blind-board tr[data-definition="{definition}"]')
+        assert repeated.count() == 1
+        assert '不建议换成它' in repeated.inner_text()
+        repeated.locator('button').click()
+        appearance = page.get_by_label('查看哪次研究')
+        batches = {option.split(' · ')[0] for option in appearance.locator('option').all_text_contents()}
+        assert {'r107a-aer17-selection', 'r108a-aer17-persistence', 'r108b-aer17-volume-breakout'} <= batches
+        with page.expect_response(lambda r: '/batches/r108a-aer17-persistence/candidates/' in r.url) as response:
+            appearance.select_option(label='r108a-aer17-persistence · 批内 #1')
+        assert response.value.ok
+        pending = '还缺数据，暂时看不出该不该换'
+        assert pending in page.locator('#blind-selected').inner_text()
+        assert page.locator('#blind-nomination .blind-nomination-verdict').inner_text() == pending
+        assert repeated.locator('button').get_attribute('aria-pressed') == 'true'
+        page.locator('[data-close]').click()
         page.locator('[data-candidate="c5e6d94d94ae46239e13917a4f92dada"] button').click()
         page.locator('#blind-nomination-title').wait_for()
-        assert '不具备实盘点名资格' in page.locator('#blind-nomination').inner_text()
+        assert page.locator('#blind-nomination .blind-nomination-verdict').inner_text() == '不建议换成它'
         chart.locator('select').select_option(value='continuous-2020')
         assert '1679 个交易日' in chart.inner_text()
         assert chart.locator('path[data-series="strategy"]').is_visible()

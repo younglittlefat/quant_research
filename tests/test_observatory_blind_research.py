@@ -15,7 +15,7 @@ import pytest
 from quant_research_observatory.app import DashboardService, create_app
 from quant_research_observatory.benchmarks import BenchmarkStore
 from quant_research_observatory.blind_benchmarks import GROUPS, LABELS, MANIFEST, ledger_returns, live_nav, live_series, overlay, pool_levels
-from quant_research_observatory.blind_research import MVP, governance, read_account
+from quant_research_observatory.blind_research import MVP, governance, read_account, strategy_rows
 from quant_research_observatory.data import ObservatoryData
 from quant_research.core.evaluation import metrics
 
@@ -24,6 +24,22 @@ ROOT = '/api/blind-research/batches'
 WORKSPACE = Path(__file__).resolve().parents[1]
 AUDIT = json.loads((WORKSPACE / 'reports/blind-oracle-m3b-mvp-20261210/audit-export.json').read_bytes())
 FIRST = AUDIT['campaign']['finalists'][0]
+
+
+def test_leaderboard_groups_full_definitions_without_mixing_batch_evidence():
+    definition = '2b8f822d' + 'a' * 56
+
+    def entry(batch, digest, annual_return, verdict):
+        return dict(batch_id=batch, id='trial-' + batch, definition=digest, nomination=verdict,
+                    windows=[dict(vault='V1', status='done', metrics=dict(annual_return=annual_return))])
+
+    original = entry('r107a', definition, .21, 'ineligible')
+    repeat = entry('r108a', definition, .29, 'unobserved')
+    same_prefix = entry('r108b', '2b8f822d' + 'b' * 56, .21, 'ineligible')
+    rows = strategy_rows([original, repeat, same_prefix])
+    assert rows == [dict(original, other_appearances=[repeat]), dict(same_prefix, other_appearances=[])]
+    missing = dict(original, windows=[])
+    assert strategy_rows([missing, repeat]) == [dict(repeat, other_appearances=[missing])]
 
 
 class LedgerFixture:
