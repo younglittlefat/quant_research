@@ -79,16 +79,20 @@ class ConstructionMenu:
     weight_cap: tuple = (0.1, 0.2)
     mode: tuple = ("long_only",)
     cash_gate: tuple | None = None
+    correlation_limit: tuple | None = None
 
     def __post_init__(self):
         for name, values in asdict(self).items():
-            if name == "cash_gate" and values is None:
+            if name in ("cash_gate", "correlation_limit") and values is None:
                 continue
             values = tuple(values)
             require(values, "INVALID_MENU")
             for v in values:
                 if name == "cash_gate":
                     ok = type(v) is str and v in ("off", "positive_score")
+                elif name == "correlation_limit":
+                    ok = ((type(v) is str and v == "off") or
+                          (type(v) in (int, float) and 0 < v < 1))
                 elif name == "mode":
                     ok = v in ("long_only", "long_short")
                 elif name in ("top_k", "rebalance_step"):
@@ -109,6 +113,8 @@ class ConstructionMenu:
         construction = dict(construction)
         if self.cash_gate is not None:
             construction.setdefault("cash_gate", "off")
+        if self.correlation_limit is not None:
+            construction.setdefault("correlation_limit", "off")
         def matches(key, value, option):
             if key in ("volatility_target", "weight_cap"):
                 return type(value) in (int, float) and float(value) == float(option)
@@ -175,8 +181,9 @@ class SubmissionSpec:
 
     def record(self):
         construction = dict(self.construction)
-        if construction.get("cash_gate") == "off":
-            del construction["cash_gate"]
+        for key in ("cash_gate", "correlation_limit"):
+            if construction.get(key) == "off":
+                del construction[key]
         return dict(signal_code=self.signal_code, construction=construction,
                     hypothesis=self.hypothesis, regime_prediction=self.regime_prediction)
 

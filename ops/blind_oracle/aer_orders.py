@@ -76,6 +76,22 @@ def account_market(inputs, market, days, codes):
                    dividends=dividends,split_events=events,dividend_share_actions=share_basis)
 
 
+def target_roles(target, vault):
+    roles = {"candidate": target.grid}
+    if vault == "V2":
+        return roles
+    roles["base"] = target.base
+    if not (vault and vault.startswith("V3") and "correlation_limit" not in target.construction):
+        roles["neighbor"] = target.neighbor
+    return roles
+
+
+def strategy_payload(target):
+    grids = dict(candidate=target.grid, base=target.base, neighbor=target.neighbor)
+    return dict(schema="blindbox-scored-construction", construction=target.construction,
+                grids=grids, base="turnover_rank")
+
+
 def form_aer(inputs, store, binary, task, market, target, vault=None):
     days, codes = market["sessions"], sorted(target.returns.columns)
     key = (canonical_hash(market), tuple(codes), str(store.archive_root))
@@ -85,14 +101,11 @@ def form_aer(inputs, store, binary, task, market, target, vault=None):
         target.cache["aer_market"] = account, capacity_ref
         target.cache["aer_market_key"] = key
     account, capacity_ref = target.cache["aer_market"]
-    grids = dict(candidate=target.grid,base=target.base,neighbor=target.neighbor)
-    strategy = inputs.save("strategy",dict(schema="blindbox-scored-construction",construction=target.construction,
-                                           grids=grids,base="turnover_rank"))
+    strategy = inputs.save("strategy", strategy_payload(target))
+    grids = target_roles(target, vault)
     market_ref = inputs.save("market",dict(market,execution=dict(aer_inputs_ref=capacity_ref)))
     bindings, rows, roles, members = [], [], {}, {}
     for role, grid in grids.items():
-        if vault == "V2" and role != "candidate" or vault and vault.startswith("V3") and role == "neighbor":
-            continue
         last = {}
         dense = []
         for day in days:

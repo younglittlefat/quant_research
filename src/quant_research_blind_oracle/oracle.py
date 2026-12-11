@@ -47,8 +47,18 @@ class BlindOracle:
                 len({(v["name"], v["view"]) for v in vaults}) == len(vaults) and
                 all(not v["view"] for v in vaults if not v["name"].startswith("V3")), "INVALID_VAULTS")
         choices = ConstructionMenu(**menu)
-        require((construction_version is None and choices.cash_gate is None) or
-                (construction_version == "cash_gate_v1" and choices.cash_gate is not None), "INVALID_CONSTRUCTION")
+        version_ok = (
+            construction_version is None and choices.cash_gate is None and choices.correlation_limit is None or
+            construction_version == "cash_gate_v1" and choices.cash_gate is not None
+            and choices.correlation_limit is None or
+            construction_version == "correlation_v1" and choices.correlation_limit is not None
+            and choices.cash_gate is None or
+            construction_version == "cash_gate_correlation_v1" and choices.correlation_limit is not None
+            and choices.cash_gate is not None
+        )
+        require(version_ok, "INVALID_CONSTRUCTION")
+        if choices.correlation_limit is not None:
+            require(adapter == "aer_etf" and tags["asset_class"] == "etf", "INVALID_CONSTRUCTION")
         require(not choices.cash_gate or "positive_score" not in choices.cash_gate or
                 base_policy == "broad_liquid_20", "INVALID_BASE_POLICY")
         config = dict(adapter=adapter, tags=tags, features=sorted(features), menu=choices.record(),
@@ -162,8 +172,8 @@ class BlindOracle:
         seed = self._key(campaign_id, c)
         ConstructionMenu(**c["menu"]).validate(construction)
         # Explicit off is the old definition, including its noise seed and order identity.
-        if construction.get("cash_gate") == "off":
-            construction = {k: v for k, v in construction.items() if k != "cash_gate"}
+        construction = {k: v for k, v in construction.items()
+                        if not (k in ("cash_gate", "correlation_limit") and v == "off")}
         spec = SubmissionSpec(signal_code, construction, hypothesis, regime_prediction)
         validate_submission_signal(spec.signal_code)
         v = VaultSpec(**next(v for v in c["vaults"] if v["name"] == vault))

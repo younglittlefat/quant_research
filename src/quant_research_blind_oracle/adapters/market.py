@@ -22,6 +22,9 @@ WINDOWS = {"V1": ("2018-01-02", "2024-12-31"), "V2": ("2018-01-02", "2024-12-31"
 FIELDS = ("return_rank", "vol_scaled_return", "turnover_rank", "volatility_rank", "cluster_id",
           "can_buy", "can_sell", "halted", "limit_up_hit", "limit_down_hit", "t_plus_1",
           *(r + "_percentile" for r in REGIMES), *MARKET_FEATURES)
+CORRELATION_WINDOW = 20
+MIN_CORRELATION_PAIRS = 15
+CORRELATION_REPLACEMENT_DEPTH = 5
 
 
 def cas_path(digest):
@@ -70,6 +73,47 @@ def readonly(a):
 
 def frozen_frame(frame):
     return pd.DataFrame(readonly(frame.to_numpy()), index=frame.index, columns=frame.columns, copy=False)
+
+
+def correlation_replacement_ranks(ranked, scores, trailing_returns, entities, count, limit):
+    """Keep the parent rank mask, replacing confirmed duplicates from five lower ranks."""
+    rank_values = ranked.to_numpy(dtype=float)
+    score_values = scores.to_numpy(dtype=float)
+    adjusted = np.full(rank_values.shape, count + 1., dtype=float)
+    entity_order = tuple(entities)
+
+    for row, day in enumerate(ranked.index):
+        available = np.flatnonzero(np.isfinite(rank_values[row]))
+        available = sorted(available, key=lambda col: (rank_values[row, col], -score_values[row, col],
+                                                       entity_order[col]))
+        primary = [col for col in available if rank_values[row, col] <= count]
+        replacements = [col for col in available if rank_values[row, col] > count][
+            :CORRELATION_REPLACEMENT_DEPTH]
+        history = trailing_returns.loc[:day].tail(CORRELATION_WINDOW)
+        correlations = history.corr(min_periods=MIN_CORRELATION_PAIRS).to_numpy()
+        selected = []
+
+        def parent_not_confirmed_duplicate(candidate):
+            return all(not np.isfinite(correlations[held, candidate]) or
+                       correlations[held, candidate] < limit for held in selected)
+
+        def replacement_is_confirmed_distinct(candidate):
+            return all(np.isfinite(correlations[held, candidate]) and
+                       correlations[held, candidate] < limit for held in selected)
+
+        for candidate in primary:
+            if parent_not_confirmed_duplicate(candidate):
+                selected.append(candidate)
+                continue
+            while replacements:
+                replacement = replacements.pop(0)
+                if replacement_is_confirmed_distinct(replacement):
+                    selected.append(replacement)
+                    break
+        for position, col in enumerate(selected, start=1):
+            adjusted[row, col] = position
+
+    return pd.DataFrame(adjusted, index=ranked.index, columns=ranked.columns)
 
 
 def ohlcv_features(bars, clusters, index):
@@ -164,13 +208,19 @@ class MarketAdapter:
         sources = self.panel_sources(vault) if window else None
         path = None
         if sources is not None:
+            cache_version = ("aer-correlation-v1",) if self.name == "aer_etf" else ()
             path = panel_cache.entry("features", self.name, sources, window, campaign, vault.name, vault.view,
-                                     panel_cache.digest(entities), sha256(seed).hexdigest())
+                                     panel_cache.digest(entities), sha256(seed).hexdigest(), *cache_version)
             arrays = panel_cache.load(path)
             if arrays is not None:
                 index = arrays.pop("sessions").tolist()
                 last = [pd.DataFrame(arrays.pop(k), index=index, columns=entities, copy=False)
                         for k in ("returns", "vol")]
+                if self.name == "aer_etf":
+                    correlation_index = arrays.pop("correlation_sessions").tolist()
+                    self._session.correlation_returns = pd.DataFrame(
+                        arrays.pop("correlation_returns"), index=correlation_index,
+                        columns=entities, copy=False)
                 size = None
                 if "size" in arrays:
                     size = pd.DataFrame(arrays.pop("size"), index=arrays.pop("size_sessions").tolist(),
@@ -197,6 +247,8 @@ class MarketAdapter:
                     and price.index.is_monotonic_increasing and tuple(price.columns) == entities, "SOURCE_WINDOW")
         returns = price.pct_change(fill_method=None)
         vol = returns.rolling(20, min_periods=3).std()
+        if self.name == "aer_etf":
+            self._session.correlation_returns = frozen_frame(returns)
         scaled = np.log(price).diff().div(vol.where(vol > 0))
         index = price.loc[start:end].index
         masks = {k: bars[k].loc[index].to_numpy(bool) for k in ("tradable","halted","up","down")}
@@ -222,6 +274,9 @@ class MarketAdapter:
             daily, volatility, size = self._session.last
             arrays = dict(raw, sessions=np.asarray(index.tolist()), returns=daily.to_numpy(),
                           vol=volatility.to_numpy())
+            if self.name == "aer_etf":
+                arrays.update(correlation_returns=self._session.correlation_returns.to_numpy(),
+                              correlation_sessions=np.asarray(self._session.correlation_returns.index.tolist()))
             if size is not None:
                 arrays.update(size=size.to_numpy(), size_sessions=np.asarray(size.index.tolist()))
             panel_cache.publish(path, arrays)
@@ -239,17 +294,27 @@ class MarketAdapter:
     def target_weights(self, campaign, vault, entities, scores, construction, *, base_policy="coupled"):
         # submit() checks membership in the frozen campaign menu before reserving a trial.
         required = set(ConstructionMenu().record())
-        require(set(construction) in (required, required | {"cash_gate"}), "INVALID_CONSTRUCTION")
+        optional = set(construction) - required
+        require(required <= set(construction) and optional <= {"cash_gate", "correlation_limit"},
+                "INVALID_CONSTRUCTION")
         require(base_policy in ("coupled", "broad_liquid_20"), "INVALID_BASE_POLICY")
         ConstructionMenu(**{k: (v,) for k, v in construction.items()})
         gate = construction.get("cash_gate", "off") == "positive_score"
         require(not gate or base_policy == "broad_liquid_20", "INVALID_BASE_POLICY")
-        if construction.get("cash_gate") == "off":
-            construction = {k: v for k, v in construction.items() if k != "cash_gate"}
+        correlation_limit = construction.get("correlation_limit")
+        require(correlation_limit is None or self.name == "aer_etf", "INVALID_CONSTRUCTION")
+        if correlation_limit == "off":
+            correlation_limit = None
+        construction = {k: v for k, v in construction.items()
+                        if not (k == "cash_gate" and v == "off" or
+                                k == "correlation_limit" and v == "off")}
         returns, full_vol, size = self._session.last
         features = self._session.raw
         require(vault.name != "V0" and self._session.key[:3] == (campaign, vault, entities)
                 and scores.shape == returns.shape, "FEATURE_CONTRACT")
+        if correlation_limit is not None:
+            require(getattr(self._session, "correlation_returns", None) is not None and
+                    tuple(self._session.correlation_returns.columns) == entities, "FEATURE_CONTRACT")
         scores = pd.DataFrame(scores, index=returns.index, columns=entities)
         k = construction["top_k"]
         formation = slice(None, -1, construction["rebalance_step"])
@@ -269,6 +334,11 @@ class MarketAdapter:
         liquid = pd.DataFrame(features["turnover_rank"], index=scores.index, columns=entities)
         # Filter before ranking; retain the original seat denominator and tie rule.
         ranked = ranks(scores, mask=valid & scores.iloc[formation].gt(0).to_numpy()) if gate else ranks(scores)
+        candidate_ranked = ranked
+        if correlation_limit is not None:
+            candidate_ranked = correlation_replacement_ranks(
+                ranked, scores.iloc[formation], self._session.correlation_returns, entities, k,
+                float(correlation_limit))
         if base_policy == "broad_liquid_20":
             # Fixed low-turnover broad liquidity reference, invariant to candidate step/top_k/cap.
             # Main-board 100-share lots on 100,000 CNY capital need >=6% weight (~15 names) so
@@ -283,6 +353,7 @@ class MarketAdapter:
         else:
             # Legacy benchmark uses the same execution clock, cost policy and risk budget.
             base_grid = construct(ranks(liquid), k)
-        return Targets(self, construct(ranked, k), base_grid, construct(ranked, k+1),
+        neighbor_grid = construct(ranked, k) if correlation_limit is not None else construct(ranked, k+1)
+        return Targets(self, construct(candidate_ranked, k), base_grid, neighbor_grid,
                        returns.copy(deep=False), scores, features, construction,
                        size.copy(deep=False) if size is not None else None, self._session.cache)

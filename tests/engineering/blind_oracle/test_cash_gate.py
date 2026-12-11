@@ -90,7 +90,7 @@ def test_off_identity_targets_base_and_top_one(cls):
 
 
 def test_version_admission_and_v2_off_duplicate():
-    lane = fixture_lane(TrendETF)
+    lane = fixture_lane(AERETF)
     def evaluate(cid, vault, t):
         if vault.name == "V2":
             return dict(net=np.arange(len(t.returns))*.00001, receipt="private")
@@ -110,6 +110,16 @@ def test_version_admission_and_v2_off_duplicate():
         oracle.init_campaign("new", **cfg)
     cfg.update(construction_version="cash_gate_v1", base_policy="broad_liquid_20")
     oracle.init_campaign("new", **cfg)
+    correlation_cfg = lane.config(budgets=dict(V1=1, V2=1), finalist_limit=1, threshold=0.,
+                                  noise_scale=.1, c5_baseline=7, base_policy="broad_liquid_20")
+    correlation_cfg["menu"]["correlation_limit"] = ("off", 0.50, 0.60, 0.70, 0.80, 0.90)
+    with pytest.raises(OracleError, match="INVALID_CONSTRUCTION"):
+        oracle.init_campaign("correlation-unversioned", **correlation_cfg)
+    correlation_cfg["construction_version"] = "correlation_v1"
+    oracle.init_campaign("correlation", **correlation_cfg)
+    correlation_construction = dict(CONSTRUCTION, correlation_limit=0.70)
+    ConstructionMenu(**{k: (v,) for k, v in correlation_construction.items()}).validate(
+        correlation_construction)
     args = dict(signal_code="def f(X): return fillna(X['return_rank'], 0)", construction=CONSTRUCTION,
                 hypothesis="test", regime_prediction="dispersion:high>low")
     results = submit_wave(oracle, "new", [args, dict(args, construction=dict(CONSTRUCTION, cash_gate="off"))], "V2")
