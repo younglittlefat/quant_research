@@ -12,8 +12,7 @@ local/
 artifacts/
 *.log
 
-# Research one-off scripts & report data payloads (archived on NAS vol5)
-tools/research/
+# Report data payloads (archived on NAS vol5; keep markdown reports & tools/research/ in git)
 reports/**
 !reports/**/
 !reports/**/*.md

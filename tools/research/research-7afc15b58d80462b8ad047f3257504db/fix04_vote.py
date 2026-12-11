@@ -1,0 +1,8 @@
+from common import *
+from quant_research.adapters.storage import read_json,write_json
+from quant_research.continuity.session import reference
+from datetime import datetime,timezone
+folder=REPORT/'candidates/FIRE74-04';old=folder/'judgment-classification-v2.json';n=read_json(old);proof=read_json(OUT/'analysis/FIRE74-04/issuer-holder-eligibility.json');actual=proof['affected_accounts']['candidate_withdrawal_cost']['codes']['002013.SZ']['quantity_at_2022_10_26_vote'];assert actual==3300
+assert '3800/3800/3900/3400/3400' in n['controls'];n['controls']=n['controls'].replace('3800/3800/3900/3400/3400','3800/3800/3900/3400/3300');new=folder/'judgment-classification-v3.json';assert not new.exists();write_json(new,n)
+write_json(folder/'human-quantity-correction-v3.json',{'at_utc':datetime.now(timezone.utc).isoformat(),'old_judgment_ref':reference(old),'old_review_ref':reference(folder/'review-classification-v2.md'),'new_judgment_ref':reference(new),'native_holder_proof_ref':reference(OUT/'analysis/FIRE74-04/issuer-holder-eligibility.json'),'correction':'Candidate doublefee withdrawal 002013 vote-date holding3300, not humantext3400; otherfour3800/3800/3900/3400 andallrecordday quantitiesunchanged.','scope':'Humantextonly, no source/target/frozen account/result/qualification change. Vote-date held shares do not prove valid dissent/continuous eligibility.'})
+p=REPORT/'process-deviations.md';s=p.read_text(encoding='utf-8');s+='\n父原账核验纠正04人读候选双费提款投票日数量末项3400误写为3300，其他3800/3800/3900/3400及记录日4000不变；原issuer-holder-eligibility一直为3300。保留旧review-classification-v2，关联v3与human-quantity-correction-v3.json，不改账户或权利资格。\n';p.write_text(s,encoding='utf-8');print('04 human votequantity associated3300 correction',flush=True)

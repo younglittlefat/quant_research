@@ -1,0 +1,15 @@
+from common import *
+import pandas as pd,numpy as np,json,shutil
+from quant_research.adapters.central import CentralStore
+from quant_research.core.admission import DecisionClock
+P=provider();c='511010.SH';returns=pd.read_parquet(ART/'restored-originals/return-library44.parquet').set_index('trade_date');obs=pd.read_parquet(ART/'restored-originals/observed-components44.parquet').set_index('trade_date');q=pd.read_parquet(ART/'restored-originals/snapshot-etf-quotes.parquet');q.trade_date=pd.to_datetime(q.trade_date);dates=pd.DatetimeIndex(returns.index);dates=dates[(dates>='2021-07-01')&(dates<='2023-12-29')];z=q.loc[q.ts_code.eq(c)&q.trade_date.isin(dates)];s=P.source_frame(pd.read_parquet(ART/'restored-originals/shibor.parquet'));prec=sorted({max(0,-__import__('decimal').Decimal(str(x)).as_tuple().exponent) for x in s.rate_on.dropna()});rows=[]
+for d in dates:
+ w=P.known(s,d).tail(64);ok=len(w)==64 and P.fresh(w.iloc[-1],d,7) and np.isfinite(w.rate_on).all();rows.append({'date':str(d.date()),'source_ready64':bool(ok)})
+a={'instrument':c,'quote_records_in_cohort':len(z),'eligible_sessions':int(z.eligible.sum()),'observed_sessions':int(obs.loc[dates,c].sum()),'return_missing':int(returns.loc[dates,c].isna().sum()),'raw_quote_unit':'CNY/share,100 shares/lot','maximum_one_lot_mark':float(100*z.raw_close.max()),'shibor_table_records':len(s),'overnight_rate_unit':'percent-point quoted rate, not financed realized rate','rate_decimal_precision':prec,'original_known_clock':'one session delayed available at DecisionClock; latest underlying/available age<=7 days','cohort_decision_sessions':len(dates),'source_ready64':sum(x['source_ready64'] for x in rows),'source_rows':rows,'candidate_targets_or_returns_computed':False}
+write_json(ART/'replacement-source-audit.json',a)
+l=MySQLResearchLedger(LANE,workspace=ROOT)
+with session.session_scope(l) as timer,timer.stage('capital_failure_and_replacement_source_history_read'):
+ import subprocess
+ p=ART/'replacement-central-query.json';z=subprocess.run([sys.executable,'-B','-m','quant_research.cli','storage','search','--lane',LANE,'--query','SHIBOR','--limit','15','--out',str(p)],capture_output=True);(ART/'replacement-central.stdout.txt').write_bytes(z.stdout);(ART/'replacement-central.stderr.txt').write_bytes(z.stderr);assert z.returncode==0
+ write_json(REPORT/'receipts/rejected-01-capital.json',{'item':'AER254-01','candidate_accounts':0,'failure':'matched GOLD firstpositive .004978576554638353*50000=248.92882773191764 <359.3 minimumlot+fee at3.543; required capital72169.22267977454','probe_command_ref':ref(ART/'probe-1.command.json'),'lot_ref':ref(ART/'candidates/AER254-01/lot-check-mode-aware-matched.json'),'original_frozen_ref':ref(ART/'frozen-designs.json'),'scope':'No mode/weight/capital/cap change; no N/M account counting'})
+ print(json.dumps({'source_ref':ref(ART/'replacement-source-audit.json'),'source_ready':a['source_ready64'],'FIVE_eligible':a['eligible_sessions'],'FIVE_lotmax':a['maximum_one_lot_mark'],'history_ref':ref(p)},ensure_ascii=False))

@@ -1,0 +1,29 @@
+[
+  {
+    "hypothesis": "AER222-05 high-vol breakout generated42 signals but only two material post-cap equity additions. Test whether quiet positive trend makes an actual equity switch rather than cash expansion, against the same positive-trend gate without a volatility condition.",
+    "name": "平静正趋势时的股债全仓切换",
+    "kind": "quiet_switch",
+    "falsifier": "If volatility condition does not change actual holdings or no net gain across normal/cost/delay against the trend-only switch, no calm-state signal increment is supported.",
+    "allocation": "existing_improvement_replacement",
+    "formula": "If159915 trailing20 compounded total return is positive and its trailing20 sample volatility is no greater than trailing63, raw100%159915; otherwise raw100%511260. Matched control uses positive trailing20 return alone for the same all-or-none switch. Each daily decision has BaseGross and independent down-only BaseCov63 cap.",
+    "history": "The frozen AER223-02 mixed sleeve failed first-positive511260 one-lot feasibility before returns, while AER222-05 raw42/target42/material-equity2 and 2022 holdings divergence were audited. This is a discrete switch with economically necessary bond only when full bond target is set. Its control isolates the calm-state condition, not a retuned old threshold."
+  },
+  {
+    "hypothesis": "Negative equity-bond co-movement might make equity exposure more useful under the same Base risk ceiling. Test realized switching and net reward versus a fixed duration holding.",
+    "name": "股债负相关时的全仓权益切换",
+    "kind": "correlation_switch",
+    "falsifier": "No executable equity and bond switches, or normal/cost/delay return-risk tradeoff weaker than fixed bond with high turnover or cash drag.",
+    "allocation": "independent_exploration_replacement",
+    "formula": "Calculate trailing20 daily total-return correlation of159915 and511260. If negative, raw100%159915; otherwise raw100%511260. Necessary control always100%511260. Apply BaseGross and each role own BaseCov63 down-only cap daily.",
+    "history": "AER223-03 30/70 mixed sleeve failed first-positive bond lot feasibility before returns, without any economic account. This pre-return replacement makes both roles legally full-lot targets. A196-12 common-risk hedge evidence remains inconclusive; this exact observed-correlation switch is exploratory, not a claim of family novelty."
+  },
+  {
+    "hypothesis": "Relative equity leadership may improve payoff compared with holding both investible equity ETFs, but turnover and risk cap could overwhelm it.",
+    "name": "双权益相对趋势全仓选择",
+    "kind": "relative_equity_full",
+    "falsifier": "No actual carrier switching, or candidate lags equal mix net of normal/cost/delay and cannot separate return from realized exposure/cash.",
+    "allocation": "independent_exploration_replacement",
+    "formula": "Compare trailing20 compounded total returns of159915 and159919. Candidate raw100% higher-return equity, tie159919; control raw50% each. Daily BaseGross and independent BaseCov63 down-only cap.",
+    "history": "AER223-04 mixed equity and expensive bond failed first-positive bond lot feasibility before returns. This freezes the same leadership question in a capital-feasible low-price equity-only portfolio and equal-carrier control. AER222-02 was a budget based on sign concordance, not this relative winner decision; older momentum family is known."
+  }
+]

@@ -1,0 +1,6 @@
+import json,argparse
+from pathlib import Path
+p=argparse.ArgumentParser();p.add_argument('item');x=p.parse_args();root=Path(__file__).resolve().parents[3];out=root/'artifacts/research-sessions/research-9e612f98ed274f5db0bd9bc6ecc9b501/analysis'/x.item
+m=json.loads((out/'metrics.json').read_text(encoding='utf-8'));a=json.loads((out/'active-window.json').read_text(encoding='utf-8'));e=json.loads((out/'mechanism-diagnostics.json').read_text(encoding='utf-8'));z=json.loads((out/'source-diagnostic.json').read_text(encoding='utf-8'))
+brief={'roles':[{k:r[k] for k in ('role','annual_return','annual_volatility','max_drawdown','total_wealth_cny','cost_cny','filled_orders')}for r in m['roles']],'cash_bridges':m['cash_bridges'],'attribution':m['attribution'],'differences':m['contribution_differences'],'yearly':m['yearly'],'new_rule':{k:v['new_rule_metrics'] for k,v in a['roles'].items()if k in ['candidate','control','parent','extra','risk','reverse','base:candidate']},'new_comparisons':a['comparisons'],'selected':e['frozen_selected_source_by_role'],'activity':e['actual_execution_by_role']['candidate'],'zeros':{k:{p:v[p]for p in ('zero_mark_codes','zero_mark_positive_quantity_days','zero_mark_code_net_contributions')}for k,v in z['roles'].items() if v['zero_mark_codes']}}
+print(json.dumps(brief,ensure_ascii=False,indent=2))

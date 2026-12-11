@@ -1,0 +1,10 @@
+from common import *
+import json
+l=MySQLResearchLedger(LANE,workspace=ROOT)
+with session.session_scope(l) as timer,timer.stage('extra_target_receipt_completion'):
+ full=read_json(ART/'target-audit-extra-full.json');rows=full['rows'];assert len(rows)==2 and all(x['prefix_invariant'] for x in rows)
+ summary={'full_ref':ref(ART/'target-audit-extra-full.json'),'rows':[{'item_id':x['item_id'],'signal_start':x['signal_start'],'events':{r:y['interventions'] for r,y in x['target_activity'].items()},'prefix_invariant':True,'first_lots_passed':True} for x in rows],'failed_summary_command':ref(ART/'target-extra.command.json'),'repair_scope':'Only final receipt path; all existing target/plan/provider bytes preserved, no target recomputation or economic revision'}
+ write_json(REPORT/'receipts/target-audit-extra-summary.json',summary);prior=read_json(REPORT/'receipts/target-audit-summary.json');prior['rows']+=rows;prior.update(partial=False,actual_direct_carriers=14,extra_ref=ref(REPORT/'receipts/target-audit-extra-summary.json'));write_json(REPORT/'receipts/target-audit-complete-summary.json',prior);print(json.dumps({'target_rows':len(prior['rows']),'extra_rows':2,'all_targets_reused':True}))
+import pandas as pd
+rr=pd.read_parquet(ART/'candidates/AER247-02/target-receipt-information.parquet');dates=pd.to_datetime(rr.formation_date);start=pd.Timestamp(read_json(ART/'candidates/AER247-02/target-probe.json')['signal_start']);warm=rr.base_fallback & (dates<start);middle=rr.base_fallback & (dates>=pd.Timestamp('2022-03-29'));assert int(warm.sum())+int(middle.sum())==int(rr.base_fallback.sum())==126
+value={'warmup_fallback_days':int(warm.sum()),'middle_us_missing_prefix_fallback_days':int(middle.sum()),'middle_start':str(dates[middle].min().date()),'middle_end':str(dates[middle].max().date()),'total_fallback':126,'receipt_ref':ref(ART/'candidates/AER247-02/target-receipt-information.parquet'),'report_scope_precision':'pureUS95fills/1284.63CNY are full609sessions; mean cash61.531% is new-rule545sessions, full cash56.099%'};write_json(REPORT/'candidates/AER247-02/fallback-and-period-precision-note.json',value);print(json.dumps(value,ensure_ascii=False))

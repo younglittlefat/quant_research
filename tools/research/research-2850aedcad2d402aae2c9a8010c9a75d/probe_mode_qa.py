@@ -1,0 +1,5 @@
+from common import *
+import py_compile,json,numpy as np,pandas as pd
+from aer_development_evaluation import required_sleeve_feasibility
+p=CODE/'probe.py';s=p.read_text(encoding='utf8');assert not [c for c in s if ord(c)<32 and c not in '\r\n\t'];dest=ART/'probe-mode-compile';dest.mkdir();py_compile.compile(str(p),cfile=str(dest/'probe.pyc'),doraise=True)
+t=pd.DataFrame({'TEN':[.224],'SEMI':[.056]},index=pd.DatetimeIndex(['2021-09-30']));marks=pd.DataFrame({'TEN':[114.93],'SEMI':[1.252]},index=t.index);modes={'TEN':'holding','SEMI':'new_trade'};alllegs=required_sleeve_feasibility(t,marks,50000,list(modes));newlegs=required_sleeve_feasibility(t,marks,50000,[c for c,m in modes.items() if m=='new_trade']);assert not alllegs['passed'] and newlegs['passed'];write_json(REPORT/'receipts/probe-mode-boundary-qa.json',{'source_ref':ref(p),'control_character_scan':True,'py_compile':True,'synthetic_declared_modes':modes,'alllegs_diagnostic':alllegs,'newtrade_gate':newlegs,'provider_ref':ref(CODE/'provider.py'),'no_actual_account':True});print('mode boundary verified')

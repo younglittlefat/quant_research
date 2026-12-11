@@ -1,0 +1,124 @@
+"""FIRE50 source-backed summary, closeout and independent NAS tree readback."""
+from pathlib import Path
+from datetime import datetime, timezone
+from collections import Counter
+import argparse
+
+from quant_research.adapters.storage import read_json, write_json, RunStore, file_hash
+from quant_research.adapters.research_efficiency import summarize, export
+from quant_research.continuity.session import reference, load_session, task_logs, close_session
+from quant_research.continuity.contracts import verify_ref
+from study_v2 import ROOT, RUN, OUT, REPORT, ledger
+
+ITEMS = [f'FIRE50-{i:02}' for i in range(1,6)]
+
+def inventory():
+    l=ledger();body,path,_=load_session(l)
+    s=summarize(task_logs(body,path));export(s,OUT/'efficiency-before-close')
+    events=[e for e in s['outcomes'] if e.get('event',e.get('phase'))=='account_result']
+    cache=RunStore(OUT/'campaign/_accounts')
+    rows=[];physical=[]
+    for item in ITEMS:
+        r=read_json(OUT/'campaign/bank_fire_cashflow/items'/item/'result.json')
+        for role,ref in {**r['accounts'],**r['base_accounts']}.items():
+            assert ref['audit']['status']=='passed'
+            cache.load_account(ref['account_id'],ref['identity'],required=True)
+            rows.append({'item':item,'role':role,'account_id':ref['account_id'],
+                         'reused':ref['reused'],'cache_origin':ref.get('cache_origin')})
+    for mp in sorted((OUT/'campaign/_accounts/accounts').glob('*/manifest.json')):
+        m=read_json(mp);cache.load_account(mp.parent.name,m['identity'],required=True)
+        physical.append({'account_id':mp.parent.name,'manifest_sha256':file_hash(mp)})
+    part=read_json(OUT/'all-role-participation.json')
+    assert len(rows)==105 and len(part['rows'])==80 and part['all_passed']
+    result={'run_id':RUN,'mechanisms':5,'comparison_attempts':5,'reviewed_attempts':5,
+            'role_paths':len(rows),'physical_manifests':len(physical),
+            'unique_account_identities':len({r['account_id'] for r in rows}),
+            'role_declared_new':sum(not r['reused'] for r in rows),
+            'role_declared_reused':sum(r['reused'] for r in rows),
+            'actual_account_result_events':len(events),
+            'actual_new_events':sum(e['new_accounts'] for e in events),
+            'actual_reused_events':sum(e['reused_accounts'] for e in events),
+            'events_by_cache_origin':dict(Counter(e.get('cache_origin') for e in events)),
+            'native_v2_participation_roles':80,'reference_cells_inherited':1872,
+            'reference_cells_recomputed':0,'roles':rows,'physical':physical,
+            'method':'True candidate/control/reverse/parent native books audited against frozen v2 targets; Base original-role exception; checkpoint events are verification, not claimed compute savings.'}
+    write_json(REPORT/'receipts/account-inventory.json',result)
+    print({k:v for k,v in result.items() if k not in ('roles','physical')},flush=True)
+
+from summary_fire50 import summary
+
+def close():
+    l=ledger()
+    progress=read_json(REPORT/'receipts/task-progress-final.json')
+    assert progress['ready'] and not progress['unbound_results']
+    conclusion=read_json(REPORT/'conclusion.json')['conclusion']
+    l.decide({'mode':'broad_search','reason':conclusion,
+              'next_action':'FIRE50结案；下一获授权FIRE研究须新task51，读本轮原件及更正，保留真实Base、科学门和1872参考。',
+              'resume_condition':None})
+    refs=[reference(p) for p in sorted(REPORT.rglob('*')) if p.is_file() and p.name not in ('artifact_bundle.json','closeout.json','archive.json')]
+    refs += [reference(p) for p in sorted((ROOT/'tools/research'/RUN).glob('*.py'))]
+    refs += [reference(p) for p in sorted(OUT.glob('*.json')) if p.name not in ('session.json','artifact_bundle.json')]
+    refs += [reference(OUT/'campaign/bank_fire_cashflow/items'/i/'result.json') for i in ITEMS]
+    rec=close_session(l,evidence_refs=refs,conclusion=conclusion,document_metadata={})
+    write_json(REPORT/'receipts/closeout.json',rec)
+    print('closed',rec['task_status'],flush=True)
+
+def archive():
+    l=ledger();body,path,_=load_session(l);assert body['status']=='completed'
+    rec=read_json(verify_ref(body['closeout_ref'],ROOT))
+    p=read_json(verify_ref(rec['result_ref'],ROOT))['delivery_progress']
+    assert p['ready'] and (p['N'],p['M'],p['R'])==(5,5,5)
+    export(summarize(task_logs(body,path)),OUT/'efficiency-final')
+    destroot=ROOT/'artifacts/research-sessions'/(RUN+'-readback')
+    bundles={};backs={}
+    for name,src in (('artifacts',OUT),('reports',REPORT),('code',ROOT/'tools/research'/RUN)):
+        bundle=l.store.freeze_tree(src)
+        dst=destroot/(name+'-'+bundle['sha256'][:16])
+        manifest=read_json(l.store.resolve(bundle['sha256']))
+        if not dst.exists():l.store.restore_tree(bundle['sha256'],dst)
+        assert all(file_hash(dst/k)==v['sha256'] for k,v in manifest['files'].items())
+        bundles[name]=bundle;backs[name]={'path':str(dst),'files':len(manifest['files'])}
+        print(name,len(manifest['files']),'SHA readback passed',flush=True)
+    restored=Path(backs['artifacts']['path'])
+    seen=set();copies=0;rep=set()
+    for mp in restored.rglob('manifest.json'):
+        if mp.parent.parent.name!='accounts':continue
+        m=read_json(mp)
+        if 'identity' not in m:continue
+        RunStore(mp.parent.parent.parent).load_account(mp.parent.name,m['identity'],required=True)
+        if 'representative' in mp.parts:rep.add(mp.parent.name)
+        else:seen.add(mp.parent.name);copies+=1
+    inv=read_json(REPORT/'receipts/account-inventory.json')
+    assert len(seen)==inv['unique_account_identities'] and copies==inv['physical_manifests']
+    cache=RunStore(restored/'campaign/_accounts');roles=0
+    for item in ITEMS:
+        r=read_json(restored/'campaign/bank_fire_cashflow/items'/item/'result.json')
+        for ref in {**r['accounts'],**r['base_accounts']}.values():
+            cache.load_account(ref['account_id'],ref['identity'],required=True);roles+=1
+    assert roles==105
+    state=l.status()['state']
+    pending=[k for k,v in state['trials'].items() if v['status'] in ('planned','retryable','running')]
+    assert not pending and not state['lease']
+    proof={'run_id':RUN,'round':50,'status':'completed','N':5,'M':5,'R':5,
+           'comparison_attempts':5,'ready':True,'reference_matrix':p['reference_matrix'],
+           'reference_replays':0,'roles_native_readback':roles,
+           'unique_campaign_account_ids_readback':len(seen),'campaign_manifests_readback':copies,
+           'representative_unique_ids_readback':len(rep),'bundles':bundles,'readbacks':backs,
+           'closeout_ref':body['closeout_ref'],'storage_measurements':rec['storage_measurements'],
+           'evidence_archive':rec['evidence_archive'],'lease':state['lease'],'pending':pending,
+           'production_changes':0,'observed_at_utc':datetime.now(timezone.utc).isoformat(),
+           'writer_handoff':'completed; parent owns acceptance merge and D-drive preservation'}
+    revision=l.store.put('operational_review','bank_fire_cashflow/'+RUN+'/independent-readback',proof)
+    assert l.store.get('operational_review','bank_fire_cashflow/'+RUN+'/independent-readback')==(proof,revision)
+    proof['mysql_revision']=revision
+    write_json(REPORT/'receipts/archive.json',proof)
+    obj=l.store.stage_object(REPORT/'receipts/archive.json');l.store.register_objects([obj])
+    assert file_hash(l.store.resolve(obj['sha256']))==obj['sha256']
+    print({'roles':roles,'unique':len(seen),'archive_receipt_sha':obj['sha256']},flush=True)
+
+if __name__=='__main__':
+    parser=argparse.ArgumentParser()
+    parser.add_argument('action',choices=('inventory','summary','close','archive'))
+    args=parser.parse_args()
+    globals()[args.action]()
+

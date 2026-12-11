@@ -1,0 +1,31 @@
+"""Read inherited registered issuer originals and immutable current books only."""
+from common import *
+from paths import result_path,account_cache
+from quant_research.adapters.storage import read_json,write_json,file_hash
+from quant_research.continuity.session import reference
+import argparse,pandas as pd
+from pypdf import PdfReader
+
+def main(item):
+    l=ledger();prior=ROOT/'reports/research-4d4f36dbb67c48f2b42c3bfbf5176a46/receipts/issuer-originals-archive.json';idx=read_json(prior);orig=[]
+    for row in idx['originals']:
+        obj=row['object'];raw=l.store.resolve(obj['sha256']);assert file_hash(raw)==obj['sha256']
+        dest=OUT/'company-action-originals'/(obj['sha256']+'.pdf');dest.parent.mkdir(parents=True,exist_ok=True)
+        if not dest.exists():dest.write_bytes(raw.read_bytes())
+        txt='\n'.join(p.extract_text() or '' for p in PdfReader(dest).pages)
+        out=dest.with_suffix('.txt')
+        if not out.exists():out.write_text(txt,encoding='utf-8')
+        orig.append({'pdf_ref':reference(dest),'text_ref':reference(out),'prior_registered_object':obj})
+    r=read_json(result_path(item));rows={}
+    for role,ref in {**r['accounts'],**r['base_accounts']}.items():
+        t,_=account_cache(item).load_account(ref['account_id'],ref['identity'],required=True);po=t['positions'];z=po[po.position_after.gt(0)&po.market_value.eq(0)];o=t['orders'];ca=t['corporate_actions']
+        entries={}
+        for code in sorted(z.ts_code.unique()):
+            pc=po[po.ts_code.eq(code)];zc=z[z.ts_code.eq(code)]
+            entries[code]={'zero_code_session_rows':len(zc),'zero_distinct_sessions':int(zc.trade_date.nunique()),'first_zero_date':str(zc.trade_date.min()),'last_zero_date':str(zc.trade_date.max()),'quantities':sorted(map(float,zc.position_after.unique())),'net_contribution_cny':float(pc.pnl_contribution_cny.sum()),'native_orders':o[o.ts_code.eq(code)].to_dict('records'),'native_actions':ca[ca.ts_code.eq(code)].to_dict('records') if len(ca) and 'ts_code' in ca else []}
+        if entries:rows[role]={'account_id':ref['account_id'],'zero_code_session_rows':len(z),'distinct_zero_sessions':int(z.trade_date.nunique()),'by_code':entries}
+    notes={'002013.SZ':'Issuer2023-020正文2023-02-07；cash option要求2022-10-26有效反对及连续持有，不能假定本原账户符合；否则换股，真实后继分配及日期缺。2023-03-02原件为终止上市申请受理，非最终决定；零估值不证明合法损失100%。','601028.SH':'Issuer2025-031自愿退市，record2025-04-16，4/17..23主动申报13.20现金选择权；不是自动结算或换股。2025-038公开合计申报/资金非本账户行权记录，本账户实际权利现金映射缺。'}
+    write_json(OUT/'analysis'/item/'company-action-note.json',{'item':item,'source_receipt_ref':reference(prior),'originals':orig,'issuer_facts_body_dates':notes,'affected_native_roles':rows,'scope':'Read-only attribution; account unchanged. No addback,delete,exercise or replay. Quantity-positive zero marks consume native14slots. Other zero codes without source rights mapping remain unknown.'})
+    print(item,'companyaction rights mapping limits', {r:list(z['by_code']) for r,z in rows.items()},flush=True)
+if __name__=='__main__':
+    p=argparse.ArgumentParser();p.add_argument('item');main(p.parse_args().item)

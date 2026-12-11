@@ -1,0 +1,23 @@
+from common import *
+from quant_research.adapters.central import CentralStore
+import shutil,json,subprocess,pandas as pd
+l=MySQLResearchLedger(LANE,workspace=ROOT);s=CentralStore()
+with session.session_scope(l) as timer,timer.stage('replacement_semiconductor_history_and_source_no_targets'):
+ state=l.status()['state'];t=state['trials']['AER-SEMICONDUCTOR-DAILY-INPUT-114'];b=t['outcome']['evidence_refs'][0];manifest=read_json(s.resolve(b['sha256']));out=ART/'semiconductor-originals';out.mkdir(exist_ok=True);proof=[]
+ for name in ['review.json','daily-validation.json','market-input-check.json','reported-vintages.json','daily-reported-sales.parquet']:
+  obj=manifest['files'][name];p=out/name;shutil.copyfile(s.resolve(obj['sha256']),p);assert file_hash(p)==obj['sha256'];proof.append({'member':name,'ref':ref(p),'original_bundle':b})
+ hist=[]
+ for name in ['docs/adaptive-etf-semiconductor-daily-input.md','docs/adaptive-etf-semiconductor-billings-development.md','tools/aer_semiconductor_billings_provider.py','reports/aer-semiconductor-billings-development.json']:
+  p=ROOT/name;dest=ART/'history-originals'/name;dest.parent.mkdir(parents=True,exist_ok=True);sha=file_hash(p);shutil.copyfile(s.resolve(sha),dest);assert file_hash(dest)==sha;hist.append({'original':ref(p),'restored':ref(dest)})
+ p=ART/'history-semiconductor-query.json';z=subprocess.run([sys.executable,'-B','-m','quant_research.cli','storage','search','--lane',LANE,'--query','semiconductor China worldwide share regional billings','--limit','3','--out',str(p)],capture_output=True);(ART/'history-semiconductor-query.stdout.txt').write_bytes(z.stdout);(ART/'history-semiconductor-query.stderr.txt').write_bytes(z.stderr);assert z.returncode==0
+ records=read_json(out/'reported-vintages.json')['records'];print('sample',json.dumps(records[:2],ensure_ascii=False));print('source review',json.dumps(read_json(out/'review.json'),ensure_ascii=False)[:2500])
+ dates=pd.read_parquet(ART/'actual-base-targets.parquet').index;rs=[]
+ for d in pd.to_datetime(dates):
+  cut=(d+pd.Timedelta(hours=23,minutes=59)).tz_localize('Asia/Shanghai').tz_convert('UTC');visible=[r for r in records if pd.Timestamp(r['available_at'])<=cut];current=max(visible,key=lambda r:r['period']) if visible else None;prior=next((r for r in visible if r['period']==str(pd.Period(current['period'],freq='M')-1)),None) if current else None;ok=current is not None and prior is not None
+  if ok:
+   vals=[float(r['values'][f]) for r in (current,prior) for f in ('china','worldwide')];ok=all(__import__('math').isfinite(v) and v>0 for v in vals)
+  rs.append({'formation_date':str(d.date()),'source_ready':ok,'current_period':current['period'] if current else None,'prior_period':prior['period'] if prior else None,'available_at':current['available_at'] if current else None,'report_age_days':(cut-pd.Timestamp(current['available_at'])).total_seconds()/86400 if current else None,'china_share_fraction':vals[0]/vals[1] if ok else None,'prior_china_share_fraction':vals[2]/vals[3] if ok else None})
+ clock=pd.DataFrame(rs);write_json(ART/'semiconductor-source-clock.json',rs);quote=pd.read_parquet(ART/'restored-originals/snapshot-etf-quotes.parquet');ret=pd.read_parquet(ART/'restored-originals/return-library44.parquet');obs=pd.read_parquet(ART/'restored-originals/observed-components44.parquet');carrier={}
+ for c in ('512480.SH','511260.SH'):
+  q=quote.loc[quote.ts_code.eq(c)];carrier[c]={'quote_rows':len(q),'max_100_unit_close_CNY':float(q.raw_close.max()*100),'return_missing':int(ret[c].isna().sum()),'observed_false':int((~obs[c].astype(bool)).sum())}
+ write_json(ART/'semiconductor-source-audit.json',{'source_originals':proof,'history_originals':hist,'query_ref':ref(p),'records':len(records),'source_ready_days':int(clock.source_ready.sum()),'first_ready':clock.loc[clock.source_ready,'formation_date'].iloc[0],'latest_underlying_reporting_period':clock.current_period.iloc[-1],'conditional_publication_events_in609':int(clock.current_period.ne(clock.current_period.shift()).sum()),'max_report_age_days':float(clock.report_age_days.max()),'carriers':carrier,'source_clock_ref':ref(ART/'semiconductor-source-clock.json'),'units':'retained six regional own-current nominal3MMA USD billions; China/worldwide fraction; geography is sales destination reporting category, not final demand, shipment quantities or Chinese listed firm cashflows','available_at':'original max HTML published/modified and PDF created/modified; conditional retained-vintage only','candidate_targets_or_returns_computed':False});print(json.dumps(ref(ART/'semiconductor-source-audit.json'),ensure_ascii=False))

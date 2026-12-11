@@ -1,0 +1,4 @@
+from common import *
+import json
+f=ART/'candidates/AER247-01/evaluation';v=read_json(f/'development-review.json');r=read_json(f/'result.json')
+print(json.dumps({'roles':{k:{'metrics':x['metrics'],'fees_cny':x['fees_cny'],'filled_orders':x['filled_orders'],'mean_cash_weight':x['mean_cash_weight']} for k,x in v['roles'].items()},'gates':{k:{'passed':g['passed'],'target':g['evidence']['interventions'],'effective':g['evidence']['effective_interventions'],'active':g['evidence']['active_days'],'power':g['evidence']['power_planning']} for k,g in r['gates'].items()},'new_rule':{k:s['periods']['new_rule'] for k,s in v['account_summary']['roles'].items() if k.endswith(':normal')}},ensure_ascii=False))

@@ -1,0 +1,8 @@
+"""Prepare completed research handoff after central closeout and NAS readback."""
+from common import *
+from quant_research.adapters.storage import read_json,write_json
+from quant_research.continuity.session import load_session,reference
+from datetime import datetime,timezone
+l=ledger();s,_,_=load_session(l);assert s['status']=='completed';a=read_json(REPORT/'receipts/archive.json');i=read_json(REPORT/'receipts/account-inventory.json');p=read_json(REPORT/'receipts/task-progress-final.json');assert a['ready']and p['ready']and(i['role_paths']==a['roles_native_readback'])
+write_json(REPORT/'completion.json',{'run_id':RUN,'round':75,'batch_round':7,'status':'completed','worktree':str(ROOT),'branch':'codex/fire-ten-20261002-07','N':p['N'],'M':p['M'],'R':p['R'],'ready':p['ready'],'reference_inherited':1872,'reference_replays':0,'formal_replacements':0,'new_certified_base':0,'production_changes':0,'account_inventory_ref':reference(REPORT/'receipts/account-inventory.json'),'archive_ref':reference(REPORT/'receipts/archive.json'),'closeout_ref':s['closeout_ref'],'timing_ref':reference(REPORT/'receipts/final-timing.json'),'comparison_overview_ref':reference(REPORT/'comparison-overview.json'),'deviations_ref':reference(REPORT/'process-deviations.md'),'local_delivery_roots':[str(OUT),str(OUT)+'-readback',str(OUT)+'-final-readback',str(OUT)+'-delivery-stdout'],'observed_at_utc':datetime.now(timezone.utc).isoformat(),'handoff':'Child commits own reports/tools then stops writing; parent independently accepts/merges/preserves worktree. No main merge/worktree relocation by child.'})
+print('FIRE75 completed handoff prepared',flush=True)

@@ -1,0 +1,36 @@
+"""Current kind/role map, causal state and complete native participation/lot audit."""
+from common import *
+import sys,json,math,ast,numpy as np,pandas as pd
+from quant_research.adapters.storage import RunStore
+D=read_json(ART/'frozen-designs.json')['definitions'][int(sys.argv[1])-1];f=ART/'candidates'/D['item_id'];out=f/'evaluation';rp=REPORT/'candidates'/D['item_id'];P=provider();l=MySQLResearchLedger(LANE,workspace=ROOT)
+def dominant(x):
+ if x.empty:return {'positive_dates':0,'switches_between_positive_dates':0,'dominant_days':{}}
+ z=x.sort_values(['trade_date','market_value_cny','ts_code'],ascending=[True,False,True]).drop_duplicates('trade_date').set_index('trade_date').ts_code
+ return {'positive_dates':len(z),'switches_between_positive_dates':int(max(0,z.ne(z.shift()).sum()-1)),'dominant_days':{str(k):int(v) for k,v in z.value_counts().items()}}
+with session.session_scope(l) as timer,timer.stage('native_mechanism_source_lot_audit'):
+ v=read_json(out/'development-review.json');acc=read_json(out/'accounts.json');probe=read_json(f/'target-probe.json');store=RunStore(out/'run');raw={};native={};zeros=[];opening=P.quote_panels(pd.read_parquet(read_json(ART/'source-audit.json')['quote_ref']['path']))['open'];targets={}
+ for role in P.ROLES[D['kind']]:
+  rr=pd.read_parquet(f/('target-receipt-'+role+'.parquet'));ready=rr.loc[rr.risk_ready];t=pd.read_parquet(f/('targets-'+role+'.parquet'));targets[role]=t;selected=ready.selected.fillna('').astype(str).map(lambda z:'|'.join(sorted(z.split('|'))));state={'ready_days':len(ready),'fallback_days':int(rr.base_fallback.sum()),'scheduled_reset_days':int(rr.scheduled_reset.sum()),'selection_update_days':int(rr.selection_updated.fillna(False).sum()),'distinct_unordered_selected_baskets':int(selected.nunique()),'unordered_selection_changes_between_ready_dates':int(max(0,selected.ne(selected.shift()).sum()-1)),'target_positive_days':{c:int(t.loc[probe['signal_start']:,c].gt(1e-12).sum()) for c in P.SOURCE_CODES[D['kind']]}}
+  for c in ('risk_scale','target_gross','raw_gross','base_variance','final_variance','erc_same_date_relative_residual'):
+   if c in ready:state[c]={'min':float(ready[c].min()),'mean':float(ready[c].mean()),'max':float(ready[c].max())}
+  if 'raw_weights' in ready:state['distinct_raw_weight_maps']=int(ready.raw_weights.dropna().nunique())
+  if 'source_available_at' in ready:state['distinct_latest_source_state_signatures']=int(ready.source_available_at.map(str).nunique());state['source_state_count_scope']='distinct latest-source signatures seen on formation days, not independent new publications or effective events'
+  raw[role]=state
+ for key,a in acc.items():
+  role,scenario=key.split(':');tables,_=store.load_account(a['account_id'],a['identity'],required=True);p=tables['holding_ledger'].copy();o=tables['order_ledger'].copy();eq=tables['daily_equity'].copy();p.trade_date=pd.to_datetime(p.trade_date);o.signal_date=pd.to_datetime(o.signal_date);o.trade_date=pd.to_datetime(o.trade_date);eq.trade_date=pd.to_datetime(eq.trade_date);eq=eq.set_index('trade_date');start=pd.Timestamp(v['account_summary']['roles'][key]['periods']['new_rule']['start']);signal=pd.Timestamp(probe['signal_start']);days=eq.index[eq.index>=start];p=p.loc[p.trade_date.ge(start)&p.market_value_cny.gt(1e-8)&p.shares.gt(0)];o=o.loc[o.signal_date.ge(signal)];buys=o.loc[o.filled_shares.gt(0)];sells=o.loc[o.filled_shares.lt(0)];group=P.SOURCE_CODES[D['kind']];codes={}
+  for c in group:
+   cp=p.loc[p.ts_code.eq(c)];cb=buys.loc[buys.ts_code.eq(c)];cs=sells.loc[sells.ts_code.eq(c)];codes[c]={'new_signal_buy_orders':len(cb),'new_signal_sell_orders':len(cs),'positive_holding_days':int(cp.trade_date.nunique())}
+  focus=P.FOCUS.get(D['kind'],group);fp=p.loc[p.ts_code.isin(focus)];baskets=fp.groupby('trade_date').ts_code.apply(lambda z:'|'.join(sorted(set(z))));focusbuys=int(buys.ts_code.isin(focus).sum());positive=int(fp.trade_date.nunique());dynamic=D['kind'] in P.FOCUS and (role=='information' or D['kind']==P.KINDS[4] and role=='matched')
+  native[key]={'sources':codes,'filled_orders':int(o.filled_shares.ne(0).sum()),'native_order_reason_counts':{str(k):int(z) for k,z in o.reason.value_counts().items()},'mechanism_dominant':dominant(fp),'mechanism_basket':{'distinct_positive_unordered_baskets':int(baskets.nunique()),'switches_between_positive_dates':int(max(0,baskets.ne(baskets.shift()).sum()-1)),'positive_dates':len(baskets)},'dynamic_group_check':{'applicable':dynamic,'new_signal_buys':focusbuys,'positive_holding_dates':positive,'implemented':bool(focusbuys>0 and positive>0) if dynamic else None,'rotation_not_required_to_fake_events':True},'period_start':str(start.date())}
+  if role=='deployed':continue
+  lag=2 if scenario=='delay' else 1;t=targets[role]
+  for c in group:
+   oo=o.loc[o.ts_code.eq(c)];assert max((abs(float(z.execution_price)-float(opening.at[z.trade_date,c])) for z in oo.itertuples()),default=0.)<1e-9
+   absent=days[~days.isin(p.loc[p.ts_code.eq(c),'trade_date'].unique())];detail=[]
+   for day in absent:
+    sig=t.index[t.index.get_loc(day)-lag];w=float(t.at[sig,c]);price=float(opening.at[day,c]);nav=float(eq.at[day,'open_nav_cny']);desired=math.floor(nav*w/price/100)*100 if w>1e-12 and math.isfinite(price) and price>0 else 0;od=o.loc[o.trade_date.eq(day)&o.ts_code.eq(c)];buy=od.loc[od.side.eq('buy')];reason='no_positive_signal_target' if w<=1e-12 else 'positive_target_floor_to_zero_lot' if desired==0 else 'native_blocked_buy:'+','.join(sorted(set(map(str,buy.reason)))) if len(buy) and buy.filled_shares.eq(0).all() else 'unresolved_no_native_buy';detail.append({'date':str(day.date()),'signal':str(sig.date()),'weight':w,'open_nav_cny':nav,'raw_open':price,'desired_shares':desired,'reason':reason})
+   zeros.append({'role':role,'scenario':scenario,'instrument':c,'sessions':len(days),'positive_holding_days':len(days)-len(absent),'zero_holding_days':len(absent),'positive_target_zero_holding_days':sum(z['weight']>1e-12 for z in detail),'reason_days':pd.Series([z['reason'] for z in detail],dtype=str).value_counts().to_dict(),'details':detail})
+ write_json(f/'native-zero-holding-original.json',{'rows':zeros,'accounts_ref':ref(out/'accounts.json'),'quote_ref':read_json(ART/'source-audit.json')['quote_ref'],'exact_existing_floor':'floor(actual_open_nav*signal_target/raw_open/100)*100'})
+ write_json(rp/'zero-holding-summary.json',{'rows':[{k:v for k,v in z.items() if k!='details'} for z in zeros],'original_ref':ref(f/'native-zero-holding-original.json')})
+ write_json(rp/'mechanism-audit.json',{'raw_formation':{'role_states':raw,'target_activity':probe['target_activity']},'native_scenarios':native,'zero_holding_summary_ref':ref(rp/'zero-holding-summary.json'),'note':'Raw state/formation counts, source publication states, event_blocks_v2, signed trades, unorderedbasket and dominance changes are separate; current engine last3actualfilldates cooldown and exact lots unchanged.'})
+ print(json.dumps({'item':D['item_id'],'states':raw,'dynamic':{k:z['dynamic_group_check'] for k,z in native.items() if z['dynamic_group_check']['applicable']},'ten_zeros':[{k:v for k,v in z.items() if k!='details'} for z in zeros if z['instrument']==P.TEN and z['role']=='information']},ensure_ascii=False))

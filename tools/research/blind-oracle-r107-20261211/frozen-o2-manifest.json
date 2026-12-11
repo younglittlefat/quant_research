@@ -1,0 +1,49 @@
+{
+  "schema": "r107-c-frozen-o2-source-v1",
+  "purpose": "Self-contained byte-frozen inputs for R107-C target reconstruction",
+  "files": {
+    "account-stage/v1/corr-060/strategy.json": {
+      "bytes": 62438,
+      "sha256": "6a36a419161e365863d5fc13a333a903b8d03f485047547f430021966d5a3fdf"
+    },
+    "account-stage/v1/corr-080/strategy.json": {
+      "bytes": 62678,
+      "sha256": "e8693e9a3f1ece80d84f986520ed19f303c556cd99665abee7a8e63d72fff468"
+    },
+    "account-stage/v1/corr-090/strategy.json": {
+      "bytes": 62710,
+      "sha256": "6f5e5c089d80b916531f4332b9a69081740a1791e14bfa68ffe38f6c562b19cf"
+    },
+    "handoff/close-only-targets-ref.json": {
+      "bytes": 3219,
+      "sha256": "90b5ff4cb98bce2373f76e1d54945143a9452e3c3abda04d6573db25d29bc4fd"
+    },
+    "handoff/locked-candidate-handoff-amendment.json": {
+      "bytes": 1526,
+      "sha256": "fa7bb027053f381698d832a122eb77f319b8a558dccf66e0a341c88eb32af96c"
+    },
+    "handoff/locked-candidate-handoff.json": {
+      "bytes": 13519,
+      "sha256": "d08428d5b740356102c1b62acaffea6f60f36cb7942b22473376f671cf3f2e78"
+    },
+    "ops/blind_oracle/r107_allocation_targets.py": {
+      "bytes": 6056,
+      "sha256": "b3c5511438716763037faa6943ca56468b28e785aacd54ef45430144cdfe5eb7"
+    },
+    "src/quant_research_blind_oracle/adapters/market.py": {
+      "bytes": 19053,
+      "sha256": "99b9316b79631524f7c4939d7fb6d31e564173f498086a50f2bd50d474259589"
+    },
+    "src/quant_research_blind_oracle/schema.py": {
+      "bytes": 8841,
+      "sha256": "8642fa562a67d4fec50984d68463401d2f372b79758d5dade5a901bd1e8c7b2f"
+    },
+    "src/quant_research_signals/live/blind_etf_shadow.py": {
+      "bytes": 7768,
+      "sha256": "f1b0ff6424b794018a88df1ec05b7107b2ad3ae565d451e191da3c1eaa7341cd"
+    }
+  },
+  "locked_candidates": ["corr-090", "corr-080", "corr-060"],
+  "source_window": ["2018-01-02", "2026-12-07"],
+  "account_window": ["2020-01-02", "2026-12-07"]
+}

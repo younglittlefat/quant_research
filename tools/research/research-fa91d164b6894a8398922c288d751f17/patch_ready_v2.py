@@ -1,0 +1,3 @@
+from pathlib import Path
+p=Path('tools/research/research-fa91d164b6894a8398922c288d751f17/provider.py');s=p.read_text(encoding='utf-8');s=s.replace("SOURCE_CODES={KINDS[0]:(BROAD,RED,TEN)","SOURCE_CODES={KINDS[0]:(*DOM,TEN)");p.write_text(s,encoding='utf8',newline='\n')
+p=Path('tools/research/research-fa91d164b6894a8398922c288d751f17/direction_v2.py');s=p.read_text(encoding='utf-8-sig');needle=" D.update(status='parent_direction_approved_before_targets'";s=s.replace(needle," ds[0]['formula']+=' 本项共同SOURCE_CODES=全部DOM加TEN，历史构成可能投到当日Base零权重腿，故逐腿observed63及形成eligible必需；相比25101原mask额外条件收益前预定。完整父target/ready另重放，只有逐元素全相等才称完整精确父，否则称同原压缩公式在本项共同ready下控制。'\n"+needle);p.write_text(s,encoding='utf8',newline='\n')

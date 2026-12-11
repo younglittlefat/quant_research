@@ -1,0 +1,47 @@
+--- public/original
++++ private/multi_control_evaluation.py
+@@ -66,7 +66,7 @@
+     bad = {}
+     for variant in scenarios:
+         a = tables['information:'+variant]['daily_equity'].set_index('trade_date')
+-        for other in ['deployed', control]:
++        for other in sorted({k.rsplit(':',1)[0] for k in tables}-{'information'}):
+             b = tables[other+':'+variant]['daily_equity'].set_index('trade_date')
+             excess = a.daily_return-b.daily_return
+             rolling = excess.rolling(20).sum().dropna()
+@@ -85,7 +85,7 @@
+         summaries = {key:summarize_account(table, identities[key], signal_start=start) for key,table in tables.items()}
+         result['account_summary'] = {'version':2, 'roles':summaries,
+             'differences':{other+':'+variant:compare_summaries(summaries['information:'+variant], summaries[other+':'+variant])
+-                for other in ['deployed', control] for variant in scenarios}}
++                for other in sorted({k.rsplit(':',1)[0] for k in tables}-{'information'}) for variant in scenarios}}
+     return result
+ 
+ 
+@@ -110,7 +110,7 @@
+     require(mandate == request['mandate'], 'development mandate differs from frozen trial')
+     expected = {'deployed': mandate['benchmarks'].get('deployed'), 'information': frozen['candidate'],
+                 **frozen.get('controls', {})}
+-    require(control not in ('deployed', 'information') and set(expected) == {'deployed', 'information', control},
++    require(control not in ('deployed', 'information') and {'deployed','information',control}.issubset(expected),
+             'AER development requires the frozen deployed Base, candidate and one necessary control')
+     require(providers == expected, 'development providers differ from frozen Base, candidate or control')
+     return request
+@@ -266,7 +266,7 @@
+         comparison = {}
+         if descriptive and tables:
+             comparison = {other+':'+variant: paired_metrics(tables['information:'+variant]['daily_equity'],
+-                tables[other+':'+variant]['daily_equity']) for other in ['deployed', control] for variant in scenarios}
++                tables[other+':'+variant]['daily_equity']) for other in [r for r in providers if r!='information'] for variant in scenarios}
+             for key, table in tables.items():
+                 daily = table['daily_equity']
+                 review['roles'][key].update(metrics=development[key],
+@@ -299,7 +299,7 @@
+         if descriptive:
+             result.update(comparison_protocol='descriptive_comparison_v1', trial_id=plan['trial_id'],
+                 plan_hash=request['trial']['plan_hash'], plan_ref=ref(out/'registered-plan.json'),
+-                candidate_role='information', base_role='deployed', control_roles=[control],
++                candidate_role='information', base_role='deployed', control_roles=[r for r in providers if r not in ('deployed','information')],
+                 required_account_roles=[role+':'+variant for role in providers for variant in scenarios],
+                 account_root=str((out/'run').resolve()), account_refs=refs,
+                 comparison_ref=ref(out/'comparisons.json'), economic_review_ref=ref(out/'development-review.json'),

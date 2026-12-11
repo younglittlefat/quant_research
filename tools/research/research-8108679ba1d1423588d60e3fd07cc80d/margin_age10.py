@@ -1,0 +1,7 @@
+from common import *
+import json,pandas as pd,numpy as np
+from quant_research.core.admission import DecisionClock
+CLOCK=DecisionClock();z=pd.read_parquet(ART/'restored-originals/margin.parquet');z.trade_date=pd.to_datetime(z.trade_date);z.available_at=CLOCK.publications(z.available_at);idx=pd.DatetimeIndex(pd.read_parquet(ART/'restored-originals/return-library44.parquet').trade_date);rows=[]
+for d in idx:
+ cut=CLOCK.at(pd.DatetimeIndex([d]))[0];x=z.loc[z.available_at.le(cut)&z.trade_date.le(d)].sort_values(['trade_date','available_at']).drop_duplicates('trade_date',keep='last').tail(83);ok=len(x)==83 and np.isfinite(x[['rzye','rzmre','rzche']]).all().all() and x.rzye.gt(0).all() and x[['rzmre','rzche']].ge(0).all().all() and 0<=(d-x.trade_date.iloc[-1]).days<=10 and 0<=(cut-x.available_at.iloc[-1]).total_seconds()<=10*86400;rows.append({'date':str(d.date()),'source_ready83_age10':bool(ok),'last_underlying':str(x.trade_date.iloc[-1].date()) if len(x) else None,'available':str(x.available_at.iloc[-1]) if len(x) else None})
+write_json(ART/'margin-clock-age10.json',{'rows':rows,'valid_days':sum(r['source_ready83_age10'] for r in rows),'original_contract_age':10,'v1_additional_age7_ref':ref(ART/'draft-source-audit.json'),'candidate_targets_or_returns_computed':False});print(json.dumps({'valid':sum(r['source_ready83_age10'] for r in rows),'ref':ref(ART/'margin-clock-age10.json')}))

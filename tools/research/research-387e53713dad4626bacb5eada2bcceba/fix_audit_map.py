@@ -1,0 +1,15 @@
+from common import *
+import py_compile,re,shutil
+p=CODE/'mechanism_audit.py';shutil.copyfile(p,ART/'mechanism-audit-pre-freeze-v1.py');s=p.read_text(encoding='utf8')
+s=s.replace("group=P.SOURCE_CODES[D['kind']];codes={}","group=P.SOURCE_CODES[D['kind']];codes={}\n  if D['kind']==P.KINDS[0]:\n   meta=P.metadata_panel(Path(read_json(ART/'contract.json')['benchmarks']['deployed']['config']['decisions_ref']['path']));group=tuple(sorted(set(meta.loc[signal:,'broad'].dropna())|set(meta.loc[signal:,'reference'].dropna())|{P.BROAD,P.TEN}))")
+s=s.replace("focus=P.FOCUS.get(D['kind'],group)","focus=group if D['kind']==P.KINDS[0] else P.FOCUS.get(D['kind'],group)")
+anchor="dynamic=role in ({P.KINDS[0]:('information','matched','midpoint'),P.KINDS[1]:('information','matched'),P.KINDS[2]:('information','reverse'),P.KINDS[3]:('information','matched'),P.KINDS[4]:('information','matched','trend')}[D['kind']])"
+extra="""\n  if D['kind']==P.KINDS[0] and role in ('information','matched','midpoint'):
+   unequal=(targets['information']-targets['matched']).abs().max(axis=1)>1e-12;mr=meta.reindex(tt.index);active=mr.broad.ne(mr.reference)&unequal&tt.index.isin(ready_dates[role]);active_dates=tt.index[active];allowed={d:{mr.at[d,'broad'],mr.at[d,'reference']} for d in active_dates};mb=buys.loc[buys.signal_date.isin(active_dates)];focusbuys=sum(z.ts_code in allowed[z.signal_date] for z in mb.itertuples());hold_allowed={tt.index[tt.index.get_loc(d)+lag]:cs for d,cs in allowed.items() if tt.index.get_loc(d)+lag<len(tt)};ready_fp=p.loc[[z.trade_date in hold_allowed and z.ts_code in hold_allowed.get(z.trade_date,set()) for z in p.itertuples()]];positive=int(ready_fp.trade_date.nunique());ready_baskets=ready_fp.groupby('trade_date').ts_code.apply(lambda z:'|'.join(sorted(set(z))));native_budget={'active_formation_days':len(active_dates),'B_ne_R_days':int(mr.broad.ne(mr.reference).sum()),'information_threshold_max_target_gap':float((targets['information']-targets['matched']).abs().to_numpy().max()),'actual_metadata_carriers':list(group),'scope':'B!=R and actual information-vs-threshold target difference; only that formation actual pair buys/lagged holdings; B==R excluded'}
+  else:native_budget={}
+"""
+s=s.replace(anchor,anchor+extra).replace("native[key]={'sources':codes","native[key]={'budget_mapping':native_budget,'sources':codes")
+p.write_text(s,encoding='utf8',newline='\n');p=CODE/'analyze.py';s=p.read_text(encoding='utf-8-sig');s=s.replace("participation='；'.join", "\n if D['kind'] in (P.KINDS[2],P.KINDS[4]):assert state['unordered_selection_changes_between_ready_dates']>0,'rotation did not occur'\n participation='；'.join");p.write_text(s,encoding='utf8',newline='\n')
+for p in [CODE/'analyze.py',CODE/'mechanism_audit.py',CODE/'freeze.py']:
+ assert not re.search(r'[\x00-\x08\x0b\x0c\x0e-\x1f]',p.read_text(encoding='utf-8-sig'));py_compile.compile(str(p),cfile=str(ART/(p.stem+'.final-preaccount.pyc')),doraise=True)
+print('01 true metadata pair/active budget audit and 03/05 actual rotation checks compiled before freeze/account')

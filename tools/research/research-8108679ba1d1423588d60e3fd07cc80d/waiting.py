@@ -1,0 +1,4 @@
+from common import *
+import json
+l=MySQLResearchLedger(LANE,workspace=ROOT)
+a=session.stage_session(l,span_id=read_json(ART/'reading-span.json')['span_id']);s=session.stage_session(l,phase='waiting_parent_direction_with_independent_history_source_preparation');write_json(ART/'waiting-span.json',s);write_json(REPORT/'receipts/draft-direction-submission.json',{'draft_ref':ref(REPORT/'plan-draft-v1.md'),'definitions_ref':ref(ART/'draft-definitions-v1.json'),'source_ref':ref(ART/'draft-source-audit.json'),'history_ref':ref(ART/'history-readback.json'),'candidate_targets_or_returns_computed':False,'reading_closed':a,'waiting_started':s});print(json.dumps(s))

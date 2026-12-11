@@ -1,0 +1,16 @@
+from pathlib import Path
+import json,sys
+from quant_research.adapters.storage import Snapshot,read_json,write_json
+from quant_research.continuity.central_ledger import MySQLResearchLedger
+from quant_research.continuity import session
+ROOT=Path.cwd();RUN='research-3ca2a28961a14363ab020bab0fbc892d';ART=ROOT/'artifacts/research-sessions'/RUN;folder=ART/'candidates/AER226-06-R1';out=folder/'evaluation'
+sys.path.insert(0,str(ROOT/'tools'))
+from aer_development_evaluation import evaluate
+l=MySQLResearchLedger('adaptive_etf_rotation',workspace=ROOT);l.preflight();s=l.status()['state'];plan=read_json(folder/'registered-plan.json');tid=plan['trial_id']
+assert s['trials'][tid]['status']=='planned'
+with session.session_scope(l) as timer,timer.stage('development_evaluation'),Snapshot.reuse_scope():
+ result,bundle,development,review=evaluate(l,ROOT,out,l.mandate(s),read_json(folder/'providers-final.json'),s['trials'][tid],'matched')
+ receipt={'trial_id':tid,'result_ref':session.reference(out/'result.json'),'bundle':bundle,'metrics_ref':session.reference(out/'development-metrics.json'),'review_ref':session.reference(out/'development-review.json')}
+ write_json(folder/'evaluation-receipt.json',receipt)
+ session.record_delivery(l,item_id='AER226-06-R1',trial_id=tid,classification='variant',status='completed',result_ref=session.reference(out/'result.json'))
+ print(json.dumps({'trial_id':tid,'accounts':result['development_accounts'],'status':result['status'],'bundle':bundle},ensure_ascii=False))

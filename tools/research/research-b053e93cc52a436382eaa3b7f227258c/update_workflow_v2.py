@@ -1,0 +1,6 @@
+from pathlib import Path
+p=Path('D:/git/quant-research-worktrees/round11-trend59/tools/research/research-b053e93cc52a436382eaa3b7f227258c/workflow.py')
+s=p.read_text(encoding='utf-8')
+s=s.replace(" history_application=HISTORY\n\n\n bridge=", " history_application=HISTORY\n if model in ('return_skew','relative_strength','serial_persistence'):\n  histories += [reference(report/'candidates/relief_direction/summary-v2-correction.md'),reference(report/'candidates/range_consensus/summary-v2-correction.md')]\n  history_application += ' R59 relief+positive return improved return,volatility,drawdown versus R58 relief but reduced average invested weight; fixed range daily-consensus lost1.803pp annual versus direct R58 parent, negative control failed. Both new-rule account summaries corrected to v2 on same accounts; neither is qualification or new OOS. Independent paths remain separately falsifiable.'\n\n bridge=")
+s=s.replace("'data_refs':[m['data_admission_ref'],reference(out/'source-before-design.json'),reference(report/'plan.md'),provider['entrypoint']]", "'data_refs':[m['data_admission_ref'],reference(out/'source-before-design.json'),reference(report/'plan.md'),provider['entrypoint'],reference(root/'tools/trend_review.py')]")
+p.write_text(s,encoding='utf-8')

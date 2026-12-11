@@ -1,0 +1,13 @@
+from common import *
+import shutil
+s=(CODE/'enhance_analysis.py').read_text(encoding='utf8');needle="a['decision']+=' 具体历史判断：'+judgments[d['kind']]";s=s.replace(needle,"""gaps=[v['roles']['information:'+z]['metrics']['annual_return']-v['roles']['matched:'+z]['metrics']['annual_return'] for z in ('normal','cost','delay')]
+actual='三景相对matched增量均正，增强本精确信号相对该简单竞争规则的局部线索' if all(x>0 for x in gaps) else '三景相对matched增量均负，削弱本精确信号的局部价值' if all(x<0 for x in gaps) else '三景相对matched增量变号或为零，保持本实现对压力不稳定的判断'
+a['decision']=a['decision'].replace('负结果削弱本实现、方向变号维持不稳定',actual)
+a['decision']+=' 具体历史判断：'+judgments[d['kind']]
+if d['kind'] in (P.KINDS[0],P.KINDS[3]):
+ checks=read_json(rp/'mechanism-audit.json')['predeclared_candidate_group_checks'];a['controls_and_qualification']+=' 单一可选资产组以raw状态和实际持仓有无转换作实施判断；主导资产标签切换0不表示inactive。'+ ';'.join(z+':raw'+str(x['raw_selection_switches'])+'/实际有无'+str(x['actual_group_presence_switches'])+'/买'+str(x['new_buy_orders'])+'/实持'+str(x['positive_holding_dates']) for z,x in checks.items())
+a['cost_and_exposure']+=' TEN只指本kind共享源/风险回退的原账户角色，包含Base预热及中途回退，不能叫全cohort纯债或搬用其他候选TEN。'""")
+(CODE/'enhance_analysis_v2.py').write_text(s,encoding='utf8',newline='\n');s=(CODE/'review_detailed.py').read_text(encoding='utf8').replace("RUN/'enhance_analysis.py'","RUN/'enhance_analysis_v2.py'");(CODE/'review_detailed_v2.py').write_text(s,encoding='utf8',newline='\n')
+s=(CODE/'review_chain.py').read_text(encoding='utf8').replace("'enhance_analysis.py'","'enhance_analysis_v2.py'").replace("'review_detailed.py'","'review_detailed_v2.py'");(CODE/'review_chain_v2.py').write_text(s,encoding='utf8',newline='\n')
+p=CODE/'finalize.py';saved=ART/'qa-source-v1/finalize-before-first-addendum.py';shutil.copyfile(p,saved);write_json(REPORT/'receipts/report-helper-version-preservation.json',{'original_qa_helper_ref':ref(saved),'original_source_identity_path':str(p),'reason':'first parent correction retained in separate addendum; summary must reference actual latest judgment; support must include current QA/probe compilation directories','account_replays':0})
+s=p.read_text(encoding='utf8').replace("read_json(rp/'current-judgment.json')","read_json(rp/('current-judgment-addendum.json' if (rp/'current-judgment-addendum.json').exists() else 'current-judgment.json'))").replace("read_json(rp/'analysis-detailed.json')['decision']","read_json(rp/('analysis-addendum.json' if (rp/'analysis-addendum.json').exists() else 'analysis-detailed.json'))['decision']").replace("sub.name.startswith('qa-')","sub.name.startswith('qa-') or sub.name.startswith('report-qa-') or sub.name.startswith('probe-mode-')");p.write_text(s,encoding='utf8',newline='\n');print('versioned report correction; frozen economics unchanged')

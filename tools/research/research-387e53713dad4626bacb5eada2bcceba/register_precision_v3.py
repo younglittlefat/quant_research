@@ -1,0 +1,7 @@
+from common import *
+import json
+l=MySQLResearchLedger(LANE,workspace=ROOT);rp=REPORT/'candidates/AER250-01';f=ART/'candidates/AER250-01';d=read_json(ART/'frozen-designs.json')['definitions'][0]
+with session.session_scope(l) as timer,timer.stage('precision_window_addendum_registration'):
+ a=read_json(rp/'analysis-precision-v2.json');a['controls_and_qualification']+=' 元数据carrier显示原误读至2026，独立v3限定本609目标窗口signal:end的8实际载体，82预算生效形成及逐pair新买/映射持有主计数保持，原audit/precision-v2字节留存。';write_json(rp/'analysis-precision-v3.json',a);er=session.economic_review(l,trial_id=d['trial_id'],report_ref=ref(rp/'metadata-window-addendum-v3.md'),analysis=a,evidence_refs=[ref(rp/'precision-addendum-v2.md'),ref(rp/'precision-evidence-v2.json'),ref(rp/'mechanism-audit-v3.json'),ref(rp/'review.md'),ref(f/'evaluation/result.json')],output=rp/'economic-review-precision-v3.json');session.record_delivery(l,item_id='AER250-01-review-precision-v3',trial_id=d['trial_id'],classification='variant',status='completed',result_ref=ref(f/'evaluation/result.json'),economic_review_ref=er)
+ x=read_json(REPORT/'receipts/final-target-capital-constraint.json');x['old_failed_lot_ref']=ref(ART/'candidates/AER250-02/lot-check-original-failure.json');x['supersedes_ref']=ref(REPORT/'receipts/final-target-capital-constraint.json');write_json(REPORT/'receipts/final-target-capital-constraint-v2.json',x)
+ print(json.dumps({'v3_audit':ref(rp/'mechanism-audit-v3.json'),'v3_review':er}))

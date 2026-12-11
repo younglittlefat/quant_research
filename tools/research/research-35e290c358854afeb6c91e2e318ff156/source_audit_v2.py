@@ -1,0 +1,18 @@
+from common import *
+import json,numpy as np,pandas as pd
+from quant_research.adapters.storage import Snapshot
+from quant_research.core.admission import DecisionClock
+l=MySQLResearchLedger(LANE,workspace=ROOT)
+with session.session_scope(l) as timer,timer.stage('exact_source_index_and_new_factor_window_audit_v2'):
+ v1=read_json(ART/'new-source-field-audit.json');r=pd.read_parquet(ART/'restored-originals/return-library44.parquet').set_index('trade_date');o=pd.read_parquet(ART/'restored-originals/observed-components44.parquet').set_index('trade_date');r.index=pd.to_datetime(r.index);o.index=pd.to_datetime(o.index);idx=r.loc['2021-07-01':'2023-12-29'].index;assert len(idx)==609 and len(r.columns)==44
+ q=pd.read_parquet(ART/'restored-originals/snapshot-etf-quotes.parquet');q.trade_date=pd.to_datetime(q.trade_date);v2={**v1,'previous_audit_ref':ref(ART/'new-source-field-audit.json'),'intersection':len(set(q.ts_code)&set(r.columns)),'previous_intersection10_scope':'42quotes intersection with sparseBaseprefix columns; not44contract','risk_columns':list(r.columns),'source_index_correction':'Both original parquet use trade_date column; v1 RangeIndex conversion produced1970 and false missing/observed. Original preserved, no candidate targets/returns affected.'}
+ for c in set(v2['assets'])|{'159981.SZ'}:
+  cq=q.loc[q.ts_code.eq(c)&q.trade_date.isin(idx)];v2['assets'].setdefault(c,{})
+  v2['assets'][c].update(quote_rows=len(cq),observed_days=int(o[c].reindex(idx).fillna(False).sum()),missing_returns=int(r[c].reindex(idx).isna().sum()),bad_quote_fields={f:int((~np.isfinite(cq[f])|cq[f].le(0)).sum()) for f in ('raw_open','raw_close','raw_pre_close')},lot_min=float(cq.raw_open.min()*100),lot_max=float(cq.raw_open.max()*100),actions_cash_count=int(cq.cash_per_old_share.gt(0).sum()),cash_total_per_old_share=float(cq.cash_per_old_share.sum()),split_unique=cq.split_ratio.unique().tolist())
+ snap=Snapshot(read_json(ART/'contract.json')['benchmarks']['deployed']['config']['snapshot_root']);t=snap.table('treasury').copy();t.trade_date=pd.to_datetime(t.trade_date);clock=DecisionClock();t.available_at=clock.publications(t.available_at);rows=[];last=None;factor=[]
+ for d in idx:
+  z=t.loc[t.trade_date.le(d)&t.available_at.le(clock.at(pd.DatetimeIndex([d]))[0])].sort_values(['trade_date','available_at']).drop_duplicates('trade_date',keep='last')
+  row=z.iloc[-1] if len(z) else None;valid=row is not None and np.isfinite([row.y10_real,row.breakeven_10y]).all() and 0<=(d-row.trade_date).days<=10 and 0<=(clock.at(pd.DatetimeIndex([d]))[0]-row.available_at).total_seconds()<=10*86400
+  rows.append({'date':str(d.date()),'valid':bool(valid),'underlying':str(row.trade_date.date()) if row is not None else None,'known':str(row.available_at) if row is not None else None})
+  factor.append([row.y10_real,row.breakeven_10y] if valid else [np.nan,np.nan])
+ f=pd.DataFrame(factor,index=idx,columns=['real10_pp','be10_pp']);delta=f.diff();v2['treasury_factor_window']={'ref':ref(snap.root/snap.manifest['entries']['treasury']['file']),'valid_cutoff_days':sum(x['valid'] for x in rows),'distinct_underlying_days':len({x['underlying'] for x in rows if x['valid']}),'nonzero_change_sessions':int(delta.abs().sum(axis=1).gt(0).sum()),'units':'US10y real yield and breakeven percent point, differenced pp; not Chinese sovereign yields; newly known factorchanges, not sameinstant US shock','current_revision_not_first_release':True};write_json(ART/'treasury-factor-clock-audit.json',rows);write_json(ART/'new-source-field-audit-v2.json',v2);print(json.dumps({'ref':ref(ART/'new-source-field-audit-v2.json'),'assets':v2['assets'],'factor':v2['treasury_factor_window'],'quote_codes':v2['quote_codes'],'intersection':v2['intersection']},ensure_ascii=False))

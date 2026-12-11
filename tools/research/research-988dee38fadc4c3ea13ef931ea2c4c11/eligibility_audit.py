@@ -1,0 +1,10 @@
+from pathlib import Path
+import json
+import numpy as np,pandas as pd
+from quant_research.adapters.storage import read_json,write_json
+from quant_research.continuity import session
+ROOT=Path.cwd().resolve();RUN='research-988dee38fadc4c3ea13ef931ea2c4c11';A=ROOT/'artifacts/research-sessions'/RUN;O=A/'restored-originals';m=read_json(A/'contract.json');q=pd.read_parquet(O/'snapshot-etf-quotes.parquet');r=pd.read_parquet(O/'return-library44.parquet').set_index('trade_date');o=pd.read_parquet(O/'observed-components44.parquet').set_index('trade_date');r.index=pd.to_datetime(r.index);o.index=pd.to_datetime(o.index);basic=pd.read_parquet(O/'etf-basic.parquet');rows={}
+for c in ['159980.SZ','159981.SZ','159985.SZ','159919.SZ','510500.SH','510880.SH']:
+ v=q[q.ts_code==c].sort_values('trade_date');mask=v.eligible.astype(bool);dates=v.loc[~mask,'trade_date'].astype(str).tolist();obs=o.loc['2021-07-01':'2023-12-29',c].fillna(False);ready=obs.rolling(63,min_periods=63).sum().eq(63)
+ rows[c]={'identity':basic[basic.ts_code==c][['cname','index_name']].to_dict('records'),'rows':len(v),'eligible_count':int(mask.sum()),'ineligible_dates':dates,'observed_false_dates':[str(x.date()) for x in obs.index[~obs]],'observed_count':int(obs.sum()),'return_missing':int(r.loc['2021-07-01':'2023-12-29',c].isna().sum()),'prefix63_source_ready_dates':int(ready.sum()),'source_ready_first':str(ready.index[ready][0].date()) if ready.any() else None,'one_lot_cny':[float(100*v.raw_open.min()),float(100*v.raw_open.max())],'contract_execution_admitted':c in m['benchmarks']['deployed']['config']['execution_codes'],'raw_quote_finite':bool(np.isfinite(v[['raw_open','raw_close','raw_high','raw_low','raw_amount']].to_numpy()).all())}
+write_json(A/'partial-source-audit.json',{'rows':rows,'q_ref':session.reference(O/'snapshot-etf-quotes.parquet'),'r_ref':session.reference(O/'return-library44.parquet'),'o_ref':session.reference(O/'observed-components44.parquet'),'candidate_targets_or_returns_computed':False,'family': 'ETF price/return only; not commodity carry/index exposure or macro sources'}); print(json.dumps(rows,ensure_ascii=False))

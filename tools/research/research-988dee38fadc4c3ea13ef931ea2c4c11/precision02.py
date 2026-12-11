@@ -1,0 +1,7 @@
+from common import *
+import json
+l=MySQLResearchLedger(LANE,workspace=ROOT);f=ART/'candidates/AER246-02';report=REPORT/'candidates/AER246-02';probe=read_json(f/'target-probe.json');a=probe['target_activity']['matched'];assert a['target_active_days']==a['interventions']==5
+note='# 02目标差异日及债输入精度说明\n\n原正式review/economic-review保留。对精确父只有5个target_active_days及5个event_blocks_v2目标事件，36次内部接受和36次实际主导切换并非36个新增有效事件；收益差来自少量延期配比日及其后费用/NAV传导，功效高不能支持广泛外推。526个活动收益日是完整账户的收益差日，费用/NAV延续会产生差异，不等于526个新增信号日。\n\nraw_formation.bond_core只描述继承Base当日输入。02在source-ready期将全部名义G分至MID/RED，未保留TEN核心；实际新规则段TEN −23.021元属同一起账的Base暖机遗留，其候选/父贡献差0，不称新债袖避险。\n\n原review SHA '+file_hash(report/'review.md')+'；target-probe SHA '+file_hash(f/'target-probe.json')+'；机制审计 SHA '+file_hash(report/'mechanism-audit.json')+'。没有重算账户、没有修订冻结provider或原门。\n';(report/'precision-note.md').write_text(note,encoding='utf-8',newline='\n')
+with session.session_scope(l) as timer,timer.stage('economic_precision'):
+ old=l.status()['state']['trials']['AER246-STYLE_ERROR_COST-DEVELOPMENT']['reflection'];old={**old,'trial_id':'AER246-STYLE_ERROR_COST-DEVELOPMENT','memory_application':old['memory_application']+' 追加精度：仅5目标差异日/5事件；526收益差日含费用与NAV延续；36接受非新增独立事件。TEN仅Base输入及暖机遗留。','learning_refs':[*old['learning_refs'],ref(report/'precision-note.md')]};l.reflect(old)
+print(json.dumps({'precision_ref':ref(report/'precision-note.md'),'no_account_recalculation':True}))

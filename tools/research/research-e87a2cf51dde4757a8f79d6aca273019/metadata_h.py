@@ -1,0 +1,9 @@
+from common import *
+import json,sys
+index=int(sys.argv[1]);defs=read_json(ART/'frozen-designs.json')
+for d in defs['definitions']:
+ old=d['hypothesis'];d['hypothesis']='经济假设：'+d['formula'].split('经济假设：',1)[1].split('。',1)[0]+'。';d['hypothesis_metadata_original']=old
+if not (ART/'metadata-designs-v2.json').exists():write_json(ART/'metadata-designs-v2.json',defs)
+d=defs['definitions'][index-1];f=ART/'candidates'/d['item_id'];rp=REPORT/'candidates'/d['item_id'];plan=read_json(f/'plan-input.json');direction=read_json(f/'direction-final.json');original=ref(f/'plan-input.json');h=d['hypothesis'];plan['expected']=h;plan['diagnostic_question']=h;plan['experiment']['hypothesis']=h;plan['feasibility']['question']=h;direction['mechanism']=h;direction['feasibility']['question']=h
+text='# 正式登记假设字段关联补充\n\n原frozen-designs/probe-plan/盲目标后、正式trial/账户前校正文书字段。原h误仅提取候选标题，原件保留；此补充补为明确经济假设，provider、公式、阈值、对照与已生成目标没有改变，不重算目标。\n\n'+h+'\n\n原计划SHA '+original['sha256']+'\n';(rp/'hypothesis-addendum.md').write_text(text,encoding='utf8',newline='\n');plan['data_refs'] += [original,ref(rp/'hypothesis-addendum.md'),ref(Path(__file__))]
+write_json(f/'plan-final-registration.json',plan);write_json(f/'direction-final-registration.json',direction);write_json(rp/'metadata-correction.json',{'original_plan_ref':original,'original_frozen_definitions_ref':ref(ART/'frozen-designs.json'),'target_already_generated':True,'formal_trial_or_accounts_before_correction':False,'provider_economics_changed':False,'target_recomputed':False,'new_hypothesis':h});print(json.dumps({'item_id':d['item_id'],'hypothesis':h},ensure_ascii=False))
