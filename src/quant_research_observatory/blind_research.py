@@ -416,7 +416,7 @@ class BlindResearch:
                         item['reports'].append(dict(title=report['title'], path=report['path'],
                                                     text=path.read_text(encoding='utf-8')))
             if note['id'] == 'C' and item['reports']:
-                item['status'] = '资料已交付 · 账户待核验'
+                item['status'] = '配置报告已交付'
             paths.append(item)
         return dict(title=notes['title'], objective='完整 V1 普通扣费净年化 >25%', paths=paths,
                     note='研究说明不替代账户证据；收益来自已核账表。技术排除不等于收益失败。')

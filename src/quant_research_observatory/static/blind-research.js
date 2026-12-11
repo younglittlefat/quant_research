@@ -75,7 +75,7 @@ export async function showBlindResearch({ page, api, esc, pct, signedPct, decima
           ? `<a href="#blind-research/lane/aer_etf">进入本路 ${p.comparisons.length} 个策略的账户对比</a>`
           : p.comparisons.map(c => `<button type="button" class="button button-quiet" data-round-candidate="${esc(c.id)}" data-batch="${esc(c.batch_id)}">
             ${esc(c.definition.slice(0, 8))} · V1 ${signedPct(c.v1.annual_return)}${Number.isFinite(c.v1.annual_return) ? c.v1.annual_return > .25 ? ' · 超过目标' : ' · 未达目标' : ' · 待核验'} ↗</button>`).join('')}</div>
-          <small>右侧详情：父策略复核、连续账户、市场 Base / 实盘 Base；缺少已核资料时显示待核验。</small>` : '<small>账户比较待核验 / 尚未开放</small>'}
+          <small>右侧详情：父策略复核、连续账户、市场 Base / 实盘 Base；缺少已核资料时显示待核验。</small>` : p.reports.length ? '<small>详细对照与核验范围见下方报告。</small>' : '<small>账户比较待核验 / 尚未开放</small>'}
         ${p.reports.map(r => `<details><summary>${esc(r.title)}</summary><small>原始记录 · 当前状态以上方中央投影为准 · ${esc(r.path)}</small><pre>${esc(r.text)}</pre></details>`).join('')}
         </article>`).join('')}</div><small>${esc(summary.note)}</small></section>`;
   }
