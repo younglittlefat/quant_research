@@ -42,7 +42,7 @@ $env:MKL_NUM_THREADS='1'; $env:NUMEXPR_NUM_THREADS='1'
   --output D:/quant-engineering/r107-wallclock-opt-20261211/recheck.json
 ```
 
-已有R107原件恢复索引：[O3输入/源码交付](../blind-oracle-r107-20261211/validation/delivery-ref.json)、[O2交付](../blind-oracle-r107-20261211/allocation/final-archive-ref.json)。本次独立性能证据引用在最终归档后写入本目录，完整日志和源文件摘要由基准脚本保存。
+已有R107原件恢复索引：[O3输入/源码交付](../blind-oracle-r107-20261211/validation/delivery-ref.json)、[O2交付](../blind-oracle-r107-20261211/allocation/final-archive-ref.json)。本次[性能证据引用](evidence-ref.json)对应NAS包 `deb5395884bede45a39ed8c2aeb6bcbe9bc47e9f77384490bf25224548161e06`，35文件已在独立D盘目录全部恢复，逐份SHA/bytes一致；包内含原版与最终源码、输入回执、初次/修正ABBA、精确比较和失败/成功门禁日志。`archive_root`及`store_prefix`按引用传给既有CentralStore，再调用`restore_tree(bundle.sha256, 新目标目录)`；不重跑账户。
 
 ## 耗时路径反例
 
@@ -57,6 +57,8 @@ $env:MKL_NUM_THREADS='1'; $env:NUMEXPR_NUM_THREADS='1'
 定向测试连同既有performance反例 **14 passed**。原84账户/984表及O2全量同结果对照是实际采用验证；上述小反例负责锁住复用边界。新增方法由两个入口消费，不会改变其他CAS reader的旧行为。
 
 首次提交门禁在inventory阶段发现既有 `blind_etf_shadow.py` 未列入运行时分类。该模块包含影子评分和结算，已补入whole-file金融模块清单，不能误归为pipeline以绕过检查。没有修改其源码或部署；原失败日志保留，最终提交继续走完整钩子。
+
+实现提交 `18618c9af`：最终门禁docs、inventory、python全部通过，**212 passed / 11 skipped / 2个既有空值数值warnings，53.37秒**。未绕过钩子。最终归档在源码门禁成功后执行一次；证据引用提交仅运行文档门禁。没有创建子Agent或worktree，工程产物均在D盘，正式证据在NAS。
 
 ## 减少数小时流程中的返工
 
