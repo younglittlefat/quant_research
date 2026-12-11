@@ -15,11 +15,11 @@
 
 | 槽位 | 模型 | 范围与状态 |
 |---|---|---|
-| ChatGPT 1 | gpt-6-astra / xhigh | 已支付股息 PIT 最小准入，已派发；来源不足即交具体缺口，不替换版本或缩窗。 |
+| ChatGPT 1 | gpt-6-astra / xhigh | 已完成：股息PIT未准入，三个交付文件及NAS原件由Root验收；未实施特征、未计算收益。 |
 | ChatGPT 2 | gpt-6-astra / xhigh | A路匿名相对选强，已派发，专用 blind-r107a MCP 预检通过。 |
 | ChatGPT 3 | gpt-6-astra / xhigh | 主板股息依赖未准入，不启动经济搜索；改为本轮网站结论接入，待空闲槽位派发。 |
 | OpenCode 1 | kk-vibe/gpt-6.2-astra / xhigh | B路匿名退出与恢复确认，已派发，专用 blind-r107b MCP 预检通过。 |
-| OpenCode 2 | kk-vibe/gpt-6.2-astra / xhigh | 核心ETF相关持仓配置，后续先验最小构建、再冻结研究；不在A/B运行中修改其冻结源码。 |
+| OpenCode 2 | kk-vibe/gpt-6.2-astra / xhigh | 已派发最小构建及收益前设计阶段；作为已曝光历史上的白盒预注册配置研究，不冒充盲提案。Root验收前不计算研究收益，不在A/B运行中修改其冻结源码。 |
 | OpenCode 3 | kk-vibe/gpt-6.2-astra / xhigh | 锁定后连续账户、同口径Base和压力验证，待前置完成；网站接入与Root真实核账共同形成最终交付。 |
 
 任务前缀为 `command:mcp:8fc9999c-eedc-4c64-843d-e1ab7f2b4449:delegate-task:`；首批请求键为 `r107-c1-pit-20261211`、`r107-c2-selection-20261211`、`r107-o1-timing-20261211`。
@@ -35,5 +35,9 @@ worktree根已核为 `C:/Users/zijunliu/.t3/worktrees → D:/agent-data/t3-workt
 ## PIT 里程碑与分工调整
 
 C1有界核验不支持主板股息特征准入。Root已独立从NAS读取并核验完整审计对象 `4326ae9d5f391a238a97f07aa1c14cc68b00289900dc4ed352b13b3ec2a72fc4`（5,940,252字节），并从原股票包读取 `implemented_dividends.parquet`、核其原摘要，复现 `000033.SZ` 同登记/除权事件两个不同股份可交易日及现金零/缺失的歧义。`known_at` 与 `imp_ann_date` 完全一致，未增加历史版本证据。完整交付和门禁仍待C1最终回报。
+
+C1最终交付已到，代理门禁180 passed / 11 skipped / 2 warnings；Root逐字集成[报告](pit/README.md)、[引用](pit/evidence-ref.json)和[可复用脚本](../../ops/blind_oracle/audit_paid_dividend_source.py)，按提交钩子执行主树门禁。OpenCode 2请求键为 `r107-o2-allocation-design-20261211`，独立工作树先完成可执行配置和不同目标的证明，后续研究阶段由Root验收后继续。
+
+Root集成提交 `62b3f4835`，主仓钩子191 passed / 24 warnings，157.89秒。与代理离线检查不同，Root默认环境含BT_ARCHIVE_ROOT，因此包含已有真实工程服务用例；这些是门禁账户，不是本轮新研究候选，也不能补足PIT来源。后续纯工程提交显式移除该变量以避免无关重复真实回测。C1三个文件再核与主树逐字相同后，已移除D盘 `t3-52b21c2b-9536b1c60dfafb75` 工作树和其临时分支，NAS原证据保留。没有唯一文件移入cleanup。
 
 原始响应包含早期预热记录，不能把处理表裁剪称为原始历史不存在；关键缺口是原始披露/修订时间链、单位裁决及无支付/未知的覆盖证据。依赖该特征的主板研究因此不创建批次、不花经济预算，不以当前财务快照替换。沿用户的六人分工和最终网站交付要求，ChatGPT 3改做R107结果展示接入；不会重复已有网站修复。计划变为三条ETF研究、PIT支持和网站/连续账户交付。原主板问题保留“数据未准入”，不写成“策略收益失败”。
