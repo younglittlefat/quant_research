@@ -66,6 +66,8 @@ FIRE 用已支付分红选股时，按[公共信号组件](docs/research-framewo
 
 ## 存储、交付与清理
 
+- 本机 Agent/研究临时文件使用 `D:/agent-data/tmp`，工程输出使用 D 盘任务目录，大研究产物仍直存 NAS；禁止在 C 盘另建计算 scratch 或 worktree。T3 worktree 根已通过目录联接落在 `D:/agent-data/t3-worktrees`，保留原 C 盘逻辑路径供应用兼容。新进程继承用户级 TEMP/TMP/TMPDIR 与缓存目录设置；显式覆盖时也须指向 D 盘，不能删除兼容联接后在原位置创建实体目录。
+
 - cleanup 只收可丢弃副本。Rust 工具链曾随临时构建移入 cleanup，构建脚本仍指向该处，复核脚本和证据也一同滞留。工具链放固定安装位置，可复用脚本进 Git，唯一输入、证据和离线恢复包先入 NAS、按摘要读回。在原目录之外实际构建或取回后，再移交临时副本。
 
 - NAS MySQL为正式研究状态与记忆权威；研究/回测冻结输入、合同、源码、账户、结果、审计和完整日志按合同归档。状态JSON是投影，SQLite仅用于工程fixture；NAS不可达不回退本地权威或计算scratch。
