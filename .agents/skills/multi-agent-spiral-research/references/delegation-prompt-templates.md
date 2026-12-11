@@ -2,6 +2,10 @@
 
 Fill in the `<ANGLE_BRACKET>` fields from the active lane contract, `main` HEAD, and prior round handoff before calling `delegate_task`. Always call `orchestrator_capabilities` once per thread before the first `delegate_task`.
 
+For execution, validation and website packages, include the **final acceptance command and delivery contents in the initial brief**: exact candidate/parent/Base identities and scenarios; per-candidate C1–C10 observed/flagged/unobserved statements; C5 components (controls do not count as new candidates); the website projection and actual route; portable source/input dependencies and a restore command. Use the existing handoff/report fields, not a new checklist file. Root must settle shared field meanings before dependent work starts. Do not send financial outcomes back to blind proposers.
+
+Reuse completed receipt IDs and existing review/archive entry points. For R107 account readback the integrated `review_r107_continuous.py` shares one operation-local reader across candidates; `r107_o2_account_review.py audit` also deduplicates file verification. Do not rewrite these as scratch scripts or retain a reader across separate acceptance operations. Before final archival, check that the actual source/input set and human-readable report are included; then archive and independently restore that final set once. Repeat only after a changed input/code/result or a concrete failure, recording why. Pure engineering gates unset `BT_ARCHIVE_ROOT`; explicit online checks remain separately scoped.
+
 ---
 
 ## Template A — Gate-1 Read-Only Proposal & Close-Only Feature Audit

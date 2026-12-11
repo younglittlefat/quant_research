@@ -4,6 +4,14 @@ All notable evolutions to the 1-Root + Multi-Agent Spiral Research methodology, 
 
 ---
 
+## 2026-12-11 — R107 repeated ledger reads and late delivery repair
+
+- Profiling found 984 table references but only 212 distinct local files in the nine-candidate continuous review. The existing `FrozenReadback` now supports strict operation-local local-copy verification and Arrow decode reuse; O2 and continuous-account audit callers use it. A different path cannot borrow another copy's hash check, and each new acceptance operation starts fresh. Financial reconciliation remains per account.
+- Initial delegation briefs now state final projection, diagnostics, source dependencies and restore commands. Final evidence is packaged after those contents are complete, addressing the repeated O2/O3 handoff repairs; no extra approval gate or coordinator was added.
+- The performance protocol now requires fixed-input ABBA and failure/count regression cases. Actual results and the boundary between stage speedups and whole-round claims are recorded in the [optimization report](../../../reports/r107-wallclock-opt-20261211/README.md).
+
+---
+
 ## 2026-12-11 — R107 global-reduction semantics and technical qualification
 
 - R107-B used whole-panel `mean` as a daily cross-sectional aggregate. A persistent NaN can collapse the gate to all-cash or the parent and mask future dependency from randomized canaries. New submissions now reject global `mean/std` before reservation; explicit `cs_mean` reduces only the asset axis with documented missingness. Historical execution semantics and trial records remain unchanged. Concrete regression tests cover finite future tails, missing-value collapse, causal prefixes and asset permutations in `test_causal_qualification.py`.

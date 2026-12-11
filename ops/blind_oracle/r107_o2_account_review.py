@@ -14,6 +14,7 @@ from pathlib import Path
 import shutil
 
 from quant_research.adapters.central import CentralStore
+from quant_research.adapters.readback import FrozenReadback
 
 
 TASK_ID = "r107-o2-allocation-design-20261211"
@@ -66,14 +67,17 @@ def require(condition, message):
         raise RuntimeError(message)
 
 
-def check_ref(ref):
+def check_ref(ref, readback=None):
+    if readback is not None:
+        readback.local_bytes(ref)
+        return
     path = Path(ref["path"])
     observed = file_ref(path)
     expected = {"bytes": ref["bytes"], "sha256": ref["sha256"]}
     require(observed == expected, f"table reference differs: {path}")
 
 
-def check_receipt(path, expected_accounts, expected_roles):
+def check_receipt(path, expected_accounts, expected_roles, readback=None):
     receipt = read_json(path)
     require(receipt.get("scope") == "engineering", f"receipt scope differs: {path}")
     require(receipt.get("formation_authenticated") is True,
@@ -91,12 +95,13 @@ def check_receipt(path, expected_accounts, expected_roles):
                  "order_ledger.parquet"} <= names,
                 f"ledger table missing: {path}")
         for table in account["tables"]:
-            check_ref(table)
+            check_ref(table, readback)
             table_count += 1
     return table_count
 
 
 def audit(evidence_root, protocol_root, handoff_root=None):
+    readback = FrozenReadback(lambda ref: ref['path'])
     evidence_root = Path(evidence_root).resolve()
     protocol_root = Path(protocol_root).resolve()
     v1 = evidence_root / "v1"
@@ -116,13 +121,13 @@ def audit(evidence_root, protocol_root, handoff_root=None):
     for job in v1_verification["jobs"]:
         require(job["state"] == "succeeded", f"V1 job failed: {job}")
         v1_tables += check_receipt(v1 / job["candidate_id"] /
-                                   "verified-receipt.json", 9, v1_matrix)
+                                   "verified-receipt.json", 9, v1_matrix, readback)
     follow_tables = 0
     for job in follow_verification["jobs"]:
         require(job["state"] == "succeeded", f"follow-up job failed: {job}")
         follow_tables += check_receipt(
             follow_up / job["label"] / job["candidate_id"] /
-            "verified-receipt.json", 3, follow_matrix)
+            "verified-receipt.json", 3, follow_matrix, readback)
     require(v1_verification["failed_receipts"] == 0 and
             follow_verification["failed_receipts"] == 0,
             "a failed receipt is recorded")

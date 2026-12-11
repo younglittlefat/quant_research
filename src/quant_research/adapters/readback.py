@@ -76,6 +76,25 @@ class FrozenReadback:
             return parquet.read_table(BytesIO(self._bytes(ref)), use_threads=False)
         return self._once(("table", ref["sha256"]), load)
 
+    def local_bytes(self, ref):
+        """Verify each declared local copy once within this read-only operation.
+
+        Unlike CAS resolution, a second path must not borrow another copy's
+        successful check. New operations must create a new reader.
+        """
+        path = Path(ref['path']).absolute()
+        key = ('local-bytes', str(path), ref['sha256'], ref['bytes'])
+        def load():
+            raw = path.read_bytes()
+            if len(raw) != ref['bytes'] or sha256(raw).hexdigest() != ref['sha256']:
+                raise ValueError('local readback SHA256 or bytes differs')
+            return raw
+        return self._once(key, load)
+
+    def local_table(self, ref):
+        key = ('local-table', str(Path(ref['path']).absolute()), ref['sha256'], ref['bytes'])
+        return self._once(key, lambda: parquet.read_table(BytesIO(self.local_bytes(ref)), use_threads=False))
+
     def market_panel(self, ref, *, date_column, start, end):
         """A fresh pandas view of a frozen inclusive date range for each signal probe."""
         def select():

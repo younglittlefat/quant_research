@@ -22,6 +22,10 @@ After **every** round closes, Root must inspect both **machine wallclock** and *
 
 ## 2. Cross-Lane Reusability Priority Rule
 
+For an approved optimization, freeze the workload and original implementation before editing. Measure at least three **ABBA** blocks (A=original, B=optimized), with identical CPU placement, numeric threads and OS/cache policy; create a fresh operation-local reader for every arm. Report all samples, CPU/wall time, read/decode counts, output equality and memory observations. Keep stage timings separate from full-operation timings. Do not flush production caches or extrapolate a repeated-file speedup to the entire research round. Performance regression tests should assert the eliminated work count and real failure cases (changed digest/size, corrupt second path, caller mutation, next-operation tampering); avoid flaky CI time thresholds.
+
+R107 showed that final acceptance requirements arriving late caused repeated packaging and report repair. Initial briefs now carry the final delivery contract. Machine evidence cannot retrospectively measure a human/Agent workflow speedup: record subsequent same-scope preparation, execution, review, archive and rework spans before claiming tenfold end-to-end improvement. See [R107 optimization and ABBA evidence](../../../../reports/r107-wallclock-opt-20261211/README.md).
+
 When an engineering optimization IS approved:
 1. **Highest priority goes to cross-lane reusable public infrastructure**:
    - Central session / atomic delivery batching → `src/quant_research/continuity/` (`session.py`, `formed_service_delivery.py`) & `ops/backtest_service/dynamic_round_delivery.py` (benefits all 6+ lanes).

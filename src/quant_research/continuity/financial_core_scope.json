@@ -44,6 +44,7 @@
     "../quant_research_signals/live/__init__.py",
     "../quant_research_signals/live/aer228.py",
     "../quant_research_signals/live/banks.py",
+    "../quant_research_signals/live/blind_etf_shadow.py",
     "../quant_research_signals/live/fire.py",
     "../quant_research_signals/live/t43.py",
     "../quant_research_signals/live/top1.py",
