@@ -52,6 +52,10 @@ HARD_STATUS_LABELS = {
 }
 
 LIVE_AUDIT_NOTES = {
+    **{f'blind_etf_{key}_shadow': {
+        'recommendation': 'SHADOW', 'severity': 'caution', 'label': '黑盒前瞻影子',
+        'note': '用户于2026-12-11选定；原定义和调仓时钟冻结。历史窗口已暴露，尚未取得实盘替代资格。',
+    } for key in ('2a089478', '2c2adbc5')},
     **{f'trend_mainboard_{selector}_shadow': {
         'recommendation': 'SHADOW', 'severity': 'caution', 'label': '未来影子验证',
         'note': '冻结回放已核对防前视。开发历史已暴露，系列搜索 C5≥378，选择偏差仍待未来样本验证。',

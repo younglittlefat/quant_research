@@ -266,6 +266,21 @@ def _load_live_backtest_audit(workspace=None):
                                                        basis='冻结连续账户，年化采用日历 CAGR'),
                                         'annual_return': metrics['calendar_cagr'], 'source': path.as_posix()}
 
+    for report, trial, key in (
+        ('blind-oracle-r105-20261210/r105d-aer17-regime-offense', '62b1fc04e0684ad5ae0657a2494c4205', '2a089478'),
+        ('blind-oracle-r106-20261211/r106d-aer17-trend-cash', 'feca49e41a39402e844372659aabb11c', '2c2adbc5'),
+    ):
+        path = root / 'reports' / report / 'summary.json'
+        if path.exists():
+            row = next(t for t in json.loads(path.read_bytes())['trials'] if t['trial_id'] == trial)
+            cell = next(a for a in row['accounts'] if a['role'] == 'candidate' and a['scenario'] == 'normal')
+            m = dict(annual_return=cell['cagr_252'],total_return=cell['net_return'],max_drawdown=cell['max_drawdown'],sessions=cell['sessions'])
+            repaired_bt['blind_etf_'+key+'_shadow'] = {
+                **_repaired_bt(m,window='2018-01-02 — 2024-12-31',basis='黑盒冻结 V1 · 已暴露历史，非影子收益'),
+                'debiased_repaired': False, 'caveat': '历史选择偏差保留；尚无实盘替代资格',
+                'source': path.as_posix(),
+            }
+
     all_sids = set((audit_data.get('strategies') or {}).keys()) | set(repaired_bt.keys())
     out = {}
     for sid in all_sids:
@@ -321,7 +336,7 @@ def fetch_live_daily(store=None, service_url='http://127.0.0.1:8000', workspace=
         try:
             sources = [(s['strategy_id'], 'ths_portfolio_sync') for s in raw_strategies if s.get('enabled', True)
                        and (s.get('signal_level') != 'research_shadow_signal'
-                            or s.get('engine_id') != 'trend_mainboard_shadow_daily_signal')]
+                            or s.get('engine_id') not in ('trend_mainboard_shadow_daily_signal', 'blind_etf_shadow_daily_signal'))]
             sources.extend((s['strategy_id'], 'research_shadow_ledger') for s in raw_strategies
                            if s.get('enabled', True) and s.get('signal_level') == 'research_shadow_signal')
             placeholders = ','.join(['(%s,%s)'] * len(sources))
