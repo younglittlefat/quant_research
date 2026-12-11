@@ -37,7 +37,36 @@ def rolling_mean(x, window):
     return out
 
 
-OPS = dict(shift=shift, rolling_mean=rolling_mean, abs=np.abs, mean=np.mean, std=np.std,
+def cs_mean(x):
+    """Mean across assets (axis 1), ignoring NaN, broadcast to the original T x N shape."""
+    x = np.asarray(x, dtype=float)
+    if x.ndim != 2 or np.isinf(x).any():
+        raise ValueError()
+    # Stable reduction order makes anonymous column permutations bitwise invariant.
+    ordered = np.sort(x, axis=1)
+    count = np.sum(~np.isnan(ordered), axis=1, keepdims=True)
+    total = np.nansum(ordered, axis=1, keepdims=True)
+    mean = np.full(total.shape, np.nan)
+    np.divide(total, count, out=mean, where=count != 0)
+    return np.broadcast_to(mean, x.shape)
+
+
+def validate_submission_signal(code):
+    """Reject ambiguous reductions only at admission; frozen replay keeps its semantics."""
+    from .schema import OracleError
+    try:
+        tree = ast.parse(code)
+    except (SyntaxError, RecursionError):
+        return  # Preserve the worker's existing syntax failure and budget accounting.
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            op = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", None)
+            if op in {"mean", "std"}:
+                raise OracleError(f"SIGNAL_PermissionError:{node.lineno}")
+
+
+# mean/std remain unchanged for frozen definitions, never for new submissions.
+OPS = dict(shift=shift, rolling_mean=rolling_mean, cs_mean=cs_mean, abs=np.abs, mean=np.mean, std=np.std,
            minimum=np.minimum, maximum=np.maximum, where=np.where, fillna=lambda x, v: np.where(np.isnan(x), v, x))
 
 
@@ -67,7 +96,7 @@ def _eval_expr(node, name, variables, tensor):
         if op in OPS:
             args = [node.func.value, *node.args] if method else node.args
             # Never pass user arguments into numpy's optional out/dtype parameters.
-            arity = {"shift": (1, 2), "rolling_mean": (2,), "mean": (1,), "std": (1,),
+            arity = {"shift": (1, 2), "rolling_mean": (2,), "cs_mean": (1,), "mean": (1,), "std": (1,),
                      "abs": (1,), "minimum": (2,), "maximum": (2,), "where": (3,), "fillna": (2,)}
             if len(args) in arity[op]:
                 return OPS[op](*(_eval_expr(arg, name, variables, tensor) for arg in args))

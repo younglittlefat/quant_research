@@ -11,7 +11,7 @@ from .adapters.market import FIELDS, MarketAdapter, Targets
 from .feedback import feedback, public_report, rank_ic, threshold_report
 from .evaluator import RustEvaluator
 from .ledger import identity
-from .sandbox import run_signal
+from .sandbox import run_signal, validate_submission_signal
 from .schema import (ConstructionMenu, FUNDAMENTALS, MARKET_FEATURES, OracleError, PREDICTIONS, SubmissionSpec,
                      VAULTS, VaultSpec, fields_ok, require)
 
@@ -64,7 +64,20 @@ class BlindOracle:
         c = self.ledger.state(campaign_id)["config"]
         return {**{k: c[k] for k in ("features", "menu", "budgets")},
                 "tags": {k: v for k, v in c["tags"].items() if k != "market"}, "predictions": PREDICTIONS,
-                "vaults": ["V0", "V1", "V2"], "V0_counted": False}
+                "vaults": ["V0", "V1", "V2"], "V0_counted": False,
+                "signal_operators": {
+                    "cs_mean": "cs_mean(x) or x.cs_mean(): T x N input, asset axis=1; ignore NaN, "
+                               "all-NaN row gives NaN, reject infinity; broadcast each row mean to T x N. "
+                               "Sorted reduction is column-permutation invariant. Use fillna explicitly.",
+                    "mean/std": "Rejected on new submissions (including method calls) before reservation: "
+                                "SIGNAL_PermissionError:<line>. Historical definitions retain the original "
+                                "NumPy whole-panel scalar reductions, not per-date cross-sectional statistics.",
+                },
+                "feedback_schema": {
+                    "excess_cagr_band": ["point_estimate_bin_lower", "point_estimate_bin_upper",
+                                         "interval_lower", "interval_upper"],
+                    "excess_cagr_band_rank_index": 0,
+                }}
 
     def budget_status(self, campaign_id):
         state = self.ledger.state(campaign_id)
@@ -152,6 +165,7 @@ class BlindOracle:
         if construction.get("cash_gate") == "off":
             construction = {k: v for k, v in construction.items() if k != "cash_gate"}
         spec = SubmissionSpec(signal_code, construction, hypothesis, regime_prediction)
+        validate_submission_signal(spec.signal_code)
         v = VaultSpec(**next(v for v in c["vaults"] if v["name"] == vault))
         tid = self.ledger.reserve(campaign_id, vault, spec.record())
         self._execute(campaign_id, tid, c, v, spec, seed)

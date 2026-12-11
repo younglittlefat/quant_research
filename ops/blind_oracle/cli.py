@@ -44,6 +44,10 @@ def main():
     for name in ("budget-status", "seal-finalists", "unseal-v3", "audit-export"):
         commands.add_parser(name)
     commands.add_parser("break-glass").add_argument("reason")
+    disqualify = commands.add_parser("disqualify-definition", help="Exclude a technical defect from finalist qualification")
+    disqualify.add_argument("definition", help="Frozen definition digest from audit-export")
+    disqualify.add_argument("--reason", required=True)
+    disqualify.add_argument("--evidence-ref", required=True)
     args = parser.parse_args()
     oracle = load_oracle(args.factory)
     cid = args.campaign
@@ -56,7 +60,9 @@ def main():
     else:
         actions = {"budget-status": oracle.budget_status, "seal-finalists": oracle.seal_finalists,
                    "unseal-v3": oracle.unseal_v3, "audit-export": oracle.ledger.audit,
-                   "break-glass": lambda campaign: oracle.ledger.break_glass(campaign, args.reason)}
+                   "break-glass": lambda campaign: oracle.ledger.break_glass(campaign, args.reason),
+                   "disqualify-definition": lambda campaign: oracle.ledger.disqualify_definition(
+                       campaign, args.definition, args.reason, args.evidence_ref)}
         result = actions[args.command](cid)
     print(json.dumps(result, ensure_ascii=True, allow_nan=False))
 

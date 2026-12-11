@@ -4,6 +4,14 @@ All notable evolutions to the 1-Root + Multi-Agent Spiral Research methodology, 
 
 ---
 
+## 2026-12-11 — R107 global-reduction semantics and technical qualification
+
+- R107-B used whole-panel `mean` as a daily cross-sectional aggregate. A persistent NaN can collapse the gate to all-cash or the parent and mask future dependency from randomized canaries. New submissions now reject global `mean/std` before reservation; explicit `cs_mean` reduces only the asset axis with documented missingness. Historical execution semantics and trial records remain unchanged. Concrete regression tests cover finite future tails, missing-value collapse, causal prefixes and asset permutations in `test_causal_qualification.py`.
+- Operator-only technical exclusions are attached to existing campaign state by definition digest and evidence reference before V3. Original counts, receipts and statuses remain intact; sealing applies the original ranking to eligible definitions. No proposer exclusion tool or parallel result ledger was added. Root distinguishes target/holding differences from merely distinct code and counts controls separately.
+- Public schema and Template D now distinguish the point-estimate CAGR bin lower edge (index 0) from its confidence interval lower edge (index 2). A V0 syntax check is not an economic parent control; exhausted budgets are not proof of exploration quality.
+
+---
+
 ## 2026-12-11 — R106 input semantics and negative-account acceptance
 
 - R106-C and two early R106-B hypotheses confused `vol_ratio_5_20` with trading volume. It is a cross-sectional rank of return volatility; `amount_ratio_5_20` is a turnover-amount rank. Template D now states their units. Historical formulas and failures remain unchanged; clarification reached running B/D without disclosing sibling results. The current frozen engines remain intact. Adding the same units to the existing schema and a focused contract test is still pending before the next wave, not claimed implemented here.

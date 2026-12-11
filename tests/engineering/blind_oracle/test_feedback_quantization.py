@@ -240,7 +240,16 @@ def test_mcp_four_tools_across_real_stdio(oracle_scratch):
                 "describe_schema", "submit", "get_feedback", "budget_status", "submit_wave")]
             def value(response):
                 return json.loads(response["result"]["content"][0]["text"])
-            assert value(call("describe_schema"))["features"] == ["return_rank"]
+            schema = value(call("describe_schema"))
+            assert schema["features"] == ["return_rank"]
+            assert "cs_mean" in schema["signal_operators"] and "Rejected" in schema["signal_operators"]["mean/std"]
+            assert schema["feedback_schema"]["excess_cagr_band"] == [
+                "point_estimate_bin_lower", "point_estimate_bin_upper", "interval_lower", "interval_upper"]
+            assert schema["feedback_schema"]["excess_cagr_band_rank_index"] == 0
+            assert call("disqualify_definition")["error"]["code"] == -32602
+            rejected = call("submit", **(SUBMIT | {"signal_code": "def f(X):\n return X['return_rank'] + mean(X['return_rank'])"}))
+            assert rejected["result"]["isError"]
+            assert rejected["result"]["content"][0]["text"] == "SIGNAL_PermissionError:2"
             tid = value(call("submit", **SUBMIT))["trial_id"]
             assert "metrics" in value(call("get_feedback", trial_id=tid))
             assert value(call("budget_status"))["C5"] == 20

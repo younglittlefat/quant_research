@@ -135,7 +135,8 @@ You are a STRICTLY BLIND quantitative research Proposer for campaign `<CAMPAIGN_
 
 ## Exact Sandbox Grammar & Anti-Tie Rules (Critical!)
 - Define `def f(X):` returning a finite `(T, N)` numeric array (higher score = preferred for `top_k`).
-- Allowed ONLY: `X["<feature>"]`, numeric literals, local vars, unary `-`, binary `+ - * /`, single comparisons `> < >= <=` (NO chained comparisons, NO `&`/`|`, NO `if`, NO imports, NO keyword args), and positional ops: `shift(x, k)` (`k >= 1`), `rolling_mean(x, w)`, `abs(x)`, `mean(x)`, `std(x)`, `minimum(x, y)`, `maximum(x, y)`, `where(cond, a, b)`, `fillna(x, v)`.
+- Allowed ONLY: `X["<feature>"]`, numeric literals, local vars, unary `-`, binary `+ - * /`, single comparisons `> < >= <=` (NO chained comparisons, NO `&`/`|`, NO `if`, NO imports, NO keyword args), and positional ops: `shift(x, k)` (`k >= 1`), `rolling_mean(x, w)`, `abs(x)`, `cs_mean(x)`, `minimum(x, y)`, `maximum(x, y)`, `where(cond, a, b)`, `fillna(x, v)`.
+- `cs_mean` is a per-date asset-axis mean, ignores row-local NaN, broadcasts to T×N, and leaves all-NaN rows missing; fill explicitly. New global `mean/std` calls are rejected: historical NumPy whole-panel reductions are not cross-sectional statistics. Read the live schema for exact operator semantics. `excess_cagr_band` is `[point_bin_lower, point_bin_upper, interval_lower, interval_upper]`; frozen CAGR ranking uses index 0, not index 2.
 - **NEGATIVE-SCORE TIE GUARD (CRITICAL)**: Never wrap a negative-valued signal (such as `-X["return_rank"] - X["gap_return_rank"]`) with `fillna(expr, 0)`! Missing features filled with `0` will strictly outrank every valid negative score and trigger tie-to-cash (`0%` exposure). Always either add a positive offset (e.g. `10.0 + expr`) before `fillna(..., 0)` OR use `fillna(expr, -999.0)`!
 
 ## Wave-Batched Workflow

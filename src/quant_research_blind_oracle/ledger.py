@@ -104,6 +104,20 @@ class Ledger:
     def _trials(self, sql, cid):
         return [json.loads(row[0]) for row in sql(f"SELECT body FROM {self.trial} WHERE cid=? ORDER BY id", (cid,)).fetchall()]
 
+    def disqualify_definition(self, cid, definition, reason, evidence_ref):
+        """Operator-only technical exclusion; trial history and query counts are immutable here."""
+        require(isinstance(definition, str) and re.fullmatch("[0-9a-f]{64}", definition), "INVALID_DEFINITION")
+        require(isinstance(reason, str) and reason.strip(), "REASON_REQUIRED")
+        require(isinstance(evidence_ref, str) and evidence_ref.strip(), "EVIDENCE_REQUIRED")
+        record = dict(reason=reason, evidence_ref=evidence_ref)
+        with self.locked(cid) as (s, sql):
+            require(s["phase"] == "open", "CAMPAIGN_SEALED")
+            require(any(t["definition"] == definition for t in self._trials(sql, cid)), "UNKNOWN_DEFINITION")
+            exclusions = s.setdefault("qualification_exclusions", {})
+            require(definition not in exclusions or exclusions[definition] == record, "QUALIFICATION_CONFLICT")
+            exclusions[definition] = record
+        return record
+
     def seal(self, cid):
         with self.locked(cid) as (s, sql):
             require(s["phase"] == "open", "CAMPAIGN_SEALED")
@@ -111,6 +125,7 @@ class Ledger:
             require(all(t["status"] != "pending" for t in trials), "TRIAL_PENDING")
             passed = {t["definition"] for t in trials if t["vault"] == "V2" and t["status"] == "done"
                       and t.get("feedback") == {"threshold": "pass"}}
+            passed.difference_update(s.get("qualification_exclusions", {}))
             def rank(t):
                 metrics = t["feedback"]["metrics"]
                 tie = (-metrics["excess_sharpe"][0], t["definition"], t["id"])
